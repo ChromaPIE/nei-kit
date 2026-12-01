@@ -1,0 +1,16 @@
+pluginManagement {
+    repositories {
+        maven { url = 'https://nexus.gtnewhorizons.com/repository/public/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == 'com.gtnewhorizons.retrofuturagradle') {
+                useModule("com.gtnewhorizons:retrofuturagradle:${requested.version}")
+            }
+        }
+    }
+}
+
+rootProject.name = 'nei-kit'

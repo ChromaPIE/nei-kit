@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>NEI Kit</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <main class="shell">
+        <header class="masthead">
+            <h1 id="title">NEI Kit</h1>
+            <p id="connection" class="connection" role="status"></p>
+        </header>
+        <p id="message" class="message" role="status" hidden></p>
+        <section id="plan" hidden>
+            <header class="section-head">
+                <h2 id="steps-heading"></h2>
+                <span id="total" class="total"></span>
+            </header>
+            <ol id="steps" class="steps" role="list"></ol>
+        </section>
+        <section id="blocked" class="blocked" hidden>
+            <h2 id="blocked-heading"></h2>
+            <ul id="blocked-steps" class="steps" role="list"></ul>
+        </section>
+    </main>
+</body>
+</html>

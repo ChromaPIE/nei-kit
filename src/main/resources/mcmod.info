@@ -1,0 +1,10 @@
+[
+  {
+    "modid": "neikit",
+    "name": "NEI Kit",
+    "description": "Live crafting-tree tracking, machine markers, and recipe tab controls for GTNH's NotEnoughItems.",
+    "version": "${version}",
+    "mcversion": "1.7.10",
+    "dependencies": ["NotEnoughItems"]
+  }
+]

@@ -1,0 +1,83 @@
+package cr.chromapie.neikit;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumChatFormatting;
+
+import codechicken.nei.recipe.StackInfo;
+
+final class Plan {
+    enum State {
+        NO_TREE, SNAPSHOT_OFF, EMPTY, ACTIVE, COMPLETE
+    }
+
+    enum Status {
+        GATHER, READY, WAITING
+    }
+
+    static final Plan NO_TREE = new Plan(State.NO_TREE);
+    static final Plan SNAPSHOT_OFF = new Plan(State.SNAPSHOT_OFF);
+    static final Plan EMPTY = new Plan(State.EMPTY);
+    static final Plan COMPLETE = new Plan(State.COMPLETE);
+
+    final State state;
+    final boolean workbenchReady;
+    final List<Step> steps;
+    final List<Step> blocked;
+
+    private Plan(State state) {
+        this(state, Collections.emptyList(), Collections.emptyList(), false);
+    }
+
+    Plan(List<Step> steps, List<Step> blocked, boolean workbenchReady) {
+        this(State.ACTIVE, steps, blocked, workbenchReady);
+    }
+
+    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady) {
+        this.state = state;
+        this.workbenchReady = workbenchReady;
+        this.steps = Collections.unmodifiableList(steps);
+        this.blocked = Collections.unmodifiableList(blocked);
+    }
+
+    static final class Step {
+        final Status status;
+        final long crafts;
+        final transient String handlerId;
+        final String handler;
+        final String circuitSuffix;
+        final transient List<ItemStack> circuits;
+        final List<Product> items;
+
+        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits, List<Product> items) {
+            this.status = status;
+            this.crafts = crafts;
+            this.handlerId = handlerId;
+            this.handler = handler;
+            this.circuits = Collections.unmodifiableList(circuits);
+            this.circuitSuffix = circuits.isEmpty() ? "" : circuits.stream()
+                    .map(stack -> Integer.toString(stack.getItemDamage()))
+                    .collect(Collectors.joining(", ", "[", "]"));
+            this.items = Collections.unmodifiableList(items);
+        }
+    }
+
+    static final class Product {
+        final String name;
+        final long amount;
+        final boolean fluid;
+        final boolean approximate;
+        final transient ItemStack icon;
+
+        Product(ItemStack stack, long amount, boolean approximate) {
+            this.name = EnumChatFormatting.getTextWithoutFormattingCodes(stack.getDisplayName());
+            this.amount = amount;
+            this.fluid = StackInfo.isFluidDisplayItem(stack);
+            this.approximate = approximate;
+            this.icon = stack;
+        }
+    }
+}

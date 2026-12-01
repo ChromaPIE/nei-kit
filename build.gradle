@@ -1,0 +1,46 @@
+plugins {
+    id 'java'
+    id 'com.gtnewhorizons.retrofuturagradle' version '2.0.2'
+}
+
+group = 'cr.chromapie.neikit'
+version = '1.1.1'
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(8)
+}
+
+minecraft {
+    mcVersion = '1.7.10'
+    injectedTags.put('VERSION', project.version)
+}
+
+injectTags {
+    outputClassName = 'cr.chromapie.neikit.Tags'
+}
+
+repositories {
+    maven {
+        url = 'https://nexus.gtnewhorizons.com/repository/public/'
+        content {
+            includeGroup 'com.github.GTNewHorizons'
+            includeGroup 'io.github.legacymoddingmc'
+        }
+    }
+}
+
+dependencies {
+    compileOnly('io.github.legacymoddingmc:unimixins:0.3.1:dev') { transitive = false }
+    implementation('com.github.GTNewHorizons:NotEnoughItems:2.8.176-GTNH:dev') { transitive = false }
+    implementation('com.github.GTNewHorizons:CodeChickenCore:1.4.24:dev') { transitive = false }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+processResources {
+    from('LICENSE')
+    inputs.property 'version', project.version
+    filesMatching('mcmod.info') { expand version: project.version }
+}
