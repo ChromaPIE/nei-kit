@@ -59,6 +59,7 @@ tasks.register('checkMachineMarkers', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'cr.chromapie.neikit.MachineMarkerChecks'
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    workingDir = layout.buildDirectory.get().asFile
 }
 
 check.dependsOn tasks.named('checkMachineMarkers')
