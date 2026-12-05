@@ -17,7 +17,7 @@
 - `MachineProbeNetwork` 与 `MachineProbeClient` 使用 Forge 通道 `neikit:inputs2`，每批最多 12 台，每 10 tick 至多发一批。世界或维度切换会清缓存。结构版本相同只更新输入数据，客户端遇到内容相同的库存会复用上次结果。
 - `GregTechStructureCheckMixin` 与 `GregTechStructurePieceMixin` 记录实际结构校验，`GregTechStructure` 在首次被查询时用 StructureLib 的公开 walker 展开成员坐标。读取过程不额外触发机器结构校验。
 - `PlanSolver` 提供各配方的请求量和 NEI 分配后的缺口，`MachineReadiness` 在动态标记上分配实际机器库存。渲染用 `MachineOverlay`，单方块复用 Minecraft 选框，多方块从实际成员生成合并面的外边缘。
-- 构建使用 JDK 25 启动 Gradle、JDK 8 编译。运行 `gradlew.bat build`，也可以单独运行 `gradlew.bat checkMachineMarkers`。本机已做编译与合成数据检查，下面的实机工作由主开发机接手。
+- 构建使用 JDK 25 启动 Gradle、JDK 8 编译。运行 `gradlew.bat build`，也可以单独运行 `gradlew.bat checkMachineMarkers`。本机以已缓存的 Gradle 9.4.0 完成构建和重混淆，13 项自动检查通过。下面的实机工作由主开发机接手。
 
 ## 实机验证与截图
 

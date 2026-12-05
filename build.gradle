@@ -62,3 +62,7 @@ tasks.register('checkMachineMarkers', JavaExec) {
 }
 
 check.dependsOn tasks.named('checkMachineMarkers')
+
+tasks.named('test') {
+    exclude '**/MachineMarkerChecks.class'
+}
