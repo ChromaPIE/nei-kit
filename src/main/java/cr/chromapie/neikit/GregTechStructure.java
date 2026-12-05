@@ -17,6 +17,7 @@ import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 public final class GregTechStructure {
     private static final ThreadLocal<Validation> current = new ThreadLocal<>();
     private static final WeakHashMap<MTEMultiBlockBase, Validation> formed = new WeakHashMap<>();
+    private static int nextVersion;
 
     private GregTechStructure() {}
 
@@ -39,22 +40,32 @@ public final class GregTechStructure {
             return;
         }
         current.remove();
-        formed.remove(controller);
+        Validation previous = formed.remove(controller);
         if (valid && !validation.pieces.isEmpty()) {
+            if (previous != null) {
+                validation.previous = previous.shape == null ? previous.previous : previous.shape;
+            }
             validation.controller = null;
             formed.put(controller, validation);
         }
     }
 
-    static List<ChunkPosition> members(MTEMultiBlockBase controller, ChunkPosition origin) {
+    static Structure shape(MTEMultiBlockBase controller, ChunkPosition origin) {
         Validation validation = formed.get(controller);
         if (validation == null) {
-            return Collections.emptyList();
+            return Structure.EMPTY;
         }
-        if (validation.members == null) {
-            validation.members = collect((MTEEnhancedMultiBlockBase<?>) controller, origin, validation.pieces);
+        if (validation.shape == null) {
+            List<ChunkPosition> members = collect((MTEEnhancedMultiBlockBase<?>) controller, origin, validation.pieces);
+            if (members == null) {
+                return Structure.EMPTY;
+            }
+            Structure previous = validation.previous;
+            validation.shape = previous != null && previous.members.equals(members)
+                    ? previous : new Structure(++nextVersion, members);
+            validation.previous = null;
         }
-        return validation.members == null ? Collections.emptyList() : validation.members;
+        return validation.shape;
     }
 
     private static List<ChunkPosition> collect(MTEEnhancedMultiBlockBase<?> controller, ChunkPosition origin, List<Piece> pieces) {
@@ -86,10 +97,22 @@ public final class GregTechStructure {
     private static final class Validation {
         MTEEnhancedMultiBlockBase<?> controller;
         final List<Piece> pieces = new ArrayList<>();
-        List<ChunkPosition> members;
+        Structure shape;
+        Structure previous;
 
         Validation(MTEEnhancedMultiBlockBase<?> controller) {
             this.controller = controller;
+        }
+    }
+
+    static final class Structure {
+        static final Structure EMPTY = new Structure(0, Collections.emptyList());
+        final int version;
+        final List<ChunkPosition> members;
+
+        Structure(int version, List<ChunkPosition> members) {
+            this.version = version;
+            this.members = members;
         }
     }
 

@@ -22,7 +22,9 @@ Pink marks materials to gather, green marks crafts with inputs ready, and yellow
 
 ### Machine markers
 
-The active tree marks nearby compatible machines through walls. Each marker shows the product, remaining output, craft count, and recipe category. Set the range in **Machine markers**. The default is 24 blocks, with both crafting-table categories hidden in automatic mode.
+The active tree marks nearby compatible machines through walls. Each marker shows the product, remaining output, craft count, and recipe category. **Machine markers** has a range setting (24 blocks by default), a world marker scale (0.5×–2×), and a toggle for outlines in the marker's readiness color. The outlines are off by default. Automatic mode hides both crafting-table categories by default.
+
+World markers count available items and fluids in supported machine inputs alongside the player's inventory. Validated GregTech multiblocks are marked at their center, with range measured from their nearest structure block. Input markers guide loading and show which machines share an input. Machine data is available in singleplayer and on multiplayer servers running the same NEI Kit version. Without server support, world markers use the player's inventory and point to individual machine blocks or controllers. The fixed crafting HUD uses the player's inventory.
 
 | Command | Action |
 | --- | --- |

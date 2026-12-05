@@ -182,7 +182,7 @@ final class PlanSolver extends RecipeChainMath {
             Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), products, machineDemands(recipe)));
+                    circuits(recipe), products, machineDemands(recipe), recipe.getIngredients()));
         });
         return crafts;
     }

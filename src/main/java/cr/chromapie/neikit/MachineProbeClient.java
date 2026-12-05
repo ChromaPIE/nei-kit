@@ -70,9 +70,20 @@ public final class MachineProbeClient {
             }
             Entry entry = entries.get(reply.pos);
             if (entry != null && entry.sequence == reply.sequence) {
-                entry.snapshot = reply.snapshot;
+                MachineSnapshot incoming = reply.snapshot;
+                MachineSnapshot previous = entry.snapshot;
+                if (incoming != null && previous != null) {
+                    if (incoming.structureVersion != 0 && incoming.structureVersion == previous.structureVersion
+                            && incoming.structure.isEmpty()) {
+                        incoming = incoming.withStructure(previous.structure);
+                    }
+                    if (incoming.sameContents(previous)) {
+                        incoming = previous;
+                    }
+                }
+                changed |= previous != incoming;
+                entry.snapshot = incoming;
                 entry.received = tick;
-                changed = true;
             }
         }
         return changed;
@@ -123,7 +134,8 @@ public final class MachineProbeClient {
                 Entry entry = candidate.getValue();
                 entry.sent = tick;
                 entry.sequence = nextSequence;
-                probes.add(new MachineProbeNetwork.Probe(candidate.getKey()));
+                probes.add(new MachineProbeNetwork.Probe(candidate.getKey(),
+                        entry.snapshot == null ? 0 : entry.snapshot.structureVersion));
             }
             network.channel.sendToServer(new MachineProbeNetwork.Request(world.provider.dimensionId, nextSequence, probes));
         }

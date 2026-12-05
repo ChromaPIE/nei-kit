@@ -20,6 +20,7 @@ injectTags {
 }
 
 repositories {
+    mavenCentral()
     maven {
         url = 'https://nexus.gtnewhorizons.com/repository/public/'
         content {
@@ -38,6 +39,7 @@ dependencies {
     compileOnly('com.github.GTNewHorizons:ModularUI2:2.3.92-1.7.10:dev') { transitive = false }
     compileOnly('com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-999-GTNH:dev') { transitive = false }
     compileOnly('com.github.GTNewHorizons:waila:1.19.34:dev') { transitive = false }
+    compileOnly 'org.joml:joml:1.10.5'
     implementation('com.github.GTNewHorizons:NotEnoughItems:2.8.176-GTNH:dev') { transitive = false }
     implementation('com.github.GTNewHorizons:CodeChickenCore:1.4.24:dev') { transitive = false }
 }
@@ -51,3 +53,12 @@ processResources {
     inputs.property 'version', project.version
     filesMatching('mcmod.info') { expand version: project.version }
 }
+
+tasks.register('checkMachineMarkers', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'cr.chromapie.neikit.MachineMarkerChecks'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}
+
+check.dependsOn tasks.named('checkMachineMarkers')

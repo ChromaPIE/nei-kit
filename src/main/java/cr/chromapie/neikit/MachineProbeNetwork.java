@@ -27,7 +27,7 @@ import cpw.mods.fml.relauncher.Side;
 import io.netty.buffer.ByteBuf;
 
 public final class MachineProbeNetwork {
-    static final String CHANNEL = "neikit:inputs1";
+    static final String CHANNEL = "neikit:inputs2";
     static final int BATCH = 12;
     static final int INTERVAL = 10;
     static final int MAX_STRUCTURE = 8192;
@@ -66,6 +66,9 @@ public final class MachineProbeNetwork {
             WorldServer world = player.getServerForPlayer();
             for (Probe probe : request.probes) {
                 MachineSnapshot result = read(world, player, probe.pos);
+                if (result != null && result.structureVersion != 0 && result.structureVersion == probe.structureVersion) {
+                    result = result.withStructure(Collections.emptyList());
+                }
                 channel.sendTo(new Reply(request.dimension, request.sequence, probe.pos, result), player);
             }
         });
@@ -114,12 +117,12 @@ public final class MachineProbeNetwork {
             dimension = buf.readInt();
             sequence = buf.readInt();
             int count = buf.readUnsignedByte();
-            if (count > BATCH || buf.readableBytes() != count * 12) {
+            if (count > BATCH || buf.readableBytes() != count * 16) {
                 throw new IllegalArgumentException("Invalid number of machine probes");
             }
             probes = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
-                probes.add(new Probe(readPos(buf)));
+                probes.add(new Probe(readPos(buf), buf.readInt()));
             }
         }
 
@@ -130,15 +133,18 @@ public final class MachineProbeNetwork {
             buf.writeByte(probes.size());
             for (Probe probe : probes) {
                 writePos(buf, probe.pos);
+                buf.writeInt(probe.structureVersion);
             }
         }
     }
 
     static final class Probe {
         final ChunkPosition pos;
+        final int structureVersion;
 
-        Probe(ChunkPosition pos) {
+        Probe(ChunkPosition pos, int structureVersion) {
             this.pos = pos;
+            this.structureVersion = structureVersion;
         }
     }
 
@@ -167,6 +173,8 @@ public final class MachineProbeNetwork {
             }
             boolean formed = buf.readBoolean();
             boolean separated = buf.readBoolean();
+            boolean ordered = buf.readBoolean();
+            int structureVersion = buf.readInt();
             int count = readSize(buf, MAX_STRUCTURE);
             List<ChunkPosition> structure = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
@@ -179,6 +187,9 @@ public final class MachineProbeNetwork {
                 int kinds = buf.readUnsignedByte();
                 int color = buf.readByte();
                 boolean buffered = buf.readBoolean();
+                boolean networked = buf.readBoolean();
+                int index = buf.readByte();
+                int fluidSlots = buf.readUnsignedShort();
                 int itemCount = readSize(buf, MAX_STACKS);
                 List<ItemStack> items = new ArrayList<>(itemCount);
                 for (int j = 0; j < itemCount; j++) {
@@ -197,9 +208,9 @@ public final class MachineProbeNetwork {
                         fluids.add(fluid);
                     }
                 }
-                ports.add(new MachineSnapshot.Port(portPos, kinds, color, buffered, items, fluids));
+                ports.add(new MachineSnapshot.Port(portPos, kinds, color, buffered, networked, index, fluidSlots, items, fluids));
             }
-            snapshot = new MachineSnapshot(formed, separated, structure, ports);
+            snapshot = new MachineSnapshot(formed, separated, ordered, structureVersion, structure, ports);
         }
 
         @Override
@@ -213,6 +224,8 @@ public final class MachineProbeNetwork {
             }
             buf.writeBoolean(snapshot.formed);
             buf.writeBoolean(snapshot.separated);
+            buf.writeBoolean(snapshot.ordered);
+            buf.writeInt(snapshot.structureVersion);
             buf.writeShort(snapshot.structure.size());
             for (ChunkPosition member : snapshot.structure) {
                 writeRelativePos(buf, pos, member);
@@ -223,6 +236,9 @@ public final class MachineProbeNetwork {
                 buf.writeByte(port.kinds);
                 buf.writeByte(port.color);
                 buf.writeBoolean(port.buffered);
+                buf.writeBoolean(port.networked);
+                buf.writeByte(port.index);
+                buf.writeShort(port.fluidSlots);
                 buf.writeShort(port.items.size());
                 for (ItemStack item : port.items) {
                     ByteBufUtils.writeTag(buf, item.writeToNBT(new NBTTagCompound()));

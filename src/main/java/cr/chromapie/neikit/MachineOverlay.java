@@ -4,6 +4,7 @@ import java.awt.Rectangle;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ final class MachineOverlay {
     private final List<ProjectedInput> inputPool = new ArrayList<>();
     private final List<ProjectedInput> visibleInputs = new ArrayList<>();
     private final Map<Plan.Step, Row> rows = new IdentityHashMap<>();
-    private final Map<List<Plan.Step>, PanelContent> content = new IdentityHashMap<>();
+    private final Map<List<Plan.Step>, PanelContent> content = new HashMap<>();
     private Plan layoutPlan;
     private FontRenderer layoutFont;
     private int layoutWidth;
