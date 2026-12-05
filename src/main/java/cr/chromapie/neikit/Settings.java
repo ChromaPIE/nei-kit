@@ -49,6 +49,8 @@ final class Settings {
     static int lanPort;
     static boolean machineMarkers;
     static int machineRadius;
+    static float machineScale;
+    static boolean machineOutline;
     static boolean manualAssign;
     static Set<String> hiddenCategories;
     static RecipeTabRules recipeTabs = RecipeTabRules.EMPTY;
@@ -76,7 +78,7 @@ final class Settings {
                 .setPropertyOrder(Arrays.asList("enabled", "corner", "offsetX", "offsetY", "maxRows", "maxWidth"));
         file.getCategory(LAN).setLanguageKey(KEY + LAN).setPropertyOrder(Arrays.asList("enabled", "port"));
         file.getCategory(MACHINES).setLanguageKey(KEY + MACHINES)
-                .setPropertyOrder(Arrays.asList("enabled", "radius", "manualAssign", HIDDEN_CATEGORIES));
+                .setPropertyOrder(Arrays.asList("enabled", "radius", "scale", "outline", "manualAssign", HIDDEN_CATEGORIES));
         file.getCategory(RECIPE_TABS).setLanguageKey(KEY + RECIPE_TABS)
                 .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_HIDDEN));
     }
@@ -100,6 +102,13 @@ final class Settings {
                 KEY + "machines.enabled");
         machineRadius = file.getInt("radius", MACHINES, 24, 1, 64, "Maximum distance from the player in blocks.",
                 KEY + "machines.radius");
+        machineScale = file.getFloat("scale", MACHINES, 1.0F, 0.5F, 2.0F,
+                "Scale of the dynamic machine markers.", KEY + "machines.scale");
+        if (!Float.isFinite(machineScale)) {
+            machineScale = 1.0F;
+        }
+        machineOutline = file.getBoolean("outline", MACHINES, false,
+                "Show readiness-colored machine outlines through walls.", KEY + "machines.outline");
         manualAssign = file.getBoolean("manualAssign", MACHINES, false, "Show only manually assigned processing machines.",
                 KEY + "machines.manualAssign");
         String[] hidden = file.getStringList(HIDDEN_CATEGORIES, MACHINES, DEFAULT_HIDDEN_CATEGORIES,

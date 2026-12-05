@@ -14,10 +14,12 @@ import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.AxisAlignedBB;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.util.vector.Matrix4f;
@@ -50,8 +52,10 @@ final class MachineOverlay {
     private FontRenderer layoutFont;
     private int layoutWidth;
     private int layoutHeight;
+    private float layoutScale;
+    private final AxisAlignedBB outlineBox = AxisAlignedBB.getBoundingBox(0, 0, 0, 0, 0, 0);
 
-    void project(Minecraft mc, List<MachineTracker.Marker> markers, float partialTicks) {
+    void project(Minecraft mc, List<MachineTracker.Marker> markers, float partialTicks, boolean workbenchReady) {
         clearFrame();
         Entity camera = mc.renderViewEntity;
         if (markers.isEmpty() || camera == null) {
@@ -74,6 +78,9 @@ final class MachineOverlay {
         double playerZ = camera == player ? cameraZ : interpolate(player.lastTickPosZ, player.posZ, partialTicks);
         double rangeSquared = Settings.machineRadius * Settings.machineRadius;
 
+        if (Settings.machineOutline) {
+            renderOutlines(markers, playerX, playerY, playerZ, cameraX, cameraY, cameraZ, rangeSquared, workbenchReady);
+        }
         for (MachineTracker.Marker marker : markers) {
             double dx = marker.x - playerX;
             double dy = marker.y - playerY;
@@ -98,6 +105,40 @@ final class MachineOverlay {
         }
     }
 
+    private void renderOutlines(List<MachineTracker.Marker> markers, double playerX, double playerY, double playerZ,
+            double cameraX, double cameraY, double cameraZ, double rangeSquared, boolean workbenchReady) {
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT
+                | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT);
+        try {
+            GL11.glDisable(GL11.GL_DEPTH_TEST);
+            GL11.glDepthMask(false);
+            GL11.glDisable(GL11.GL_ALPHA_TEST);
+            GL11.glDisable(GL11.GL_FOG);
+            GL11.glDisable(GL11.GL_LIGHTING);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
+            GL11.glLineWidth(2.0F);
+            for (MachineTracker.Marker marker : markers) {
+                double dx = marker.x - playerX;
+                double dy = marker.y - playerY;
+                double dz = marker.z - playerZ;
+                if (dx * dx + dy * dy + dz * dz > rangeSquared) {
+                    continue;
+                }
+                int color = HudOverlay.color(marker.steps.get(0), workbenchReady);
+                GL11.glColor4f(((color >> 16) & 255) / 255F, ((color >> 8) & 255) / 255F, (color & 255) / 255F, 0.9F);
+                double x = marker.pos.chunkPosX - cameraX;
+                double y = marker.pos.chunkPosY - cameraY;
+                double z = marker.pos.chunkPosZ - cameraZ;
+                outlineBox.setBounds(x - 0.002, y - 0.002, z - 0.002, x + 1.002, y + 1.002, z + 1.002);
+                RenderGlobal.drawOutlinedBoundingBox(outlineBox, -1);
+            }
+        } finally {
+            GL11.glPopAttrib();
+        }
+    }
+
     void invalidateLayout() {
         layoutPlan = null;
         rows.clear();
@@ -114,13 +155,17 @@ final class MachineOverlay {
             }
             FontRenderer font = mc.fontRenderer;
             ScaledResolution resolution = new ScaledResolution(mc, mc.displayWidth, mc.displayHeight);
-            if (layoutPlan != plan || layoutFont != font || layoutWidth != resolution.getScaledWidth()
-                    || layoutHeight != resolution.getScaledHeight()) {
+            float scale = Settings.machineScale;
+            int unscaledWidth = (int) (resolution.getScaledWidth_double() / scale);
+            int unscaledHeight = (int) (resolution.getScaledHeight_double() / scale);
+            if (layoutPlan != plan || layoutFont != font || layoutWidth != unscaledWidth
+                    || layoutHeight != unscaledHeight || layoutScale != scale) {
                 invalidateLayout();
                 layoutPlan = plan;
                 layoutFont = font;
-                layoutWidth = resolution.getScaledWidth();
-                layoutHeight = resolution.getScaledHeight();
+                layoutWidth = unscaledWidth;
+                layoutHeight = unscaledHeight;
+                layoutScale = scale;
             }
             float screenWidth = (float) resolution.getScaledWidth_double();
             float screenHeight = (float) resolution.getScaledHeight_double();
@@ -129,6 +174,7 @@ final class MachineOverlay {
                 PanelContent label = content.computeIfAbsent(projected.marker.steps, steps -> layoutContent(font, steps));
                 if (label != null) {
                     projected.label = label;
+                    projected.scale = scale;
                     projected.anchorX = projected.x * screenWidth;
                     projected.anchorY = projected.y * screenHeight;
                     if (place(projected, screenWidth, screenHeight, hud)) {
@@ -182,8 +228,8 @@ final class MachineOverlay {
     }
 
     private boolean place(Projected panel, float screenWidth, float screenHeight, Rectangle hud) {
-        int width = panel.label.width;
-        int height = panel.label.height;
+        float width = panel.width();
+        float height = panel.height();
         float maxX = screenWidth - width - 1;
         panel.left = Math.max(1, Math.min(panel.anchorX - width * 0.5F, maxX));
         float limit = screenHeight - height - 1;
@@ -202,6 +248,9 @@ final class MachineOverlay {
             return true;
         }
         // Keep the crafting tracker readable when the available vertical space is too short.
+        if (hud == null) {
+            return false;
+        }
         float left = hud.x - width - GAP;
         float right = hud.x + hud.width + GAP;
         if (left >= 1 && (right > maxX || panel.anchorX < hud.getCenterX())) {
@@ -216,16 +265,16 @@ final class MachineOverlay {
 
     private float findSpace(Projected target, float start, int direction, float limit, Rectangle hud) {
         float x = target.left;
-        int width = target.label.width;
-        int height = target.label.height;
+        float width = target.width();
+        float height = target.height();
         start = outsideHud(target, start, direction, hud);
         float y = start;
-        while (y >= 1 && y <= limit && Math.abs(y - start) <= target.label.rows.get(0).height) {
+        while (y >= 1 && y <= limit && Math.abs(y - start) <= target.label.rows.get(0).height * layoutScale) {
             float next = y;
             for (Projected panel : panels) {
                 float before = panel.top - height - GAP;
-                float after = panel.top + panel.label.height + GAP;
-                if (x < panel.left + panel.label.width + GAP && x + width + GAP > panel.left
+                float after = panel.top + panel.height() + GAP;
+                if (x < panel.left + panel.width() + GAP && x + width + GAP > panel.left
                         && y > before && y < after) {
                     next = direction < 0 ? Math.min(next, before) : Math.max(next, after);
                 }
@@ -239,8 +288,8 @@ final class MachineOverlay {
     }
 
     private static float outsideHud(Projected panel, float y, int direction, Rectangle hud) {
-        if (hud != null && panel.left < hud.x + hud.width + GAP && panel.left + panel.label.width + GAP > hud.x) {
-            float above = hud.y - panel.label.height - GAP;
+        if (hud != null && panel.left < hud.x + hud.width + GAP && panel.left + panel.width() + GAP > hud.x) {
+            float above = hud.y - panel.height() - GAP;
             float below = hud.y + hud.height + GAP;
             if (y > above && y < below) {
                 return direction < 0 ? above : below;
@@ -286,7 +335,7 @@ final class MachineOverlay {
             Projected panel = panels.get(i);
             float x = panel.anchorX;
             float y = panel.anchorY;
-            float edge = y < panel.top ? panel.top : panel.top + panel.label.height;
+            float edge = y < panel.top ? panel.top : panel.top + panel.height();
             if (hud != null && x + 2 > hud.x && x - 1 < hud.x + hud.width) {
                 if (y + 1 > hud.y && y - 1 < hud.y + hud.height) {
                     continue;
@@ -315,6 +364,7 @@ final class MachineOverlay {
         GL11.glPushMatrix();
         // The item renderer takes integer coordinates. Move the complete panel in the modelview matrix.
         GL11.glTranslatef(panel.left, panel.top, 0);
+        GL11.glScalef(panel.scale, panel.scale, 1);
         try {
             Gui.drawRect(0, 0, label.width, label.height, BACKGROUND);
             int lineY = PAD;
@@ -387,6 +437,14 @@ final class MachineOverlay {
         PanelContent label;
         float x, y, depth;
         float anchorX, anchorY;
-        float left, top;
+        float left, top, scale;
+
+        float width() {
+            return label.width * scale;
+        }
+
+        float height() {
+            return label.height * scale;
+        }
     }
 }

@@ -214,7 +214,7 @@ public final class ClientTracker {
         Minecraft mc = Minecraft.getMinecraft();
         if (Settings.machineMarkers && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
                 && mc.currentScreen == null && !mc.gameSettings.hideGUI) {
-            machineOverlay.project(mc, machines.markers(mc.theWorld), event.partialTicks);
+            machineOverlay.project(mc, machines.markers(mc.theWorld), event.partialTicks, plan.workbenchReady);
         }
     }
 
