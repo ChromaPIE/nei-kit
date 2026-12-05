@@ -23,10 +23,12 @@ import net.minecraft.world.chunk.Chunk;
 
 import codechicken.nei.NEIClientConfig;
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.registry.GameRegistry;
 
 final class MachineTracker {
     private static final int REFRESH_TICKS = 3;
     private static final int SEARCH_PAD = 3;
+    private static final int DISTANT_SCAN_INTERVAL = 20;
 
     final RecipeMachines catalog = new RecipeMachines();
     final MachineAssignments assignments = new MachineAssignments();
@@ -139,6 +141,7 @@ final class MachineTracker {
 
         EntityPlayer player = mc.thePlayer;
         boolean scan = changed || ticksUntilScan-- <= 0 || plain.hasPendingSections() || player.getDistanceSq(scanX, scanY, scanZ) >= 4.0;
+        --ticksUntilDistantScan;
         if (scan) {
             ticksUntilScan = REFRESH_TICKS - 1;
             scanX = player.posX;
@@ -146,16 +149,19 @@ final class MachineTracker {
             scanZ = player.posZ;
             candidates = manual ? manualMarkers(player) : automaticMarkers(player);
             if (!manual && gregTech && probeAvailable) {
-                if (ticksUntilDistantScan-- <= 0) {
+                if (ticksUntilDistantScan <= 0) {
                     distant = distantControllers(player);
-                    ticksUntilDistantScan = 6;
+                    ticksUntilDistantScan = DISTANT_SCAN_INTERVAL;
                 }
                 Set<ChunkPosition> queued = new HashSet<>();
                 for (Marker candidate : candidates) {
                     queued.add(candidate.pos);
                 }
                 for (Marker candidate : distant) {
-                    if (!candidate.tile.isInvalid() && queued.add(candidate.pos)) {
+                    ChunkPosition pos = candidate.pos;
+                    Chunk chunk = world.getChunkFromBlockCoords(pos.chunkPosX, pos.chunkPosZ);
+                    ChunkPosition local = new ChunkPosition(pos.chunkPosX & 15, pos.chunkPosY, pos.chunkPosZ & 15);
+                    if (chunk.chunkTileEntityMap.get(local) == candidate.tile && !candidate.tile.isInvalid() && queued.add(pos)) {
                         candidates.add(candidate);
                     }
                 }
@@ -168,18 +174,29 @@ final class MachineTracker {
     }
 
     private List<Marker> distantControllers(EntityPlayer player) {
+        Block machines = GameRegistry.findBlock("gregtech", "gt.blockmachines");
+        List<RecipeMachines.Category> categories = byBlock.get(machines);
         List<Marker> found = new ArrayList<>();
-        for (Object entry : world.loadedTileEntityList) {
-            TileEntity tile = (TileEntity) entry;
-            if (tile.isInvalid() || nearby(player, tile.xCoord, tile.yCoord, tile.zCoord)
-                    || !GregTechMachineProbe.mightReach(tile, player, radius + SEARCH_PAD)) {
-                continue;
-            }
-            ChunkPosition pos = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
-            Block block = tile.getBlockType();
-            List<RecipeMachines.Category> categories = byBlock.get(block);
-            if (categories != null) {
-                addMarker(found, player, block, pos, tile, categories);
+        if (categories == null) {
+            return found;
+        }
+        int reach = MachineProbeNetwork.MAX_CONTROLLER_DISTANCE;
+        int minX = MathHelper.floor_double(player.posX - reach) >> 4;
+        int maxX = MathHelper.floor_double(player.posX + reach) >> 4;
+        int minZ = MathHelper.floor_double(player.posZ - reach) >> 4;
+        int maxZ = MathHelper.floor_double(player.posZ + reach) >> 4;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                // The world's ticking list omits client tiles that GregTech has put to sleep.
+                Chunk chunk = world.getChunkProvider().provideChunk(x, z);
+                for (Object entry : chunk.chunkTileEntityMap.values()) {
+                    TileEntity tile = (TileEntity) entry;
+                    if (!tile.isInvalid() && !nearby(player, tile.xCoord, tile.yCoord, tile.zCoord)
+                            && GregTechMachineProbe.mightReach(tile, player, radius + SEARCH_PAD)) {
+                        ChunkPosition pos = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
+                        addMarker(found, player, machines, pos, tile, categories);
+                    }
+                }
             }
         }
         return found;
@@ -200,11 +217,7 @@ final class MachineTracker {
             if (!previous.steps.isEmpty()) {
                 result.add(previous);
                 Marker owner = previous;
-                owner.inputs.forEach((pos, kinds) -> {
-                    InputMarker input = ports.computeIfAbsent(pos, InputMarker::new);
-                    input.owners.add(owner);
-                    input.kinds |= kinds;
-                });
+                owner.inputs.keySet().forEach(pos -> ports.computeIfAbsent(pos, InputMarker::new).owners.add(owner));
             }
             seen.add(candidate.pos);
         }
@@ -414,7 +427,6 @@ final class MachineTracker {
     static final class InputMarker {
         final ChunkPosition pos;
         final List<Marker> owners = new ArrayList<>();
-        int kinds;
 
         InputMarker(ChunkPosition pos) {
             this.pos = pos;

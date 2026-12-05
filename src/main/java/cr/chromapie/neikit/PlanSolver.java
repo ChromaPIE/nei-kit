@@ -29,10 +29,12 @@ import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 final class PlanSolver extends RecipeChainMath {
     private final Item programmedCircuit = GameRegistry.findItem("gregtech", "gt.integrated_circuit");
+    private final Map<RecipeId, List<MachineReadiness.OrderedInput>> orderedInputs = new HashMap<>();
     private final Map<RecipeId, Set<RecipeId>> dependencies = new HashMap<>();
     private final Set<RecipeId> waiting = new HashSet<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineShortfalls = new HashMap<>();
@@ -182,9 +184,16 @@ final class PlanSolver extends RecipeChainMath {
             Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), products, machineDemands(recipe), recipe.getIngredients()));
+                    circuits(recipe), products, machineDemands(recipe), orderedInputs(recipe)));
         });
         return crafts;
+    }
+
+    private List<MachineReadiness.OrderedInput> orderedInputs(RecipeId recipe) {
+        if (!GregTechRecipes.ASSEMBLY_LINE.equals(recipe.getHandlerName()) || !Loader.isModLoaded("gregtech")) {
+            return Collections.emptyList();
+        }
+        return orderedInputs.computeIfAbsent(recipe, GregTechRecipes::orderedInputs);
     }
 
     private List<MachineReadiness.Demand> machineDemands(RecipeId recipe) {

@@ -15,13 +15,12 @@ import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.fluids.FluidStack;
 
-import cpw.mods.fml.common.FMLCommonHandler;
-import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.ByteBufUtils;
 import cpw.mods.fml.common.network.NetworkRegistry;
 import cpw.mods.fml.common.network.simpleimpl.IMessage;
+import cpw.mods.fml.common.network.simpleimpl.IMessageHandler;
 import cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import cpw.mods.fml.relauncher.Side;
 import io.netty.buffer.ByteBuf;
@@ -37,17 +36,24 @@ public final class MachineProbeNetwork {
     static final int MAX_CONTROLLER_DISTANCE = 160;
     private final Map<EntityPlayerMP, Request> pending = new ConcurrentHashMap<>();
     private final Map<EntityPlayerMP, Long> lastProbe = new WeakHashMap<>();
-    private final boolean gregTech = Loader.isModLoaded("gregtech");
+    private final boolean gregTech;
     private long tick;
+    private IMessageHandler<Reply, IMessage> receiveReply = (reply, context) -> null;
     final SimpleNetworkWrapper channel = NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL);
 
-    MachineProbeNetwork() {
+    MachineProbeNetwork(boolean gregTech) {
+        this.gregTech = gregTech;
         channel.registerMessage((request, context) -> {
             EntityPlayerMP player = context.getServerHandler().playerEntity;
             pending.putIfAbsent(player, request);
             return null;
         }, Request.class, 0, Side.SERVER);
-        FMLCommonHandler.instance().bus().register(this);
+        // The dedicated server also needs the discriminator to encode its replies.
+        channel.registerMessage((reply, context) -> receiveReply.onMessage(reply, context), Reply.class, 1, Side.CLIENT);
+    }
+
+    void receiveReplies(IMessageHandler<Reply, IMessage> handler) {
+        receiveReply = handler;
     }
 
     @SubscribeEvent

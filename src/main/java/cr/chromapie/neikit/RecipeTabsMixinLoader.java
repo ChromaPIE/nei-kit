@@ -24,6 +24,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
         if (loadedMods.contains("gregtech")) {
             mixins.add("GregTechStructureCheckMixin");
             mixins.add("GregTechStructurePieceMixin");
+            mixins.add("GregTechAssemblyLineMixin");
+            mixins.add("GregTechBasicMachineAccess");
+            mixins.add("GregTechMultiblockAccess");
         }
         return mixins;
     }

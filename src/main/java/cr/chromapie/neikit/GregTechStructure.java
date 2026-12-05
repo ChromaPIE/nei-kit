@@ -7,8 +7,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.WeakHashMap;
 
+import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
+
+import com.gtnewhorizon.structurelib.structure.IStructureElement;
+import com.gtnewhorizon.structurelib.structure.IStructureWalker;
 
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.implementations.MTEEnhancedMultiBlockBase;
@@ -31,6 +35,18 @@ public final class GregTechStructure {
         Validation validation = current.get();
         if (validation != null && validation.controller == controller) {
             validation.pieces.add(new Piece(name, a, b, c));
+        }
+    }
+
+    public static int checkpoint(MTEMultiBlockBase controller) {
+        Validation validation = current.get();
+        return validation != null && validation.controller == controller ? validation.pieces.size() : -1;
+    }
+
+    public static void discardPieces(MTEMultiBlockBase controller, int checkpoint) {
+        Validation validation = current.get();
+        if (checkpoint >= 0 && validation != null && validation.controller == controller) {
+            validation.pieces.subList(checkpoint, validation.pieces.size()).clear();
         }
     }
 
@@ -65,10 +81,13 @@ public final class GregTechStructure {
                     ? previous : new Structure(++nextVersion, members);
             validation.previous = null;
         }
-        return validation.shape;
+        World world = controller.getBaseMetaTileEntity().getWorld();
+        return validation.shape.chunks.stream().allMatch(chunk -> world.getChunkProvider().chunkExists(chunk.chunkXPos, chunk.chunkZPos))
+                ? validation.shape : Structure.EMPTY;
     }
 
-    private static List<ChunkPosition> collect(MTEEnhancedMultiBlockBase<?> controller, ChunkPosition origin, List<Piece> pieces) {
+    private static <T extends MTEEnhancedMultiBlockBase<T>> List<ChunkPosition> collect(
+            MTEEnhancedMultiBlockBase<T> controller, ChunkPosition origin, List<Piece> pieces) {
         IGregTechTileEntity base = controller.getBaseMetaTileEntity();
         World world = base.getWorld();
         Set<ChunkPosition> blocks = new LinkedHashSet<>();
@@ -76,15 +95,23 @@ public final class GregTechStructure {
         boolean[] incomplete = { false };
         for (Piece piece : pieces) {
             controller.getStructureDefinition().iterate(piece.name, world, controller.getExtendedFacing(), origin.chunkPosX,
-                    origin.chunkPosY, origin.chunkPosZ, piece.a, piece.b, piece.c, (element, access, x, y, z, a, b, c) -> {
-                        if (!world.blockExists(x, y, z) || blocks.size() >= MachineProbeNetwork.MAX_STRUCTURE) {
+                    origin.chunkPosY, origin.chunkPosZ, piece.a, piece.b, piece.c, new IStructureWalker<T>() {
+                        @Override
+                        public boolean visit(IStructureElement<T> element, World access, int x, int y, int z,
+                                int a, int b, int c) {
+                            if (!access.isAirBlock(x, y, z)) {
+                                blocks.add(new ChunkPosition(x, y, z));
+                            }
+                            incomplete[0] = blocks.size() > MachineProbeNetwork.MAX_STRUCTURE;
+                            return !incomplete[0];
+                        }
+
+                        @Override
+                        public boolean blockNotLoaded(IStructureElement<T> element, World access, int x, int y,
+                                int z, int a, int b, int c) {
                             incomplete[0] = true;
                             return false;
                         }
-                        if (!world.isAirBlock(x, y, z)) {
-                            blocks.add(new ChunkPosition(x, y, z));
-                        }
-                        return true;
                     });
             if (incomplete[0]) {
                 // Retry once the piece's chunks are loaded.
@@ -109,10 +136,14 @@ public final class GregTechStructure {
         static final Structure EMPTY = new Structure(0, Collections.emptyList());
         final int version;
         final List<ChunkPosition> members;
+        final Set<ChunkCoordIntPair> chunks = new LinkedHashSet<>();
 
         Structure(int version, List<ChunkPosition> members) {
             this.version = version;
             this.members = members;
+            for (ChunkPosition pos : members) {
+                chunks.add(new ChunkCoordIntPair(pos.chunkPosX >> 4, pos.chunkPosZ >> 4));
+            }
         }
     }
 

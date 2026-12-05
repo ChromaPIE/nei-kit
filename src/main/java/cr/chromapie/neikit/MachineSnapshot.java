@@ -9,6 +9,8 @@ import net.minecraftforge.fluids.FluidStack;
 final class MachineSnapshot {
     static final int ITEM = 1;
     static final int FLUID = 2;
+    static final int STOCKING_LOCAL_SLOTS = -2;
+    static final int CONTROLLER_SLOT = -3;
 
     final boolean formed;
     final boolean separated;

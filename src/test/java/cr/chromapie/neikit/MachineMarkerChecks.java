@@ -9,6 +9,8 @@ import java.util.HashMap;
 import java.util.List;
 
 import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
+import net.minecraft.item.ItemStack;
 import net.minecraft.launchwrapper.Launch;
 import net.minecraft.launchwrapper.LaunchClassLoader;
 import net.minecraft.world.ChunkPosition;
@@ -17,8 +19,8 @@ import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 
 public final class MachineMarkerChecks {
     private static final ChunkPosition LEFT = new ChunkPosition(4, 64, -7);
@@ -72,16 +74,67 @@ public final class MachineMarkerChecks {
         check(shape.x == 6.5, "Structure label is centered between the physical members");
         check(shape.inRange(8.9, 64.5, -6.5, 0.01), "A structure is in range from a far extremity");
         check(!shape.inRange(6.5, 64.5, -6.5, 0.01), "The interior gap does not count as a structure block");
+        checkOrderedInputs();
         checkPacket();
-        System.out.println("13 machine marker checks passed");
+        System.out.println("19 machine marker checks passed");
+    }
+
+    private static void checkOrderedInputs() {
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        List<ItemStack> alternatives = Collections.singletonList(iron);
+        List<MachineReadiness.OrderedInput> inputs = Arrays.asList(
+                new MachineReadiness.OrderedInput(0, iron, alternatives),
+                new MachineReadiness.OrderedInput(1, iron, alternatives), new MachineReadiness.OrderedInput(0, stock(B, 400)),
+                new MachineReadiness.OrderedInput(1, stock(A, 600)));
+        List<MachineReadiness.Demand> demands = Arrays.asList(demand(600, 600, A), demand(400, 400, B),
+                new MachineReadiness.Demand(alternatives, Collections.emptyList(), 4, 4));
+        Plan.Step step = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(), demands, inputs);
+        ChunkPosition fluidA = new ChunkPosition(0, 64, 2), fluidB = new ChunkPosition(0, 64, 3);
+        MachineSnapshot.Port ironLeft = orderedPort(LEFT, MachineSnapshot.ITEM, 0, alternatives, Collections.emptyList());
+        MachineSnapshot.Port ironRight = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, alternatives, Collections.emptyList());
+        MachineSnapshot.Port fluidFirst = orderedPort(fluidB, MachineSnapshot.FLUID, 0, Collections.emptyList(),
+                Collections.singletonList(stock(B, 400)));
+        MachineSnapshot.Port fluidSecond = orderedPort(fluidA, MachineSnapshot.FLUID, 1, Collections.emptyList(),
+                Collections.singletonList(stock(A, 600)));
+        MachineSnapshot.Port emptyRight = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, Collections.emptyList(), Collections.emptyList());
+        MachineSnapshot.Port emptyFirst = orderedPort(fluidB, MachineSnapshot.FLUID, 0, Collections.emptyList(), Collections.emptyList());
+        MachineReadiness.Result missing = MachineReadiness.evaluate(step, orderedMachine(ironLeft, emptyRight, emptyFirst, fluidSecond));
+        check(missing.status == Plan.Status.WAITING && missing.routes.keySet().containsAll(Arrays.asList(RIGHT, fluidB))
+                && missing.routes.size() == 2, "Native item and fluid order identifies the two empty ports");
+        check(MachineReadiness.evaluate(step, orderedMachine(ironLeft, ironRight, fluidFirst, fluidSecond)).status == Plan.Status.READY,
+                "Two copies of an ingredient require stock in two fixed busses");
+        check(MachineReadiness.evaluate(step, orderedMachine(ironLeft, ironRight, fluidFirst)).status == Plan.Status.WAITING,
+                "A missing ordered input hatch prevents readiness");
+
+        MachineSnapshot.Port unrelated = new MachineSnapshot.Port(LEFT, MachineSnapshot.FLUID, -1, true,
+                Collections.emptyList(), Collections.singletonList(stock(B, 400)));
+        MachineSnapshot.Port compatible = new MachineSnapshot.Port(LEFT, MachineSnapshot.FLUID, -1, true,
+                Collections.emptyList(), Collections.singletonList(stock(A, 600)));
+        check(MachineReadiness.evaluate(step(demand(600, 600, A)), machine(unrelated, compatible)).status == Plan.Status.READY,
+                "A later pattern buffer can cover a shortage");
+        check(MachineReadiness.evaluate(step(demand(600, 600, A), demand(400, 400, B)), machine(unrelated, compatible))
+                .status == Plan.Status.WAITING, "Independent pattern buffers cannot pool their stock");
+    }
+
+    private static MachineSnapshot orderedMachine(MachineSnapshot.Port... ports) {
+        return new MachineSnapshot(true, false, true, Collections.emptyList(), Arrays.asList(ports));
+    }
+
+    private static MachineSnapshot.Port orderedPort(ChunkPosition pos, int kind, int index, List<ItemStack> items,
+            List<FluidStack> fluids) {
+        return new MachineSnapshot.Port(pos, kind, -1, false, false, index, 1, items, fluids);
     }
 
     private static void checkPacket() {
         MachineSnapshot original = new MachineSnapshot(true, false, true, 42, Arrays.asList(LEFT, RIGHT),
                 Collections.singletonList(port(RIGHT, 3, true, stock(A, 250000000))));
-        ByteBuf bytes = Unpooled.buffer();
+        MachineProbeNetwork network = new MachineProbeNetwork(false);
+        FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
+                new MachineProbeNetwork.Reply(-7, 113, LEFT, original));
+        ByteBuf bytes = packet.payload();
         try {
-            new MachineProbeNetwork.Reply(-7, 113, LEFT, original).toBytes(bytes);
+            check(MachineProbeNetwork.CHANNEL.equals(packet.channel()) && bytes.readUnsignedByte() == 1,
+                    "The common network setup registers the reply encoder without a client");
             MachineProbeNetwork.Reply read = new MachineProbeNetwork.Reply();
             read.fromBytes(bytes);
             check(read.dimension == -7 && read.sequence == 113 && LEFT.equals(read.pos)

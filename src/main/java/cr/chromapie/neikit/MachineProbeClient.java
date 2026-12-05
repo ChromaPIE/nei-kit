@@ -26,15 +26,16 @@ public final class MachineProbeClient {
     private int sequence;
     private int nextSend;
     private int tick;
+    private int freshness = FRESH_TICKS;
 
     MachineProbeClient(MachineProbeNetwork network) {
         this.network = network;
-        network.channel.registerMessage((reply, context) -> {
+        network.receiveReplies((reply, context) -> {
             if (context.getClientHandler().getNetworkManager() == remote) {
                 replies.add(reply);
             }
             return null;
-        }, MachineProbeNetwork.Reply.class, 1, Side.CLIENT);
+        });
     }
 
     @SubscribeEvent
@@ -95,7 +96,7 @@ public final class MachineProbeClient {
 
     MachineSnapshot snapshot(ChunkPosition pos, TileEntity tile) {
         Entry entry = entries.get(pos);
-        return entry != null && entry.tile == tile && tick - entry.received <= FRESH_TICKS ? entry.snapshot : null;
+        return entry != null && entry.tile == tile && tick - entry.received <= freshness ? entry.snapshot : null;
     }
 
     void poll(List<MachineTracker.Marker> candidates) {
@@ -113,6 +114,8 @@ public final class MachineProbeClient {
             }
         }
         entries.values().removeIf(entry -> tick - entry.seen > 20);
+        int batches = (entries.size() + MachineProbeNetwork.BATCH - 1) / MachineProbeNetwork.BATCH;
+        freshness = Math.max(FRESH_TICKS, (batches + 1) * MachineProbeNetwork.INTERVAL);
         if (tick < nextSend) {
             return;
         }

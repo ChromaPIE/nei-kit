@@ -29,7 +29,8 @@ final class ForgeMachineProbe {
             return snapshot(pos, MachineSnapshot.ITEM, items, Collections.emptyList());
         }
         if (!(tile instanceof ISidedInventory)) {
-            return null;
+            return tile instanceof IFluidHandler
+                    ? snapshot(pos, MachineSnapshot.FLUID, Collections.emptyList(), fluids((IFluidHandler) tile)) : null;
         }
         ISidedInventory inventory = (ISidedInventory) tile;
         if (!inventory.isUseableByPlayer(player)) {

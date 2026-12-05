@@ -45,88 +45,114 @@ final class MachineReadiness {
     }
 
     private static Result orderedInputs(Plan.Step step, List<MachineSnapshot.Port> ports) {
-        Map<Demand, List<OrderedSlot>> slots = new LinkedHashMap<>();
-        int itemIndex = 0, fluidIndex = 0;
-        for (ItemStack ingredient : step.recipeInputs) {
-            if (ingredient == null) {
-                continue;
-            }
-            FluidStack fluid = StackInfo.isFluidDisplayItem(ingredient) ? StackInfo.getFluid(ingredient) : null;
-            int kind = fluid == null ? MachineSnapshot.ITEM : MachineSnapshot.FLUID;
-            int index = fluid == null ? itemIndex++ : fluidIndex++;
-            for (Demand demand : step.machineDemands) {
-                if (demand.requested > 0 && (fluid == null ? demand.matches(ingredient) : demand.matches(fluid))) {
-                    MachineSnapshot.Port target = null;
-                    for (MachineSnapshot.Port port : ports) {
-                        if (port.kinds == kind && port.index == index) {
-                            target = port;
-                            break;
-                        }
-                    }
-                    slots.computeIfAbsent(demand, key -> new ArrayList<>())
-                            .add(new OrderedSlot(kind, target, Math.max(0, StackInfo.getAmount(ingredient))));
-                    break;
-                }
-            }
+        if (step.orderedInputs.isEmpty()) {
+            return new Result(step.status, Collections.emptyMap());
         }
         Map<ChunkPosition, Integer> routes = new LinkedHashMap<>();
-        boolean foundShortage = false;
+        Map<Demand, Long> missing = new LinkedHashMap<>();
+        List<Supply> networkUsed = new ArrayList<>();
         boolean waiting = false;
-        for (Demand demand : step.machineDemands) {
-            if (demand.requested == 0) {
-                continue;
-            }
-            List<OrderedSlot> candidates = slots.getOrDefault(demand, Collections.emptyList());
-            long recipeQuantity = 0;
-            for (OrderedSlot slot : candidates) {
-                recipeQuantity += slot.perCraft * step.crafts;
-            }
-            if (candidates.isEmpty() || (candidates.size() > 1 && recipeQuantity != demand.requested)) {
-                return new Result(step.status, Collections.emptyMap());
-            }
-            long missing = 0;
-            for (OrderedSlot slot : candidates) {
-                if (slot.port == null) {
+        for (OrderedInput input : step.orderedInputs) {
+            MachineSnapshot.Port port = ports.stream().filter(p -> p.kinds == input.kind && p.index == input.index)
+                    .findFirst().orElse(null);
+            long requested = input.perCraft == 0 ? 1 : input.perCraft * step.crafts;
+            long loaded = port == null ? 0 : input.loaded(port, requested, networkUsed);
+            if (loaded < requested) {
+                if (port == null) {
                     waiting = true;
-                    continue;
-                }
-                long requested = candidates.size() == 1 ? demand.requested : slot.perCraft * step.crafts;
-                long loaded = 0;
-                if (slot.kind == MachineSnapshot.ITEM) {
-                    for (ItemStack stack : slot.port.items) {
-                        if (demand.matches(stack)) {
-                            loaded += stack.stackSize;
-                        }
-                    }
                 } else {
-                    for (FluidStack fluid : slot.port.fluids) {
-                        if (demand.matches(fluid)) {
-                            loaded += fluid.amount;
-                        }
-                    }
+                    routes.merge(port.pos, input.kind, (left, right) -> left | right);
                 }
-                if (loaded < requested) {
-                    missing += requested - loaded;
-                    routes.merge(slot.port.pos, slot.kind, (left, right) -> left | right);
+                Demand demand = step.machineDemands.stream().filter(input::isOriginal).findFirst()
+                        .orElseGet(() -> step.machineDemands.stream().filter(input::matches).findFirst().orElse(null));
+                if (input.perCraft == 0 || demand == null) {
+                    waiting = true;
+                } else {
+                    missing.merge(demand, requested - loaded, Long::sum);
                 }
             }
-            if (missing > demand.requested - demand.shortfall) {
+        }
+        for (Map.Entry<Demand, Long> shortage : missing.entrySet()) {
+            Demand demand = shortage.getKey();
+            if (shortage.getValue() > demand.requested - demand.shortfall) {
                 waiting = true;
             }
-            foundShortage |= demand.shortfall > 0;
         }
-        return new Result(waiting ? Plan.Status.WAITING : foundShortage ? Plan.Status.READY : step.status, routes);
+        return new Result(waiting ? Plan.Status.WAITING : Plan.Status.READY, routes);
     }
 
-    private static final class OrderedSlot {
+    static final class OrderedInput {
         final int kind;
-        final MachineSnapshot.Port port;
+        final int index;
         final long perCraft;
+        final ItemStack item;
+        final FluidStack fluid;
+        final List<ItemStack> alternatives;
 
-        OrderedSlot(int kind, MachineSnapshot.Port port, long perCraft) {
-            this.kind = kind;
-            this.port = port;
-            this.perCraft = perCraft;
+        OrderedInput(int index, ItemStack item, List<ItemStack> alternatives) {
+            kind = MachineSnapshot.ITEM;
+            this.index = index;
+            this.item = item;
+            fluid = null;
+            this.alternatives = alternatives;
+            perCraft = item.stackSize;
+        }
+
+        OrderedInput(int index, FluidStack fluid) {
+            kind = MachineSnapshot.FLUID;
+            this.index = index;
+            item = null;
+            this.fluid = fluid;
+            alternatives = Collections.emptyList();
+            perCraft = fluid.amount;
+        }
+
+        boolean isOriginal(Demand demand) {
+            return item == null ? demand.originalFluid != null && fluid.isFluidEqual(demand.originalFluid)
+                    : demand.originalItem != null && item.isItemEqual(demand.originalItem)
+                            && ItemStack.areItemStackTagsEqual(item, demand.originalItem);
+        }
+
+        boolean matches(Demand demand) {
+            return item == null ? demand.matches(fluid) : demand.matches(item) || alternatives.stream().anyMatch(demand::matches);
+        }
+
+        long loaded(MachineSnapshot.Port port, long requested, List<Supply> networkUsed) {
+            if (item == null && !port.fluids.isEmpty() && fluid.isFluidEqual(port.fluids.get(0))) {
+                FluidStack stock = port.fluids.get(0);
+                return used(port, new Supply(null, stock, stock.amount, port.networked), requested, networkUsed);
+            }
+            if (item != null && !port.items.isEmpty()) {
+                ItemStack stock = port.items.get(0);
+                for (ItemStack variant : alternatives) {
+                    if (variant != null && NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, stock)) {
+                        if (variant.stackSize == 0) {
+                            return requested;
+                        }
+                        long consumed = used(port, new Supply(stock, null, stock.stackSize, port.networked),
+                                perCraft == 0 ? 1 : requested / perCraft * variant.stackSize, networkUsed);
+                        return perCraft == 0 ? consumed : consumed / variant.stackSize * perCraft
+                                + consumed % variant.stackSize * perCraft / variant.stackSize;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static long used(MachineSnapshot.Port port, Supply stock, long requested, List<Supply> networkUsed) {
+            if (!port.networked) {
+                return Math.min(requested, stock.remaining);
+            }
+            for (Supply existing : networkUsed) {
+                if (stock.sameResource(existing)) {
+                    long consumed = Math.min(requested, Math.max(0, stock.remaining - existing.remaining));
+                    existing.remaining += consumed;
+                    return consumed;
+                }
+            }
+            stock.remaining = Math.min(requested, stock.remaining);
+            networkUsed.add(stock);
+            return stock.remaining;
         }
     }
 
@@ -139,14 +165,22 @@ final class MachineReadiness {
                 groups.add(Collections.singletonList(port));
             } else {
                 standard.add(port);
-                colors.add(port.color);
+                if (port.color != -1) {
+                    colors.add(port.color);
+                }
             }
+        }
+        if (colors.isEmpty()) {
+            colors.add(-1);
         }
         for (int color : colors) {
             List<MachineSnapshot.Port> shared = new ArrayList<>();
             List<MachineSnapshot.Port> itemBuses = new ArrayList<>();
             for (MachineSnapshot.Port port : standard) {
                 if (port.color != -1 && port.color != color) {
+                    continue;
+                }
+                if (machine.separated && port.kinds == 0 && port.index == MachineSnapshot.STOCKING_LOCAL_SLOTS) {
                     continue;
                 }
                 if (machine.separated && (port.kinds & MachineSnapshot.ITEM) != 0) {
@@ -161,6 +195,11 @@ final class MachineReadiness {
                 for (MachineSnapshot.Port itemBus : itemBuses) {
                     List<MachineSnapshot.Port> group = new ArrayList<>(shared);
                     group.add(itemBus);
+                    for (MachineSnapshot.Port port : standard) {
+                        if (port.index == MachineSnapshot.STOCKING_LOCAL_SLOTS && itemBus.pos.equals(port.pos)) {
+                            group.add(port);
+                        }
+                    }
                     groups.add(group);
                 }
             }
@@ -173,10 +212,14 @@ final class MachineReadiness {
         final List<FluidStack> fluids = new ArrayList<>();
         final long requested;
         final long shortfall;
+        final ItemStack originalItem;
+        final FluidStack originalFluid;
 
         Demand(List<ItemStack> items, List<FluidStack> fluids, long requested, long shortfall) {
             this.items.addAll(items);
             this.fluids.addAll(fluids);
+            originalItem = items.isEmpty() ? null : items.get(0);
+            originalFluid = fluids.isEmpty() ? null : fluids.get(0);
             this.requested = requested;
             this.shortfall = shortfall;
         }
@@ -184,6 +227,8 @@ final class MachineReadiness {
         Demand(BookmarkItem ingredient, long requested, long shortfall) {
             this.requested = ingredient.getStackSize(requested);
             this.shortfall = ingredient.getStackSize(shortfall);
+            originalFluid = StackInfo.isFluidDisplayItem(ingredient.itemStack) ? StackInfo.getFluid(ingredient.itemStack) : null;
+            originalItem = originalFluid == null ? ingredient.itemStack : null;
             for (ItemStack variant : ingredient.permutations.values()) {
                 FluidStack fluid = StackInfo.isFluidDisplayItem(variant) ? StackInfo.getFluid(variant) : null;
                 if (fluid == null) {
@@ -195,7 +240,7 @@ final class MachineReadiness {
         }
 
         boolean matches(ItemStack stack) {
-            return items.stream().anyMatch(item -> NEIClientUtils.areStacksSameTypeCraftingWithNBT(item, stack));
+            return stack != null && items.stream().anyMatch(item -> NEIClientUtils.areStacksSameTypeCraftingWithNBT(item, stack));
         }
 
         boolean matches(FluidStack stack) {
@@ -318,10 +363,7 @@ final class MachineReadiness {
     private static void addSupply(List<Supply> supplies, Supply stock) {
         if (stock.networked) {
             for (Supply other : supplies) {
-                if (other.networked && (stock.fluid != null
-                        ? other.fluid != null && stock.fluid.isFluidEqual(other.fluid)
-                        : other.item != null && stock.item.isItemEqual(other.item)
-                            && ItemStack.areItemStackTagsEqual(stock.item, other.item))) {
+                if (other.networked && stock.sameResource(other)) {
                     other.remaining = Math.max(other.remaining, stock.remaining);
                     return;
                 }
@@ -341,6 +383,11 @@ final class MachineReadiness {
             this.fluid = fluid;
             this.remaining = remaining;
             this.networked = networked;
+        }
+
+        boolean sameResource(Supply other) {
+            return fluid != null ? other.fluid != null && fluid.isFluidEqual(other.fluid)
+                    : other.item != null && item.isItemEqual(other.item) && ItemStack.areItemStackTagsEqual(item, other.item);
         }
     }
 
