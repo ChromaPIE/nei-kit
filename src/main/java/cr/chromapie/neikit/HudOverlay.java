@@ -124,7 +124,11 @@ final class HudOverlay {
         if (workbenchReady) {
             return WORKBENCH;
         }
-        return step.status == Plan.Status.GATHER ? GATHER : step.status == Plan.Status.READY ? READY : WAITING;
+        return color(step.status);
+    }
+
+    static int color(Plan.Status status) {
+        return status == Plan.Status.GATHER ? GATHER : status == Plan.Status.READY ? READY : WAITING;
     }
 
     private static void text(FontRenderer font, String value, int x, int y, int width, int color) {

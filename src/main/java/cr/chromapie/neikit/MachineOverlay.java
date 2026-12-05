@@ -20,6 +20,7 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.world.ChunkPosition;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.util.vector.Matrix4f;
@@ -46,6 +47,10 @@ final class MachineOverlay {
     private final List<Projected> projectionPool = new ArrayList<>();
     private final List<Projected> visible = new ArrayList<>();
     private final List<Projected> panels = new ArrayList<>();
+    private final List<MachineTracker.Marker> inRange = new ArrayList<>();
+    private final Map<MachineTracker.Marker, Projected> visibleMachines = new IdentityHashMap<>();
+    private final List<ProjectedInput> inputPool = new ArrayList<>();
+    private final List<ProjectedInput> visibleInputs = new ArrayList<>();
     private final Map<Plan.Step, Row> rows = new IdentityHashMap<>();
     private final Map<List<Plan.Step>, PanelContent> content = new IdentityHashMap<>();
     private Plan layoutPlan;
@@ -55,7 +60,8 @@ final class MachineOverlay {
     private float layoutScale;
     private final AxisAlignedBB outlineBox = AxisAlignedBB.getBoundingBox(0, 0, 0, 0, 0, 0);
 
-    void project(Minecraft mc, List<MachineTracker.Marker> markers, float partialTicks, boolean workbenchReady) {
+    void project(Minecraft mc, List<MachineTracker.Marker> markers, List<MachineTracker.InputMarker> inputs,
+            float partialTicks, boolean workbenchReady) {
         clearFrame();
         Entity camera = mc.renderViewEntity;
         if (markers.isEmpty() || camera == null) {
@@ -78,19 +84,13 @@ final class MachineOverlay {
         double playerZ = camera == player ? cameraZ : interpolate(player.lastTickPosZ, player.posZ, partialTicks);
         double rangeSquared = Settings.machineRadius * Settings.machineRadius;
 
-        if (Settings.machineOutline) {
-            renderOutlines(markers, playerX, playerY, playerZ, cameraX, cameraY, cameraZ, rangeSquared, workbenchReady);
-        }
         for (MachineTracker.Marker marker : markers) {
-            double dx = marker.x - playerX;
-            double dy = marker.y - playerY;
-            double dz = marker.z - playerZ;
-            if (dx * dx + dy * dy + dz * dz > rangeSquared) {
+            if (!marker.shape.inRange(playerX, playerY, playerZ, rangeSquared)) {
                 continue;
             }
-            point.set((float) (marker.x - cameraX), (float) (marker.y + 0.58 - cameraY), (float) (marker.z - cameraZ), 1.0F);
-            Matrix4f.transform(combined, point, clip);
-            if (clip.w > 0.0F && Math.abs(clip.x) <= clip.w && Math.abs(clip.y) <= clip.w && Math.abs(clip.z) <= clip.w) {
+            inRange.add(marker);
+            double height = marker.shape.members.isEmpty() ? 0.58 : 0.0;
+            if (projectPoint(marker.x - cameraX, marker.y + height - cameraY, marker.z - cameraZ)) {
                 int index = visible.size();
                 if (index == projectionPool.size()) {
                     projectionPool.add(new Projected());
@@ -101,12 +101,38 @@ final class MachineOverlay {
                 projected.y = (1.0F - clip.y / clip.w) * 0.5F;
                 projected.depth = clip.w;
                 visible.add(projected);
+                visibleMachines.put(marker, projected);
             }
+        }
+        for (MachineTracker.InputMarker input : inputs) {
+            ChunkPosition pos = input.pos;
+            double x = pos.chunkPosX + 0.5, y = pos.chunkPosY + 0.5, z = pos.chunkPosZ + 0.5;
+            double dx = x - playerX, dy = y - playerY, dz = z - playerZ;
+            if (dx * dx + dy * dy + dz * dz > rangeSquared || !projectPoint(x - cameraX, y + 0.45 - cameraY, z - cameraZ)) {
+                continue;
+            }
+            int index = visibleInputs.size();
+            if (index == inputPool.size()) {
+                inputPool.add(new ProjectedInput());
+            }
+            ProjectedInput projected = inputPool.get(index);
+            projected.input = input;
+            projected.x = (clip.x / clip.w + 1.0F) * 0.5F;
+            projected.y = (1.0F - clip.y / clip.w) * 0.5F;
+            visibleInputs.add(projected);
+        }
+        if (Settings.machineOutline && !inRange.isEmpty()) {
+            renderOutlines(cameraX, cameraY, cameraZ, workbenchReady);
         }
     }
 
-    private void renderOutlines(List<MachineTracker.Marker> markers, double playerX, double playerY, double playerZ,
-            double cameraX, double cameraY, double cameraZ, double rangeSquared, boolean workbenchReady) {
+    private boolean projectPoint(double x, double y, double z) {
+        point.set((float) x, (float) y, (float) z, 1.0F);
+        Matrix4f.transform(combined, point, clip);
+        return clip.w > 0.0F && Math.abs(clip.x) <= clip.w && Math.abs(clip.y) <= clip.w && Math.abs(clip.z) <= clip.w;
+    }
+
+    private void renderOutlines(double cameraX, double cameraY, double cameraZ, boolean workbenchReady) {
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT
                 | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT);
         try {
@@ -115,18 +141,18 @@ final class MachineOverlay {
             GL11.glDisable(GL11.GL_ALPHA_TEST);
             GL11.glDisable(GL11.GL_FOG);
             GL11.glDisable(GL11.GL_LIGHTING);
+            OpenGlHelper.setActiveTexture(OpenGlHelper.lightmapTexUnit);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            OpenGlHelper.setActiveTexture(OpenGlHelper.defaultTexUnit);
             GL11.glDisable(GL11.GL_TEXTURE_2D);
             GL11.glEnable(GL11.GL_BLEND);
             OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
             GL11.glLineWidth(2.0F);
-            for (MachineTracker.Marker marker : markers) {
-                double dx = marker.x - playerX;
-                double dy = marker.y - playerY;
-                double dz = marker.z - playerZ;
-                if (dx * dx + dy * dy + dz * dz > rangeSquared) {
+            for (MachineTracker.Marker marker : inRange) {
+                if (!marker.shape.members.isEmpty()) {
                     continue;
                 }
-                int color = HudOverlay.color(marker.steps.get(0), workbenchReady);
+                int color = statusColor(marker, 0, workbenchReady);
                 GL11.glColor4f(((color >> 16) & 255) / 255F, ((color >> 8) & 255) / 255F, (color & 255) / 255F, 0.9F);
                 double x = marker.pos.chunkPosX - cameraX;
                 double y = marker.pos.chunkPosY - cameraY;
@@ -134,9 +160,24 @@ final class MachineOverlay {
                 outlineBox.setBounds(x - 0.002, y - 0.002, z - 0.002, x + 1.002, y + 1.002, z + 1.002);
                 RenderGlobal.drawOutlinedBoundingBox(outlineBox, -1);
             }
+            Tessellator tessellator = Tessellator.instance;
+            tessellator.startDrawing(GL11.GL_LINES);
+            for (MachineTracker.Marker marker : inRange) {
+                if (!marker.shape.members.isEmpty()) {
+                    tessellator.setColorRGBA_I(statusColor(marker, 0, workbenchReady), 230);
+                    marker.shape.drawEdges(tessellator, cameraX, cameraY, cameraZ);
+                }
+            }
+            tessellator.draw();
         } finally {
             GL11.glPopAttrib();
         }
+    }
+
+    private static int statusColor(MachineTracker.Marker marker, int row, boolean workbenchReady) {
+        Plan.Step step = marker.steps.get(row);
+        Plan.Status status = marker.statuses.get(row);
+        return status == step.status ? HudOverlay.color(step, workbenchReady) : HudOverlay.color(status);
     }
 
     void invalidateLayout() {
@@ -146,7 +187,8 @@ final class MachineOverlay {
     }
 
     void draw(Minecraft mc, Plan plan, Rectangle hud) {
-        if (visible.isEmpty()) {
+        if (visible.isEmpty() && visibleInputs.isEmpty()) {
+            clearFrame();
             return;
         }
         try {
@@ -182,8 +224,8 @@ final class MachineOverlay {
                     }
                 }
             }
-            if (!panels.isEmpty()) {
-                render(font, screenWidth, screenHeight, hud);
+            if (!panels.isEmpty() || !visibleInputs.isEmpty()) {
+                render(font, screenWidth, screenHeight, hud, plan.workbenchReady);
             }
         } finally {
             clearFrame();
@@ -198,6 +240,12 @@ final class MachineOverlay {
         }
         visible.clear();
         panels.clear();
+        inRange.clear();
+        visibleMachines.clear();
+        for (ProjectedInput input : visibleInputs) {
+            input.input = null;
+        }
+        visibleInputs.clear();
     }
 
     private PanelContent layoutContent(FontRenderer font, List<Plan.Step> steps) {
@@ -208,7 +256,7 @@ final class MachineOverlay {
         List<Row> panelRows = new ArrayList<>();
         for (int i = 0; i < steps.size(); i++) {
             Row row = rows.computeIfAbsent(steps.get(i), step -> new Row(font, step,
-                    Math.min(152, layoutWidth - 2 * PAD - 2), layoutPlan.workbenchReady));
+                    Math.min(152, layoutWidth - 2 * PAD - 2)));
             int footer = i + 1 < steps.size() ? lineHeight : 0;
             if (rowsHeight + row.height + footer > space) {
                 break;
@@ -298,7 +346,7 @@ final class MachineOverlay {
         return y;
     }
 
-    private void render(FontRenderer font, float width, float height, Rectangle hud) {
+    private void render(FontRenderer font, float width, float height, Rectangle hud, boolean workbenchReady) {
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glMatrixMode(GL11.GL_PROJECTION);
         GL11.glPushMatrix();
@@ -313,9 +361,10 @@ final class MachineOverlay {
             GuiContainerManager.enable2DRender();
             GL11.glDisable(GL11.GL_FOG);
             GL11.glDepthMask(false);
-            drawAnchors(hud);
+            drawInputs(font, width, height, hud, workbenchReady);
+            drawAnchors(hud, workbenchReady);
             for (int i = panels.size() - 1; i >= 0; i--) {
-                drawPanel(font, panels.get(i));
+                drawPanel(font, panels.get(i), workbenchReady);
             }
         } finally {
             GL11.glPopMatrix();
@@ -325,7 +374,7 @@ final class MachineOverlay {
         }
     }
 
-    private void drawAnchors(Rectangle hud) {
+    private void drawAnchors(Rectangle hud, boolean workbenchReady) {
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
@@ -342,7 +391,7 @@ final class MachineOverlay {
                 }
                 edge = y < hud.y ? Math.min(edge, hud.y) : Math.max(edge, hud.y + hud.height);
             }
-            int color = panel.label.rows.get(0).color;
+            int color = statusColor(panel.marker, 0, workbenchReady);
             tessellator.setColorRGBA_I(color, 0x90);
             quad(tessellator, x, Math.min(edge, y), x + 1, Math.max(edge, y));
             tessellator.setColorRGBA_I(color, 0xFF);
@@ -352,6 +401,108 @@ final class MachineOverlay {
         GL11.glEnable(GL11.GL_TEXTURE_2D);
     }
 
+    private void drawInputs(FontRenderer font, float screenWidth, float screenHeight, Rectangle hud, boolean workbenchReady) {
+        if (visibleInputs.isEmpty()) {
+            return;
+        }
+        float scale = layoutScale;
+        for (ProjectedInput input : visibleInputs) {
+            MachineTracker.InputMarker marker = input.input;
+            String key = marker.kinds == MachineSnapshot.ITEM ? "item"
+                    : marker.kinds == MachineSnapshot.FLUID ? "fluid" : "both";
+            input.label = I18n.format("neikit.machine.input." + key);
+            if (marker.owners.size() > 1) {
+                input.label = I18n.format("neikit.machine.input.shared", input.label, marker.owners.size());
+            }
+            input.x *= screenWidth;
+            input.y *= screenHeight;
+            input.width = (font.getStringWidth(input.label) + 2 * PAD) * scale;
+            input.height = (font.FONT_HEIGHT + 4) * scale;
+            input.placed = placeInput(input, screenWidth, screenHeight, hud);
+        }
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
+        Tessellator tessellator = Tessellator.instance;
+        tessellator.startDrawing(GL11.GL_LINES);
+        for (ProjectedInput input : visibleInputs) {
+            if (hud != null && hud.contains(input.x, input.y)) {
+                continue;
+            }
+            for (MachineTracker.Marker owner : input.input.owners) {
+                Projected machine = visibleMachines.get(owner);
+                if (machine != null) {
+                    float x = machine.x * screenWidth;
+                    float y = machine.y * screenHeight;
+                    if (hud == null || !hud.intersectsLine(input.x, input.y, x, y)) {
+                        tessellator.setColorRGBA_I(statusColor(owner, 0, workbenchReady), 105);
+                        tessellator.addVertex(input.x, input.y, 0);
+                        tessellator.addVertex(x, y, 0);
+                    }
+                }
+            }
+        }
+        tessellator.draw();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        for (ProjectedInput input : visibleInputs) {
+            if (hud == null || !hud.contains(input.x, input.y)) {
+                int color = statusColor(input.input.owners.get(0), 0, workbenchReady);
+                int x = Math.round(input.x), y = Math.round(input.y);
+                Gui.drawRect(x - 2, y - 2, x + 3, y + 3, 0xFF000000 | color);
+            }
+            if (input.placed) {
+                GL11.glPushMatrix();
+                GL11.glTranslatef(input.left, input.top, 0);
+                GL11.glScalef(scale, scale, 1);
+                try {
+                    Gui.drawRect(0, 0, Math.round(input.width / scale), font.FONT_HEIGHT + 4, BACKGROUND);
+                    font.drawStringWithShadow(input.label, PAD, 2, TEXT);
+                } finally {
+                    GL11.glPopMatrix();
+                }
+            }
+        }
+    }
+
+    private boolean placeInput(ProjectedInput input, float screenWidth, float screenHeight, Rectangle hud) {
+        input.left = Math.max(1, Math.min(input.x - input.width / 2, screenWidth - input.width - 1));
+        for (int offset = 0; offset < 3; offset++) {
+            float gap = GAP + 2 + offset * (input.height + GAP);
+            if (tryInput(input, input.y + gap, screenHeight, hud)
+                    || tryInput(input, input.y - input.height - gap, screenHeight, hud)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryInput(ProjectedInput input, float y, float limit, Rectangle hud) {
+        if (y < 1 || y + input.height > limit - 1
+                || (hud != null && hud.intersects(input.left, y, input.width, input.height))) {
+            return false;
+        }
+        for (Projected panel : panels) {
+            if (overlaps(input, y, panel.left, panel.top, panel.width(), panel.height())) {
+                return false;
+            }
+        }
+        for (ProjectedInput other : visibleInputs) {
+            if (other == input) {
+                break;
+            }
+            if (other.placed && overlaps(input, y, other.left, other.top, other.width, other.height)) {
+                return false;
+            }
+        }
+        input.top = y;
+        return true;
+    }
+
+    private static boolean overlaps(ProjectedInput input, float y, float left, float top, float width, float height) {
+        return input.left < left + width + GAP && input.left + input.width + GAP > left
+                && y < top + height + GAP && y + input.height + GAP > top;
+    }
+
     private static void quad(Tessellator tessellator, float left, float top, float right, float bottom) {
         tessellator.addVertex(right, top, 0);
         tessellator.addVertex(left, top, 0);
@@ -359,7 +510,7 @@ final class MachineOverlay {
         tessellator.addVertex(right, bottom, 0);
     }
 
-    private void drawPanel(FontRenderer font, Projected panel) {
+    private void drawPanel(FontRenderer font, Projected panel, boolean workbenchReady) {
         PanelContent label = panel.label;
         GL11.glPushMatrix();
         // The item renderer takes integer coordinates. Move the complete panel in the modelview matrix.
@@ -369,11 +520,13 @@ final class MachineOverlay {
             Gui.drawRect(0, 0, label.width, label.height, BACKGROUND);
             int lineY = PAD;
             int center = label.width / 2;
-            for (Row row : label.rows) {
+            for (int index = 0; index < label.rows.size(); index++) {
+                Row row = label.rows.get(index);
                 int left = center - row.iconLineWidth / 2;
                 OverlayItems.draw(left + row.iconArea - ICON, lineY, row.icon, false, row.quantity);
                 font.drawStringWithShadow(row.count, left + row.iconArea, lineY + (ICON - font.FONT_HEIGHT) / 2, TEXT);
-                row.handler.draw(font, center - row.handler.width / 2, lineY + LABEL_Y, row.color);
+                row.handler.draw(font, center - row.handler.width / 2, lineY + LABEL_Y,
+                        statusColor(panel.marker, index, workbenchReady));
                 lineY += row.height;
             }
             if (!label.more.isEmpty()) {
@@ -397,19 +550,17 @@ final class MachineOverlay {
         final String quantity;
         final String count;
         final HudOverlay.HandlerLabel handler;
-        final int color;
         final int iconArea;
         final int iconLineWidth;
         final int height;
         final int width;
 
-        Row(FontRenderer font, Plan.Step step, int maxWidth, boolean workbenchReady) {
+        Row(FontRenderer font, Plan.Step step, int maxWidth) {
             Plan.Product product = step.items.get(0);
             icon = product.icon;
             quantity = (product.approximate ? "≈" : "") + number(product.amount) + (product.fluid ? " L" : "");
             count = " - " + number(step.crafts);
             handler = new HudOverlay.HandlerLabel(font, step, maxWidth);
-            color = HudOverlay.color(step, workbenchReady);
             iconArea = Math.max(ICON + 1, font.getStringWidth(quantity) + 1);
             iconLineWidth = iconArea + font.getStringWidth(count);
             height = LABEL_Y + handler.height + 3;
@@ -446,5 +597,13 @@ final class MachineOverlay {
         float height() {
             return label.height * scale;
         }
+    }
+
+    private static final class ProjectedInput {
+        MachineTracker.InputMarker input;
+        String label;
+        float x, y;
+        float left, top, width, height;
+        boolean placed;
     }
 }

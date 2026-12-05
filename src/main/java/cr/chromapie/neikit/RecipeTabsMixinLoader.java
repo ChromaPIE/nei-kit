@@ -1,6 +1,6 @@
 package cr.chromapie.neikit;
 
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -17,7 +17,14 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
 
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
-        return FMLLaunchHandler.side().isClient()
-                ? Collections.singletonList("RecipeTabsMixin") : Collections.emptyList();
+        List<String> mixins = new ArrayList<>();
+        if (FMLLaunchHandler.side().isClient()) {
+            mixins.add("RecipeTabsMixin");
+        }
+        if (loadedMods.contains("gregtech")) {
+            mixins.add("GregTechStructureCheckMixin");
+            mixins.add("GregTechStructurePieceMixin");
+        }
+        return mixins;
     }
 }

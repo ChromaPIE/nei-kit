@@ -69,3 +69,8 @@ neikit.command.incompatible=这个方块不属于 %s 的兼容机器。
 neikit.command.assigned=%1$s (%2$s, %3$s, %4$s) 已指派为 %5$s 的处理环境。
 neikit.command.revoked=已移除 (%s, %s, %s) 的机器指派。
 neikit.command.unassigned=这个方块没有手动指派。
+
+neikit.machine.input.item=物品入料
+neikit.machine.input.fluid=流体入料
+neikit.machine.input.both=物品与流体入料
+neikit.machine.input.shared=%s · %s 台机器共用

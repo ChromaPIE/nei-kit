@@ -69,3 +69,8 @@ neikit.command.incompatible=This block is outside the registered machines for %s
 neikit.command.assigned=%1$s (%2$s, %3$s, %4$s) assigned to %5$s.
 neikit.command.revoked=Assignment removed at (%s, %s, %s).
 neikit.command.unassigned=This block has no manual assignment.
+
+neikit.machine.input.item=Item input
+neikit.machine.input.fluid=Fluid input
+neikit.machine.input.both=Item and fluid input
+neikit.machine.input.shared=%s · %s machines

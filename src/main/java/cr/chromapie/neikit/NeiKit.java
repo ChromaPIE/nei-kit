@@ -16,9 +16,10 @@ public final class NeiKit {
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
+        MachineProbeNetwork network = new MachineProbeNetwork();
         if (event.getSide().isClient()) {
             Settings.initialize(event.getSuggestedConfigurationFile());
-            new ClientTracker().register();
+            new ClientTracker(network).register();
         }
     }
 }

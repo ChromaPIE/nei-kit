@@ -48,7 +48,8 @@ public final class ClientTracker {
     private static final Field TREE_GROUP = ReflectionHelper.findField(GuiCraftingTree.class, "groupId");
 
     private final LanServer lan = new LanServer();
-    private final MachineTracker machines = new MachineTracker();
+    private final MachineTracker machines;
+    private final MachineProbeClient machineProbe;
     private final MachineOverlay machineOverlay = new MachineOverlay();
     private final RecipeTabCatalog recipeTabs = new RecipeTabCatalog(Settings.file.getConfigFile().getParentFile().toPath());
     private Rectangle hudBounds;
@@ -59,8 +60,14 @@ public final class ClientTracker {
     private boolean shareNoticeShown;
     private boolean openConfig;
 
+    ClientTracker(MachineProbeNetwork network) {
+        machineProbe = new MachineProbeClient(network);
+        machines = new MachineTracker(machineProbe);
+    }
+
     void register() {
         FMLCommonHandler.instance().bus().register(this);
+        FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
         ClientCommandHandler.instance.registerCommand(new HandlerCommand(machines, recipeTabs, () -> openConfig = true, this::applyConfig));
         ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager())
@@ -214,7 +221,8 @@ public final class ClientTracker {
         Minecraft mc = Minecraft.getMinecraft();
         if (Settings.machineMarkers && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
                 && mc.currentScreen == null && !mc.gameSettings.hideGUI) {
-            machineOverlay.project(mc, machines.markers(mc.theWorld), event.partialTicks, plan.workbenchReady);
+            machineOverlay.project(mc, machines.markers(mc.theWorld), machines.inputMarkers(mc.theWorld),
+                    event.partialTicks, plan.workbenchReady);
         }
     }
 
