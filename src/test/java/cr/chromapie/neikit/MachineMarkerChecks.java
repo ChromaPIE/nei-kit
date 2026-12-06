@@ -1,5 +1,7 @@
 package cr.chromapie.neikit;
 
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.io.File;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
@@ -27,6 +29,7 @@ public final class MachineMarkerChecks {
     private static final ChunkPosition RIGHT = new ChunkPosition(8, 64, -7);
     private static Fluid A;
     private static Fluid B;
+    private static int checks;
 
     private MachineMarkerChecks() {}
 
@@ -76,7 +79,79 @@ public final class MachineMarkerChecks {
         check(!shape.inRange(6.5, 64.5, -6.5, 0.01), "The interior gap does not count as a structure block");
         checkOrderedInputs();
         checkPacket();
-        System.out.println("19 machine marker checks passed");
+        checkSilhouettes();
+        System.out.println(checks + " machine marker checks passed");
+    }
+
+    private static void checkSilhouettes() {
+        MachineSilhouette projector = new MachineSilhouette();
+        float[] orthographic = {
+                0.2F, 0, 0, 0,
+                0, 0.2F, 0, 0,
+                0, 0, 0.2F, 0,
+                0, 0, 0, 1
+        };
+        List<ChunkPosition> ring = new ArrayList<>();
+        for (int x = -2; x <= 2; x++) {
+            for (int y = -2; y <= 2; y++) {
+                if (Math.abs(x) == 2 || Math.abs(y) == 2) {
+                    ring.add(new ChunkPosition(x, y, 0));
+                }
+            }
+        }
+        ring.add(new ChunkPosition(0, 0, 0));
+        MachineShape hollow = new MachineShape(ring.get(0), ring);
+        Path2D.Double front = projector.outline(hollow, orthographic, 0, 0, 0);
+        check(countContours(front) == 1 && front.contains(-0.1, -0.1), "An enclosed aperture and its interior island leave no outline");
+
+        float[] sideways = {
+                0, 0, -0.2F, 0,
+                0, 0.2F, 0, 0,
+                0.2F, 0, 0, 0,
+                0, 0, 0, 1
+        };
+        Path2D.Double side = projector.outline(hollow, sideways, 0, 0, 0);
+        check(countContours(side) == 1 && side.getBounds2D().getWidth() < front.getBounds2D().getWidth() / 4,
+                "Rotating the camera changes the silhouette");
+
+        ChunkPosition origin = new ChunkPosition(0, 0, 0);
+        MachineShape elbow = new MachineShape(origin, Arrays.asList(origin, new ChunkPosition(0, 1, 0), new ChunkPosition(1, 0, 0)));
+        Path2D.Double concave = projector.outline(elbow, orthographic, 0, 0, 0);
+        check(countContours(concave) == 1 && concave.contains(0.3, 0.1) && !concave.contains(0.3, 0.3),
+                "A notch open to the exterior keeps its concave boundary");
+        List<ChunkPosition> detached = Arrays.asList(origin, new ChunkPosition(2, 0, 0));
+        check(countContours(projector.outline(new MachineShape(origin, detached), orthographic, 0, 0, 0)) == 2,
+                "Detached visible components get separate outer contours");
+
+        float near = 0.1F, far = 100;
+        float[] perspective = {
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, -(far + near) / (far - near), -1,
+                0, 0, -2 * far * near / (far - near), 0
+        };
+        ChunkPosition nearBlock = new ChunkPosition(0, 0, -5), farBlock = new ChunkPosition(0, 0, -8);
+        Path2D.Double occluded = projector.outline(new MachineShape(nearBlock, Arrays.asList(nearBlock, farBlock)),
+                perspective, 0.5, 0.5, 0);
+        check(countContours(occluded) == 1 && Math.abs(occluded.getBounds2D().getWidth() - 0.25) < 1e-7,
+                "A rear component covered by a nearer one contributes no line");
+        Path2D.Double close = projector.outline(new MachineShape(origin, Collections.singletonList(origin)),
+                perspective, 0.5, 0.5, 0.5);
+        check(countContours(close) == 1 && close.contains(-1, -1, 2, 2) && close.getBounds2D().getWidth() < 11,
+                "Near-plane intersections stay finite and do not draw fake borders at viewport edges");
+        check(countContours(projector.outline(new MachineShape(origin, Collections.singletonList(origin)),
+                perspective, 0.5, 0.5, -0.5)) == 0, "Geometry behind the camera contributes no outline");
+    }
+
+    private static int countContours(Path2D path) {
+        int count = 0;
+        double[] point = new double[2];
+        for (PathIterator it = path.getPathIterator(null); !it.isDone(); it.next()) {
+            if (it.currentSegment(point) == PathIterator.SEG_CLOSE) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void checkOrderedInputs() {
@@ -181,5 +256,6 @@ public final class MachineMarkerChecks {
         if (!condition) {
             throw new AssertionError(message);
         }
+        checks++;
     }
 }

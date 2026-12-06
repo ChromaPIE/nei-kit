@@ -1,6 +1,8 @@
 package cr.chromapie.neikit;
 
 import java.awt.Rectangle;
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -8,6 +10,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
@@ -47,6 +50,11 @@ final class MachineOverlay {
     private final Matrix4f combined = new Matrix4f();
     private final Vector4f point = new Vector4f();
     private final Vector4f clip = new Vector4f();
+    private final MachineSilhouette silhouette = new MachineSilhouette();
+    private final Map<MachineShape, Path2D.Double> silhouettes = new WeakHashMap<>();
+    private final float[] silhouetteMatrix = new float[16];
+    private final double[] outlinePoint = new double[2];
+    private double silhouetteCameraX, silhouetteCameraY, silhouetteCameraZ;
     private final List<Projected> projectionPool = new ArrayList<>();
     private final List<Projected> visible = new ArrayList<>();
     private final List<Projected> panels = new ArrayList<>();
@@ -151,7 +159,7 @@ final class MachineOverlay {
 
     private void renderOutlines(World world, double cameraX, double cameraY, double cameraZ, boolean workbenchReady) {
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT
-                | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT);
+                | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_TRANSFORM_BIT);
         try {
             GL11.glDisable(GL11.GL_DEPTH_TEST);
             GL11.glDepthMask(false);
@@ -165,8 +173,10 @@ final class MachineOverlay {
             GL11.glEnable(GL11.GL_BLEND);
             OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
             GL11.glLineWidth(2.0F);
+            boolean hasMultiblocks = false;
             for (MachineTracker.Marker marker : inRange) {
                 if (!marker.shape.members.isEmpty()) {
+                    hasMultiblocks = true;
                     continue;
                 }
                 int color = statusColor(marker, 0, workbenchReady);
@@ -180,17 +190,78 @@ final class MachineOverlay {
                             .getOffsetBoundingBox(-cameraX, -cameraY, -cameraZ), -1);
                 }
             }
+            if (hasMultiblocks) {
+                renderSilhouettes(cameraX, cameraY, cameraZ, workbenchReady);
+            }
+        } finally {
+            GL11.glPopAttrib();
+        }
+    }
+
+    private void renderSilhouettes(double cameraX, double cameraY, double cameraZ, boolean workbenchReady) {
+        updateSilhouetteView(cameraX, cameraY, cameraZ);
+        GL11.glMatrixMode(GL11.GL_PROJECTION);
+        GL11.glPushMatrix();
+        GL11.glLoadIdentity();
+        GL11.glMatrixMode(GL11.GL_MODELVIEW);
+        GL11.glPushMatrix();
+        GL11.glLoadIdentity();
+        try {
             Tessellator tessellator = Tessellator.instance;
             tessellator.startDrawing(GL11.GL_LINES);
             for (MachineTracker.Marker marker : inRange) {
                 if (!marker.shape.members.isEmpty()) {
+                    Path2D.Double outline = silhouettes.get(marker.shape);
+                    if (outline == null) {
+                        outline = silhouette.outline(marker.shape, silhouetteMatrix, cameraX, cameraY, cameraZ);
+                        silhouettes.put(marker.shape, outline);
+                    }
                     tessellator.setColorRGBA_I(statusColor(marker, 0, workbenchReady), 230);
-                    marker.shape.drawEdges(tessellator, cameraX, cameraY, cameraZ);
+                    drawSilhouette(tessellator, outline);
                 }
             }
             tessellator.draw();
         } finally {
-            GL11.glPopAttrib();
+            GL11.glPopMatrix();
+            GL11.glMatrixMode(GL11.GL_PROJECTION);
+            GL11.glPopMatrix();
+        }
+    }
+
+    private void updateSilhouetteView(double cameraX, double cameraY, double cameraZ) {
+        boolean changed = cameraX != silhouetteCameraX || cameraY != silhouetteCameraY || cameraZ != silhouetteCameraZ;
+        silhouetteCameraX = cameraX;
+        silhouetteCameraY = cameraY;
+        silhouetteCameraZ = cameraZ;
+        matrixBuffer.clear();
+        combined.store(matrixBuffer);
+        for (int i = 0; i < silhouetteMatrix.length; i++) {
+            float element = matrixBuffer.get(i);
+            changed |= element != silhouetteMatrix[i];
+            silhouetteMatrix[i] = element;
+        }
+        if (changed) {
+            silhouettes.clear();
+        }
+    }
+
+    private void drawSilhouette(Tessellator tessellator, Path2D.Double outline) {
+        double startX = 0, startY = 0, lastX = 0, lastY = 0;
+        for (PathIterator it = outline.getPathIterator(null); !it.isDone(); it.next()) {
+            int segment = it.currentSegment(outlinePoint);
+            if (segment == PathIterator.SEG_MOVETO) {
+                startX = lastX = outlinePoint[0];
+                startY = lastY = outlinePoint[1];
+            } else {
+                double x = segment == PathIterator.SEG_CLOSE ? startX : outlinePoint[0];
+                double y = segment == PathIterator.SEG_CLOSE ? startY : outlinePoint[1];
+                if (lastX != x || lastY != y) {
+                    tessellator.addVertex(lastX, lastY, 0);
+                    tessellator.addVertex(x, y, 0);
+                }
+                lastX = x;
+                lastY = y;
+            }
         }
     }
 
