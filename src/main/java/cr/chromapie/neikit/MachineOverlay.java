@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -39,7 +40,7 @@ import codechicken.nei.util.ReadableNumberConverter;
 final class MachineOverlay {
     private static final int PAD = 4;
     private static final int ICON = OverlayItems.SIZE;
-    private static final int LABEL_Y = 20;
+    private static final int CIRCUIT_GAP = 2;
     private static final int GAP = 3;
     private static final int BACKGROUND = 0xDC141C29;
     private static final int TEXT = 0xE6EEF8;
@@ -359,30 +360,55 @@ final class MachineOverlay {
     }
 
     private PanelContent layoutContent(FontRenderer font, List<Plan.Step> steps) {
-        int space = layoutHeight - 4 - 2 * PAD;
-        int lineHeight = font.FONT_HEIGHT + 2;
-        int rowsHeight = 0;
-        int width = 0;
-        List<Row> panelRows = new ArrayList<>();
+        Map<String, List<Integer>> groups = new LinkedHashMap<>();
         for (int i = 0; i < steps.size(); i++) {
-            Row row = rows.computeIfAbsent(steps.get(i), step -> new Row(font, step,
-                    Math.min(152, layoutWidth - 2 * PAD - 2)));
-            int footer = i + 1 < steps.size() ? lineHeight : 0;
-            if (rowsHeight + row.height + footer > space) {
+            groups.computeIfAbsent(steps.get(i).handlerId, id -> new ArrayList<>()).add(i);
+        }
+
+        int space = layoutHeight - 4 - 2 * PAD;
+        int maxWidth = Math.min(152, layoutWidth - 2 * PAD - 2);
+        int recipeHeight = recipeHeight(font);
+        int labelHeight = font.FONT_HEIGHT + 2;
+        int height = 0;
+        int width = 0;
+        int shown = 0;
+        List<CategoryRows> categories = new ArrayList<>();
+        for (List<Integer> indices : groups.values()) {
+            int visible = 0;
+            for (int index : indices) {
+                int overflowHeight = shown + 1 < steps.size() ? labelHeight : 0;
+                int nextHeight = height + recipeHeight + (visible == 0 ? labelHeight : 0);
+                if (nextHeight + overflowHeight > space) {
+                    break;
+                }
+                Row row = rows.computeIfAbsent(steps.get(index), step -> new Row(font, step, maxWidth));
+                width = Math.max(width, row.width);
+                height = nextHeight;
+                visible++;
+                shown++;
+            }
+            if (visible > 0) {
+                String title = HudOverlay.fit(font, steps.get(indices.get(0)).handler, maxWidth);
+                int titleWidth = font.getStringWidth(title);
+                categories.add(new CategoryRows(indices.subList(0, visible), title, titleWidth));
+                width = Math.max(width, titleWidth);
+            }
+            if (visible < indices.size()) {
                 break;
             }
-            panelRows.add(row);
-            rowsHeight += row.height;
-            width = Math.max(width, row.width);
         }
-        if (panelRows.isEmpty()) {
+        if (shown == 0) {
             return null;
         }
-        int remaining = steps.size() - panelRows.size();
+        int remaining = steps.size() - shown;
         String more = remaining == 0 ? "" : I18n.format("neikit.hud.more", remaining);
         int moreWidth = font.getStringWidth(more);
-        return new PanelContent(panelRows, more, moreWidth, Math.max(width, moreWidth) + 2 * PAD,
-                rowsHeight + (remaining == 0 ? 0 : lineHeight) + 2 * PAD);
+        return new PanelContent(categories, more, moreWidth, Math.max(width, moreWidth) + 2 * PAD,
+                height + (remaining == 0 ? 0 : labelHeight) + 2 * PAD);
+    }
+
+    private static int recipeHeight(FontRenderer font) {
+        return Math.max(ICON, font.FONT_HEIGHT) + 3;
     }
 
     private boolean place(Projected panel, float screenWidth, float screenHeight, Rectangle hud) {
@@ -427,7 +453,7 @@ final class MachineOverlay {
         float height = target.height();
         start = outsideHud(target, start, direction, hud);
         float y = start;
-        while (y >= 1 && y <= limit && Math.abs(y - start) <= target.label.rows.get(0).height * layoutScale) {
+        while (y >= 1 && y <= limit && Math.abs(y - start) <= recipeHeight(layoutFont) * layoutScale) {
             float next = y;
             for (Projected panel : panels) {
                 float before = panel.top - height - GAP;
@@ -644,14 +670,26 @@ final class MachineOverlay {
             Gui.drawRect(0, 0, label.width, label.height, BACKGROUND);
             int lineY = PAD;
             int center = label.width / 2;
-            for (int index = 0; index < label.rows.size(); index++) {
-                Row row = label.rows.get(index);
-                int left = center - row.iconLineWidth / 2;
-                OverlayItems.draw(left + row.iconArea - ICON, lineY, row.icon, false, row.quantity);
-                font.drawStringWithShadow(row.count, left + row.iconArea, lineY + (ICON - font.FONT_HEIGHT) / 2, TEXT);
-                row.handler.draw(font, center - row.handler.width / 2, lineY + LABEL_Y,
-                        statusColor(panel.marker, index, workbenchReady));
-                lineY += row.height;
+            int recipeHeight = recipeHeight(font);
+            int rowContentHeight = recipeHeight - 3;
+            for (CategoryRows category : label.categories) {
+                for (int index : category.indices) {
+                    Plan.Step step = panel.marker.steps.get(index);
+                    Row row = rows.get(step);
+                    int left = center - row.width / 2;
+                    int iconY = lineY + (rowContentHeight - ICON) / 2;
+                    int countX = left + row.iconArea;
+                    int textY = lineY + (rowContentHeight - font.FONT_HEIGHT) / 2;
+                    OverlayItems.draw(countX - ICON, iconY, row.icon, false, row.quantity);
+                    font.drawStringWithShadow(row.count, countX, textY, statusColor(panel.marker, index, workbenchReady));
+                    int circuitX = countX + row.countWidth + CIRCUIT_GAP;
+                    for (int i = 0; i < row.circuitCount; i++) {
+                        OverlayItems.draw(circuitX + i * (ICON + CIRCUIT_GAP), iconY, step.circuits.get(i), false, "");
+                    }
+                    lineY += recipeHeight;
+                }
+                font.drawStringWithShadow(category.title, center - category.width / 2, lineY, TEXT);
+                lineY += font.FONT_HEIGHT + 2;
             }
             if (!label.more.isEmpty()) {
                 font.drawStringWithShadow(label.more, center - label.moreWidth / 2, lineY, TEXT);
@@ -673,10 +711,9 @@ final class MachineOverlay {
         final ItemStack icon;
         final String quantity;
         final String count;
-        final HudOverlay.HandlerLabel handler;
         final int iconArea;
-        final int iconLineWidth;
-        final int height;
+        final int countWidth;
+        final int circuitCount;
         final int width;
 
         Row(FontRenderer font, Plan.Step step, int maxWidth) {
@@ -684,22 +721,35 @@ final class MachineOverlay {
             icon = product.icon;
             quantity = (product.approximate ? "≈" : "") + number(product.amount) + (product.fluid ? " L" : "");
             count = " - " + number(step.crafts);
-            handler = new HudOverlay.HandlerLabel(font, step, maxWidth);
             iconArea = Math.max(ICON + 1, font.getStringWidth(quantity) + 1);
-            iconLineWidth = iconArea + font.getStringWidth(count);
-            height = LABEL_Y + handler.height + 3;
-            width = Math.max(iconLineWidth, handler.width);
+            countWidth = font.getStringWidth(count);
+            int recipeWidth = iconArea + countWidth;
+            int circuitPitch = ICON + CIRCUIT_GAP;
+            circuitCount = Math.min(step.circuits.size(), Math.max(0, (maxWidth - recipeWidth) / circuitPitch));
+            width = recipeWidth + circuitCount * circuitPitch;
+        }
+    }
+
+    private static final class CategoryRows {
+        final List<Integer> indices;
+        final String title;
+        final int width;
+
+        CategoryRows(List<Integer> indices, String title, int width) {
+            this.indices = indices;
+            this.title = title;
+            this.width = width;
         }
     }
 
     private static final class PanelContent {
-        final List<Row> rows;
+        final List<CategoryRows> categories;
         final String more;
         final int moreWidth;
         final int width, height;
 
-        PanelContent(List<Row> rows, String more, int moreWidth, int width, int height) {
-            this.rows = rows;
+        PanelContent(List<CategoryRows> categories, String more, int moreWidth, int width, int height) {
+            this.categories = categories;
             this.more = more;
             this.moreWidth = moreWidth;
             this.width = width;

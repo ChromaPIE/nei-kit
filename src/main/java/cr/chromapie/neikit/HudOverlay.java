@@ -137,7 +137,7 @@ final class HudOverlay {
         }
     }
 
-    private static String fit(FontRenderer font, String value, int width) {
+    static String fit(FontRenderer font, String value, int width) {
         if (font.getStringWidth(value) <= width) {
             return value;
         }
