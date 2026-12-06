@@ -22,13 +22,18 @@ import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.chunk.Chunk;
 
 import codechicken.nei.NEIClientConfig;
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.registry.GameRegistry;
 
 final class MachineTracker {
     private static final int REFRESH_TICKS = 3;
     private static final int SEARCH_PAD = 3;
+    private static final int DISTANT_SCAN_INTERVAL = 20;
 
     final RecipeMachines catalog = new RecipeMachines();
     final MachineAssignments assignments = new MachineAssignments();
+    private final MachineProbeClient probe;
+    private final boolean gregTech = Loader.isModLoaded("gregtech");
     private final PlainMachineIndex plain = new PlainMachineIndex();
     private final Map<Block, List<RecipeMachines.Category>> byBlock = new HashMap<>();
     private final Map<String, List<Plan.Step>> byCategory = new LinkedHashMap<>();
@@ -37,16 +42,31 @@ final class MachineTracker {
     private Set<Block> plainBlocks = Collections.emptySet();
     private Set<String> hiddenCategories = Collections.emptySet();
     private List<Marker> markers = Collections.emptyList();
+    private List<InputMarker> inputMarkers = Collections.emptyList();
+    private List<Marker> candidates = Collections.emptyList();
+    private List<Marker> distant = Collections.emptyList();
+    private final Map<ChunkPosition, Marker> resolved = new HashMap<>();
+    private final Set<Plan.Step> blocked = new HashSet<>();
     private WorldClient world;
     private Plan plan;
     private boolean manual;
     private int radius;
     private int catalogRevision;
     private int ticksUntilScan;
+    private int ticksUntilDistantScan;
+    private boolean probeAvailable;
     private double scanX, scanY, scanZ;
+
+    MachineTracker(MachineProbeClient probe) {
+        this.probe = probe;
+    }
 
     List<Marker> markers(WorldClient current) {
         return current == world ? markers : Collections.emptyList();
+    }
+
+    List<InputMarker> inputMarkers(WorldClient current) {
+        return current == world ? inputMarkers : Collections.emptyList();
     }
 
     void invalidate() {
@@ -54,7 +74,9 @@ final class MachineTracker {
     }
 
     void tick(Minecraft mc, Plan current) {
-        if (!Settings.machineMarkers || current.state != Plan.State.ACTIVE || mc.theWorld == null || mc.thePlayer == null) {
+        boolean active = Settings.machineMarkers && current.state == Plan.State.ACTIVE && mc.theWorld != null && mc.thePlayer != null;
+        boolean updated = probe.begin(mc, active ? mc.theWorld : null);
+        if (!active) {
             if (world != null) {
                 world = null;
                 plan = null;
@@ -63,6 +85,11 @@ final class MachineTracker {
                 combinedSteps.clear();
                 plainBlocks = Collections.emptySet();
                 markers = Collections.emptyList();
+                inputMarkers = Collections.emptyList();
+                candidates = Collections.emptyList();
+                distant = Collections.emptyList();
+                blocked.clear();
+                resolved.clear();
                 plain.watch(null, Collections.emptySet());
             }
             return;
@@ -76,7 +103,11 @@ final class MachineTracker {
             Set<String> previousCategories = new HashSet<>(byCategory.keySet());
             byCategory.clear();
             combinedSteps.clear();
-            for (Plan.Step step : current.steps) {
+            blocked.clear();
+            blocked.addAll(current.blocked);
+            List<Plan.Step> allSteps = new ArrayList<>(current.steps);
+            allSteps.addAll(current.blocked);
+            for (Plan.Step step : allSteps) {
                 if (catalog.get(step.handlerId) != null) {
                     byCategory.computeIfAbsent(step.handlerId, id -> new ArrayList<>()).add(step);
                 }
@@ -87,7 +118,7 @@ final class MachineTracker {
             indexBlocks(hidden);
         }
         boolean changed = world != mc.theWorld || manual != Settings.manualAssign || radius != Settings.machineRadius
-                || stepsChanged || indexChanged;
+                || stepsChanged || indexChanged || probeAvailable != probe.available();
         if (changed) {
             catalogRevision = newRevision;
             hiddenCategories = hidden;
@@ -95,26 +126,128 @@ final class MachineTracker {
             plan = current;
             manual = Settings.manualAssign;
             radius = Settings.machineRadius;
+            probeAvailable = probe.available();
+            ticksUntilDistantScan = 0;
+            distant = Collections.emptyList();
+            resolved.clear();
             plain.watch(world, manual ? Collections.emptySet() : plainBlocks);
         }
         if (manual ? byCategory.isEmpty() : byBlock.isEmpty()) {
             markers = Collections.emptyList();
+            inputMarkers = Collections.emptyList();
+            candidates = Collections.emptyList();
             return;
         }
 
         EntityPlayer player = mc.thePlayer;
-        if (!changed && ticksUntilScan-- > 0 && !plain.hasPendingSections() && player.getDistanceSq(scanX, scanY, scanZ) < 4.0) {
-            return;
+        boolean scan = changed || ticksUntilScan-- <= 0 || plain.hasPendingSections() || player.getDistanceSq(scanX, scanY, scanZ) >= 4.0;
+        --ticksUntilDistantScan;
+        if (scan) {
+            ticksUntilScan = REFRESH_TICKS - 1;
+            scanX = player.posX;
+            scanY = player.posY;
+            scanZ = player.posZ;
+            candidates = manual ? manualMarkers(player) : automaticMarkers(player);
+            if (!manual && gregTech && probeAvailable) {
+                if (ticksUntilDistantScan <= 0) {
+                    distant = distantControllers(player);
+                    ticksUntilDistantScan = DISTANT_SCAN_INTERVAL;
+                }
+                Set<ChunkPosition> queued = new HashSet<>();
+                for (Marker candidate : candidates) {
+                    queued.add(candidate.pos);
+                }
+                for (Marker candidate : distant) {
+                    ChunkPosition pos = candidate.pos;
+                    Chunk chunk = world.getChunkFromBlockCoords(pos.chunkPosX, pos.chunkPosZ);
+                    ChunkPosition local = new ChunkPosition(pos.chunkPosX & 15, pos.chunkPosY, pos.chunkPosZ & 15);
+                    if (chunk.chunkTileEntityMap.get(local) == candidate.tile && !candidate.tile.isInvalid() && queued.add(pos)) {
+                        candidates.add(candidate);
+                    }
+                }
+            }
         }
-        ticksUntilScan = REFRESH_TICKS - 1;
-        scanX = player.posX;
-        scanY = player.posY;
-        scanZ = player.posZ;
-        if (manual) {
-            markers = manualMarkers(player);
-        } else {
-            markers = automaticMarkers(player);
+        probe.poll(candidates);
+        if (scan || updated) {
+            resolveMarkers();
         }
+    }
+
+    private List<Marker> distantControllers(EntityPlayer player) {
+        Block machines = GameRegistry.findBlock("gregtech", "gt.blockmachines");
+        List<RecipeMachines.Category> categories = byBlock.get(machines);
+        List<Marker> found = new ArrayList<>();
+        if (categories == null) {
+            return found;
+        }
+        int reach = MachineProbeNetwork.MAX_CONTROLLER_DISTANCE;
+        int minX = MathHelper.floor_double(player.posX - reach) >> 4;
+        int maxX = MathHelper.floor_double(player.posX + reach) >> 4;
+        int minZ = MathHelper.floor_double(player.posZ - reach) >> 4;
+        int maxZ = MathHelper.floor_double(player.posZ + reach) >> 4;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                // The world's ticking list omits client tiles that GregTech has put to sleep.
+                Chunk chunk = world.getChunkProvider().provideChunk(x, z);
+                for (Object entry : chunk.chunkTileEntityMap.values()) {
+                    TileEntity tile = (TileEntity) entry;
+                    if (!tile.isInvalid() && !nearby(player, tile.xCoord, tile.yCoord, tile.zCoord)
+                            && GregTechMachineProbe.mightReach(tile, player, radius + SEARCH_PAD)) {
+                        ChunkPosition pos = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
+                        addMarker(found, player, machines, pos, tile, categories);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    private void resolveMarkers() {
+        List<Marker> result = new ArrayList<>(candidates.size());
+        Map<ChunkPosition, InputMarker> ports = new LinkedHashMap<>();
+        Set<ChunkPosition> seen = new HashSet<>();
+        for (Marker candidate : candidates) {
+            MachineSnapshot snapshot = probe.snapshot(candidate.pos, candidate.tile);
+            Marker previous = resolved.get(candidate.pos);
+            if (previous == null || previous.tile != candidate.tile || previous.allSteps != candidate.allSteps
+                    || previous.snapshot != snapshot) {
+                previous = resolve(candidate, snapshot, previous);
+                resolved.put(candidate.pos, previous);
+            }
+            if (!previous.steps.isEmpty()) {
+                result.add(previous);
+                Marker owner = previous;
+                owner.inputs.forEach((pos, kinds) -> ports.computeIfAbsent(pos, InputMarker::new).add(owner, kinds));
+            }
+            seen.add(candidate.pos);
+        }
+        resolved.keySet().retainAll(seen);
+        markers = result;
+        inputMarkers = new ArrayList<>(ports.values());
+    }
+
+    private Marker resolve(Marker source, MachineSnapshot snapshot, Marker previous) {
+        List<Plan.Step> steps = new ArrayList<>();
+        List<Plan.Status> statuses = new ArrayList<>();
+        Map<ChunkPosition, Integer> inputs = new LinkedHashMap<>();
+        for (Plan.Step step : source.allSteps) {
+            MachineReadiness.Result local = MachineReadiness.evaluate(step, snapshot);
+            if (blocked.contains(step) && local.status != Plan.Status.READY) {
+                continue;
+            }
+            steps.add(step);
+            statuses.add(local.status);
+            local.routes.forEach((port, kinds) -> {
+                if (!port.equals(source.pos)) {
+                    inputs.merge(port, kinds, (left, right) -> left | right);
+                }
+            });
+        }
+        List<ChunkPosition> members = snapshot == null ? Collections.emptyList() : snapshot.structure;
+        MachineShape shape = previous != null && previous.shape.members.equals(members)
+                ? previous.shape : new MachineShape(source.pos, members);
+        List<Plan.Step> visible = previous != null && previous.steps.equals(steps) ? previous.steps : steps;
+        return new Marker(source.pos, source.tile, source.allSteps, visible, statuses, snapshot, shape, inputs);
     }
 
     private void indexBlocks(Set<String> hidden) {
@@ -142,11 +275,16 @@ final class MachineTracker {
         List<Marker> found = new ArrayList<>();
         assignments.read(NEIClientConfig.world, world.provider.dimensionId).forEach((pos, id) -> {
             List<Plan.Step> steps = byCategory.get(id);
-            if (steps != null && nearby(player, pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ)) {
+            if (steps != null && world.getChunkProvider().chunkExists(pos.chunkPosX >> 4, pos.chunkPosZ >> 4)) {
+                TileEntity tile = world.getTileEntity(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
+                if (!nearby(player, pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ)
+                        && !(gregTech && probeAvailable && GregTechMachineProbe.mightReach(tile, player, radius + SEARCH_PAD))) {
+                    return;
+                }
                 Block block = world.getBlock(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
                 RecipeMachines.Category category = catalog.get(id);
                 if (category.blocks.contains(block) && category.matches(block, pick(player, block, pos))) {
-                    found.add(new Marker(pos, steps));
+                    found.add(new Marker(pos, tile, steps));
                 }
             }
         });
@@ -176,7 +314,7 @@ final class MachineTracker {
                         Block block = chunk.getBlock(tile.xCoord & 15, tile.yCoord, tile.zCoord & 15);
                         List<RecipeMachines.Category> candidates = byBlock.get(block);
                         if (candidates != null) {
-                            addMarker(found, player, block, new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord), candidates);
+                            addMarker(found, player, block, new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord), tile, candidates);
                         }
                     }
                 }
@@ -187,7 +325,7 @@ final class MachineTracker {
                         Block block = chunk.getBlock(localX, pos.chunkPosY, localZ);
                         List<RecipeMachines.Category> candidates = byBlock.get(block);
                         if (candidates != null && !block.hasTileEntity(chunk.getBlockMetadata(localX, pos.chunkPosY, localZ))) {
-                            addMarker(found, player, block, pos, candidates);
+                            addMarker(found, player, block, pos, null, candidates);
                         }
                     }
                 });
@@ -197,13 +335,13 @@ final class MachineTracker {
         return found;
     }
 
-    private void addMarker(List<Marker> found, EntityPlayer player, Block block, ChunkPosition pos,
+    private void addMarker(List<Marker> found, EntityPlayer player, Block block, ChunkPosition pos, TileEntity tile,
             List<RecipeMachines.Category> candidates) {
         ItemStack stack = pick(player, block, pos);
         if (candidates.size() == 1) {
             RecipeMachines.Category category = candidates.get(0);
             if (category.matches(block, stack)) {
-                found.add(new Marker(pos, byCategory.get(category.id)));
+                found.add(new Marker(pos, tile, byCategory.get(category.id)));
             }
             return;
         }
@@ -214,7 +352,7 @@ final class MachineTracker {
             }
         }
         if (!matchingCategories.isEmpty()) {
-            found.add(new Marker(pos, stepsForMatches()));
+            found.add(new Marker(pos, tile, stepsForMatches()));
         }
     }
 
@@ -230,6 +368,11 @@ final class MachineTracker {
             }
             steps = new ArrayList<>();
             for (Plan.Step step : plan.steps) {
+                if (ids.contains(step.handlerId)) {
+                    steps.add(step);
+                }
+            }
+            for (Plan.Step step : plan.blocked) {
                 if (ids.contains(step.handlerId)) {
                     steps.add(step);
                 }
@@ -252,15 +395,76 @@ final class MachineTracker {
 
     static final class Marker {
         final ChunkPosition pos;
+        final TileEntity tile;
+        final List<Plan.Step> allSteps;
         final List<Plan.Step> steps;
+        final List<Plan.Status> statuses;
+        final MachineSnapshot snapshot;
+        final MachineShape shape;
+        final Map<ChunkPosition, Integer> inputs;
         final double x, y, z;
 
-        Marker(ChunkPosition pos, List<Plan.Step> steps) {
+        Marker(ChunkPosition pos, TileEntity tile, List<Plan.Step> steps) {
+            this(pos, tile, steps, steps, Collections.emptyList(), null, null, Collections.emptyMap());
+        }
+
+        Marker(ChunkPosition pos, TileEntity tile, List<Plan.Step> allSteps, List<Plan.Step> steps, List<Plan.Status> statuses,
+                MachineSnapshot snapshot, MachineShape shape, Map<ChunkPosition, Integer> inputs) {
             this.pos = pos;
+            this.tile = tile;
+            this.allSteps = allSteps;
             this.steps = steps;
-            x = pos.chunkPosX + 0.5;
-            y = pos.chunkPosY + 0.5;
-            z = pos.chunkPosZ + 0.5;
+            this.statuses = statuses;
+            this.snapshot = snapshot;
+            this.shape = shape;
+            this.inputs = inputs;
+            x = shape == null ? pos.chunkPosX + 0.5 : shape.x;
+            y = shape == null ? pos.chunkPosY + 0.5 : shape.y;
+            z = shape == null ? pos.chunkPosZ + 0.5 : shape.z;
+        }
+
+        boolean ownsInputBlock(ChunkPosition hit) {
+            if (inputs.isEmpty()) {
+                return false;
+            }
+            if (pos.equals(hit) || shape.contains(hit) || inputs.containsKey(hit)) {
+                return true;
+            }
+            // Registered hatches can still identify a structure without a complete casing snapshot.
+            return snapshot != null && snapshot.ports.stream().anyMatch(port -> port.kinds != 0 && port.pos.equals(hit));
+        }
+    }
+
+    static final class InputMarker {
+        final ChunkPosition pos;
+        final List<Marker> owners = new ArrayList<>();
+        int supportedKinds;
+
+        InputMarker(ChunkPosition pos) {
+            this.pos = pos;
+        }
+
+        void add(Marker owner, int routedKinds) {
+            owners.add(owner);
+            supportedKinds |= routedKinds;
+            if (owner.snapshot != null) {
+                for (MachineSnapshot.Port port : owner.snapshot.ports) {
+                    if (port.pos.equals(pos)) {
+                        supportedKinds |= port.kinds;
+                    }
+                }
+            }
+        }
+
+        String labelKey(int routedKinds) {
+            if (routedKinds == MachineSnapshot.BOTH) {
+                return "both";
+            }
+            boolean item = routedKinds == MachineSnapshot.ITEM;
+            if (supportedKinds == MachineSnapshot.BOTH) {
+                return item ? "combined_item" : "combined_fluid";
+            }
+            return item ? "item" : "fluid";
         }
     }
 }

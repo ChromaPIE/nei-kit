@@ -1,0 +1,455 @@
+package cr.chromapie.neikit;
+
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
+import java.io.File;
+import java.net.URLClassLoader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import net.minecraft.client.resources.LanguageManager;
+import net.minecraft.client.resources.Locale;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.launchwrapper.IClassTransformer;
+import net.minecraft.launchwrapper.Launch;
+import net.minecraft.launchwrapper.LaunchClassLoader;
+import net.minecraft.world.ChunkPosition;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidRegistry;
+import net.minecraftforge.fluids.FluidStack;
+
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Opcodes;
+
+import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.recipe.Recipe.RecipeId;
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.network.internal.FMLProxyPacket;
+import cpw.mods.fml.relauncher.ReflectionHelper;
+import io.netty.buffer.ByteBuf;
+
+public final class MachineMarkerChecks {
+    private static final ChunkPosition LEFT = new ChunkPosition(4, 64, -7);
+    private static final ChunkPosition RIGHT = new ChunkPosition(8, 64, -7);
+    private static Fluid A;
+    private static Fluid B;
+    private static int checks;
+
+    private MachineMarkerChecks() {}
+
+    public static void main(String[] args) throws ReflectiveOperationException {
+        if (MachineMarkerChecks.class.getClassLoader() != Launch.classLoader) {
+            URLClassLoader app = (URLClassLoader) MachineMarkerChecks.class.getClassLoader();
+            Launch.classLoader = new LaunchClassLoader(app.getURLs());
+            Launch.classLoader.registerTransformer(NeiTestAccess.class.getName());
+            Launch.blackboard = new HashMap<>();
+            Thread.currentThread().setContextClassLoader(Launch.classLoader);
+            Launch.classLoader.loadClass(MachineMarkerChecks.class.getName()).getMethod("main", String[].class)
+                    .invoke(null, (Object) args);
+            return;
+        }
+        Loader.injectData("7", "10", "99", "99", "1.7.10", "9.05", new File("."), Collections.emptyList());
+        Bootstrap.func_151354_b();
+        A = fluid("neikit_check_a");
+        B = fluid("neikit_check_b");
+        check(MachineReadiness.evaluate(step(demand(1000, 600, A)), machine(port(LEFT, -1, false, stock(A, 600))))
+                .status == Plan.Status.READY, "Machine stock covers the shortage after player inventory");
+        check(MachineReadiness.evaluate(step(demand(1000, 600, A)), machine(port(LEFT, -1, false, stock(A, 599))))
+                .status == Plan.Status.WAITING, "Partially covered shortages remain waiting");
+        check(MachineReadiness.evaluate(step(demand(400, 400, A, B), demand(400, 400, A)),
+                machine(port(LEFT, -1, false, stock(A, 400)), port(RIGHT, -1, false, stock(B, 400))))
+                .status == Plan.Status.READY, "The flexible ingredient can yield the only matching fluid to another ingredient");
+        check(MachineReadiness.evaluate(step(demand(400, 400, A), demand(400, 400, A)),
+                machine(port(LEFT, -1, false, stock(A, 400))))
+                .status == Plan.Status.WAITING, "The same physical stock is counted once per craft");
+        check(MachineReadiness.evaluate(step(demand(400, 400, A), demand(400, 400, B)),
+                machine(port(LEFT, 1, false, stock(A, 400)), port(RIGHT, 2, false, stock(B, 400))))
+                .status == Plan.Status.WAITING, "Separated hatch colors cannot pool stock");
+        check(MachineReadiness.evaluate(step(demand(600, 600, A)),
+                machine(port(LEFT, -1, true, stock(A, 400)), port(RIGHT, -1, true, stock(A, 400))))
+                .status == Plan.Status.WAITING, "Two ME views of a resource cannot double the amount");
+        check(MachineReadiness.evaluate(step(demand(400, 400, A), demand(400, 400, B)),
+                machine(port(LEFT, -1, false), port(RIGHT, -1, false))).routes.size() == 2,
+                "Two distinct fluids are sent to different single-tank hatches");
+        check(MachineReadiness.evaluate(step(demand(400, 400, A)),
+                machine(port(LEFT, -1, false, stock(B, 400)), port(RIGHT, -1, false))).routes.containsKey(RIGHT),
+                "A hatch occupied by a different fluid is skipped");
+        check(MachineReadiness.evaluate(step(demand(1000, 600, A)),
+                new MachineSnapshot(false, false, Collections.emptyList(), Collections.emptyList()))
+                .status == Plan.Status.WAITING, "An unformed structure remains waiting");
+
+        MachineShape shape = new MachineShape(LEFT, Arrays.asList(LEFT, RIGHT));
+        check(shape.x == 6.5, "Structure label is centered between the physical members");
+        check(shape.inRange(8.9, 64.5, -6.5, 0.01), "A structure is in range from a far extremity");
+        check(!shape.inRange(6.5, 64.5, -6.5, 0.01), "The interior gap does not count as a structure block");
+        checkOrderedInputs();
+        checkCombinedInputs();
+        checkInputFocus();
+        checkPacket();
+        checkSilhouettes();
+        checkCraftingCompletion();
+        System.out.println(checks + " crafting tracker and machine marker checks passed");
+    }
+
+    public static final class NeiTestAccess implements IClassTransformer {
+        @Override
+        public byte[] transform(String name, String transformedName, byte[] bytes) {
+            String field;
+            if ("net.minecraft.nbt.NBTTagCompound".equals(name)) {
+                field = "tagMap";
+            } else if ("net.minecraft.nbt.NBTTagList".equals(name)) {
+                field = "tagList";
+            } else {
+                return bytes;
+            }
+            // Apply NEI's NBT access rules in this standalone test.
+            ClassWriter writer = new ClassWriter(0);
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM5, writer) {
+                @Override
+                public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                    if (field.equals(name)) {
+                        access = (access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
+                    }
+                    return super.visitField(access, name, descriptor, signature, value);
+                }
+            }, 0);
+            return writer.toByteArray();
+        }
+    }
+
+    private static void checkCraftingCompletion() {
+        new LanguageManager(null, "en_US");
+        Locale locale = ReflectionHelper.getPrivateValue(LanguageManager.class, null, "currentLocale");
+        Map<String, String> translations = ReflectionHelper.getPrivateValue(Locale.class, locale, "field_135032_a");
+        translations.put("item.iron_ingot.name", "Iron Ingot");
+        ItemStack result = new ItemStack(Items.iron_ingot);
+        ItemStack ingredient = new ItemStack(Items.gold_ingot);
+        RecipeId recipe = RecipeId.of(result, "item.iron_ingot.name", Collections.singletonList(ingredient));
+        BookmarkItem output = BookmarkItem.builder(0, result).recipeId(recipe).type(BookmarkItemType.RESULT)
+                .factor(1).multiplier(2).build();
+        BookmarkItem input = BookmarkItem.builder(0, ingredient).recipeId(recipe).type(BookmarkItemType.INGREDIENT)
+                .factor(1).permutations(BookmarkItem.Builder.generatePermutations(ingredient)).build();
+        Map<Integer, BookmarkItem> tree = new HashMap<>();
+        tree.put(10, input);
+        tree.put(11, output);
+        InventoryBasic inventory = new InventoryBasic("neikit.test", false, 1);
+        Container container = new Container() {
+            {
+                addSlotToContainer(new Slot(inventory, 0, 0, 0));
+            }
+
+            @Override
+            public boolean canInteractWith(EntityPlayer player) {
+                return true;
+            }
+        };
+        CraftingPlanTracker tracker = new CraftingPlanTracker();
+        tracker.updateTree(tree, Collections.emptySet());
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", true).state == Plan.State.ACTIVE, "A new tree with missing targets starts active");
+
+        ItemStack acquired = result.copy();
+        inventory.setInventorySlotContents(0, acquired);
+        check(tracker.updateInventory(container) && tracker.refresh("en_US", false) == null && !tracker.isComplete(),
+                "Partial output does not clear the overlays or bypass the regular plan refresh");
+        acquired.stackSize = 2;
+        check(tracker.updateInventory(container) && tracker.refresh("en_US", false) == Plan.COMPLETE,
+                "An in-place stack increase completes the full order before the scheduled refresh");
+
+        inventory.setInventorySlotContents(0, null);
+        check(!tracker.updateInventory(container), "A completed session no longer reads or recalculates inventory");
+        tracker.discardInventory();
+        check(tracker.refresh("zh_CN", true) == Plan.COMPLETE,
+                "Removing the output, disabling the snapshot, and changing language preserve completion");
+
+        Map<Integer, BookmarkItem> reindexed = new HashMap<>();
+        reindexed.put(23, input.copy());
+        reindexed.put(24, output.copy());
+        tracker.updateTree(reindexed, Collections.emptySet());
+        check(tracker.isComplete(), "Moving another bookmark group leaves the active tree completed");
+
+        output.multiplier = 3;
+        tracker.updateTree(tree, Collections.emptySet());
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", true).state == Plan.State.ACTIVE,
+                "Editing the target quantity starts tracking from the current empty inventory");
+        ItemStack remaining = result.copy();
+        remaining.stackSize = 3;
+        inventory.setInventorySlotContents(0, remaining);
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", false) == Plan.COMPLETE, "The edited quantity can complete again");
+
+        input.itemStack.setStackDisplayName("Edited ingredient");
+        tracker.updateTree(tree, Collections.emptySet());
+        check(!tracker.isComplete(), "In-place changes to an ingredient's NBT reset completion");
+
+        inventory.setInventorySlotContents(0, null);
+        CraftingPlanTracker reopened = new CraftingPlanTracker();
+        reopened.updateTree(tree, Collections.emptySet());
+        reopened.updateInventory(container);
+        check(reopened.refresh("en_US", true).state == Plan.State.ACTIVE,
+                "Reopening the same tree starts a new session after the output was consumed");
+    }
+
+    private static void checkCombinedInputs() {
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        MachineReadiness.Demand item = new MachineReadiness.Demand(Collections.singletonList(iron),
+                Collections.emptyList(), 2, 2);
+        MachineReadiness.Demand fluid = demand(1000, 1000, A);
+        List<MachineSnapshot.Port> empty = Arrays.asList(
+                directDualPort(LEFT, Collections.emptyList(), Collections.emptyList()),
+                port(RIGHT, -1, false));
+        MachineReadiness.Result both = MachineReadiness.evaluate(step(item, fluid),
+                new MachineSnapshot(true, false, Collections.emptyList(), empty));
+        check(both.routes.equals(Collections.singletonMap(LEFT, MachineSnapshot.BOTH)),
+                "An empty dual hatch routes both materials to its single position");
+        MachineSnapshot.Port filled = directDualPort(LEFT, Collections.singletonList(iron), Collections.singletonList(stock(A, 1000)));
+        check(MachineReadiness.evaluate(step(item, fluid), machine(filled)).status == Plan.Status.READY,
+                "A dual hatch supplies both kinds of material to its own recipe group");
+        MachineSnapshot.Port partial = directDualPort(LEFT, Collections.singletonList(iron), Collections.emptyList());
+        check(MachineReadiness.evaluate(step(item, fluid), machine(partial)).routes.equals(
+                Collections.singletonMap(LEFT, MachineSnapshot.FLUID)), "A partially stocked dual hatch asks for the missing material only");
+        check(MachineReadiness.evaluate(step(item, fluid), machine(partial, port(RIGHT, -1, false, stock(A, 1000))))
+                .status == Plan.Status.WAITING, "An independent dual hatch cannot borrow fluid from a different group");
+        MachineSnapshot.Port pattern = new MachineSnapshot.Port(LEFT, MachineSnapshot.BOTH, -1, true,
+                Collections.emptyList(), Collections.emptyList());
+        check(MachineReadiness.evaluate(step(item, fluid), machine(pattern)).routes.isEmpty(),
+                "An AE pattern buffer does not offer a manual fill target");
+
+        MachineSnapshot.Port bus = new MachineSnapshot.Port(LEFT, MachineSnapshot.ITEM, -1, false, false, 0, 0,
+                Collections.emptyList(), Collections.emptyList());
+        MachineSnapshot.Port delegate = orderedPort(LEFT, MachineSnapshot.FLUID, 0, Collections.emptyList(), Collections.emptyList());
+        Plan.Step ordered = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+                Arrays.asList(item, fluid), Arrays.asList(new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
+                        new MachineReadiness.OrderedInput(0, stock(A, 1000))));
+        check(MachineReadiness.evaluate(ordered, orderedMachine(bus, delegate)).routes.equals(
+                Collections.singletonMap(LEFT, MachineSnapshot.BOTH)), "Separate ordered roles at one position share a single route");
+    }
+
+    private static void checkInputFocus() {
+        ChunkPosition casing = new ChunkPosition(5, 64, -7);
+        ChunkPosition gap = new ChunkPosition(6, 64, -7);
+        ChunkPosition spareHatch = new ChunkPosition(7, 64, -7);
+        MachineSnapshot snapshot = new MachineSnapshot(true, false, Arrays.asList(LEFT, casing, RIGHT),
+                Arrays.asList(directDualPort(RIGHT, Collections.emptyList(), Collections.emptyList()), port(spareHatch, -1, false)));
+        MachineTracker.Marker marker = new MachineTracker.Marker(LEFT, null, Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), snapshot, new MachineShape(LEFT, snapshot.structure),
+                Collections.singletonMap(RIGHT, MachineSnapshot.ITEM));
+        check(marker.ownsInputBlock(LEFT) && marker.ownsInputBlock(casing) && marker.ownsInputBlock(RIGHT),
+                "Aiming at any physical structure member can reveal its inputs");
+        check(!marker.ownsInputBlock(gap) && marker.ownsInputBlock(spareHatch),
+                "A structure gap cannot activate hints and a registered hatch can identify its machine");
+        MachineTracker.InputMarker input = new MachineTracker.InputMarker(RIGHT);
+        input.add(marker, MachineSnapshot.ITEM);
+        check("combined_item".equals(input.labelKey(MachineSnapshot.ITEM))
+                && "combined_fluid".equals(input.labelKey(MachineSnapshot.FLUID))
+                && "both".equals(input.labelKey(MachineSnapshot.BOTH)),
+                "Combined labels retain port identity and reflect the material still needed");
+
+        MachineSnapshot split = machine(new MachineSnapshot.Port(RIGHT, MachineSnapshot.ITEM, -1, false,
+                Collections.emptyList(), Collections.emptyList()), port(RIGHT, -1, false));
+        MachineTracker.Marker assembly = new MachineTracker.Marker(LEFT, null, Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), split, new MachineShape(LEFT, Collections.emptyList()),
+                Collections.singletonMap(RIGHT, MachineSnapshot.FLUID));
+        MachineTracker.InputMarker splitInput = new MachineTracker.InputMarker(RIGHT);
+        splitInput.add(assembly, MachineSnapshot.FLUID);
+        check(assembly.ownsInputBlock(RIGHT) && "combined_fluid".equals(splitInput.labelKey(MachineSnapshot.FLUID)),
+                "An assembly with split roles retains the same physical target and combined label");
+    }
+
+    private static MachineSnapshot.Port directDualPort(ChunkPosition pos, List<ItemStack> items, List<FluidStack> fluids) {
+        return new MachineSnapshot.Port(pos, MachineSnapshot.BOTH, -1, true, false, MachineSnapshot.DIRECT_DUAL_INPUT, 2,
+                items, fluids);
+    }
+
+    private static void checkSilhouettes() {
+        MachineSilhouette projector = new MachineSilhouette();
+        float[] orthographic = {
+                0.2F, 0, 0, 0,
+                0, 0.2F, 0, 0,
+                0, 0, 0.2F, 0,
+                0, 0, 0, 1
+        };
+        List<ChunkPosition> ring = new ArrayList<>();
+        for (int x = -2; x <= 2; x++) {
+            for (int y = -2; y <= 2; y++) {
+                if (Math.abs(x) == 2 || Math.abs(y) == 2) {
+                    ring.add(new ChunkPosition(x, y, 0));
+                }
+            }
+        }
+        ring.add(new ChunkPosition(0, 0, 0));
+        MachineShape hollow = new MachineShape(ring.get(0), ring);
+        Path2D.Double front = projector.outline(hollow, orthographic, 0, 0, 0);
+        check(countContours(front) == 1 && front.contains(-0.1, -0.1), "An enclosed aperture and its interior island leave no outline");
+
+        float[] sideways = {
+                0, 0, -0.2F, 0,
+                0, 0.2F, 0, 0,
+                0.2F, 0, 0, 0,
+                0, 0, 0, 1
+        };
+        Path2D.Double side = projector.outline(hollow, sideways, 0, 0, 0);
+        check(countContours(side) == 1 && side.getBounds2D().getWidth() < front.getBounds2D().getWidth() / 4,
+                "Rotating the camera changes the silhouette");
+
+        ChunkPosition origin = new ChunkPosition(0, 0, 0);
+        MachineShape elbow = new MachineShape(origin, Arrays.asList(origin, new ChunkPosition(0, 1, 0), new ChunkPosition(1, 0, 0)));
+        Path2D.Double concave = projector.outline(elbow, orthographic, 0, 0, 0);
+        check(countContours(concave) == 1 && concave.contains(0.3, 0.1) && !concave.contains(0.3, 0.3),
+                "A notch open to the exterior keeps its concave boundary");
+        List<ChunkPosition> detached = Arrays.asList(origin, new ChunkPosition(2, 0, 0));
+        check(countContours(projector.outline(new MachineShape(origin, detached), orthographic, 0, 0, 0)) == 2,
+                "Detached visible components get separate outer contours");
+
+        float near = 0.1F, far = 100;
+        float[] perspective = {
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, -(far + near) / (far - near), -1,
+                0, 0, -2 * far * near / (far - near), 0
+        };
+        ChunkPosition nearBlock = new ChunkPosition(0, 0, -5), farBlock = new ChunkPosition(0, 0, -8);
+        Path2D.Double occluded = projector.outline(new MachineShape(nearBlock, Arrays.asList(nearBlock, farBlock)),
+                perspective, 0.5, 0.5, 0);
+        check(countContours(occluded) == 1 && Math.abs(occluded.getBounds2D().getWidth() - 0.25) < 1e-7,
+                "A rear component covered by a nearer one contributes no line");
+        Path2D.Double close = projector.outline(new MachineShape(origin, Collections.singletonList(origin)),
+                perspective, 0.5, 0.5, 0.5);
+        check(countContours(close) == 1 && close.contains(-1, -1, 2, 2) && close.getBounds2D().getWidth() < 11,
+                "Near-plane intersections stay finite and do not draw fake borders at viewport edges");
+        check(countContours(projector.outline(new MachineShape(origin, Collections.singletonList(origin)),
+                perspective, 0.5, 0.5, -0.5)) == 0, "Geometry behind the camera contributes no outline");
+    }
+
+    private static int countContours(Path2D path) {
+        int count = 0;
+        double[] point = new double[2];
+        for (PathIterator it = path.getPathIterator(null); !it.isDone(); it.next()) {
+            if (it.currentSegment(point) == PathIterator.SEG_CLOSE) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void checkOrderedInputs() {
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        List<ItemStack> alternatives = Collections.singletonList(iron);
+        List<MachineReadiness.OrderedInput> inputs = Arrays.asList(
+                new MachineReadiness.OrderedInput(0, iron, alternatives),
+                new MachineReadiness.OrderedInput(1, iron, alternatives), new MachineReadiness.OrderedInput(0, stock(B, 400)),
+                new MachineReadiness.OrderedInput(1, stock(A, 600)));
+        List<MachineReadiness.Demand> demands = Arrays.asList(demand(600, 600, A), demand(400, 400, B),
+                new MachineReadiness.Demand(alternatives, Collections.emptyList(), 4, 4));
+        Plan.Step step = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(), demands, inputs);
+        ChunkPosition fluidA = new ChunkPosition(0, 64, 2), fluidB = new ChunkPosition(0, 64, 3);
+        MachineSnapshot.Port ironLeft = orderedPort(LEFT, MachineSnapshot.ITEM, 0, alternatives, Collections.emptyList());
+        MachineSnapshot.Port ironRight = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, alternatives, Collections.emptyList());
+        MachineSnapshot.Port fluidFirst = orderedPort(fluidB, MachineSnapshot.FLUID, 0, Collections.emptyList(),
+                Collections.singletonList(stock(B, 400)));
+        MachineSnapshot.Port fluidSecond = orderedPort(fluidA, MachineSnapshot.FLUID, 1, Collections.emptyList(),
+                Collections.singletonList(stock(A, 600)));
+        MachineSnapshot.Port emptyRight = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, Collections.emptyList(), Collections.emptyList());
+        MachineSnapshot.Port emptyFirst = orderedPort(fluidB, MachineSnapshot.FLUID, 0, Collections.emptyList(), Collections.emptyList());
+        MachineReadiness.Result missing = MachineReadiness.evaluate(step, orderedMachine(ironLeft, emptyRight, emptyFirst, fluidSecond));
+        check(missing.status == Plan.Status.WAITING && missing.routes.keySet().containsAll(Arrays.asList(RIGHT, fluidB))
+                && missing.routes.size() == 2, "Native item and fluid order identifies the two empty ports");
+        check(MachineReadiness.evaluate(step, orderedMachine(ironLeft, ironRight, fluidFirst, fluidSecond)).status == Plan.Status.READY,
+                "Two copies of an ingredient require stock in two fixed busses");
+        check(MachineReadiness.evaluate(step, orderedMachine(ironLeft, ironRight, fluidFirst)).status == Plan.Status.WAITING,
+                "A missing ordered input hatch prevents readiness");
+
+        MachineSnapshot.Port unrelated = new MachineSnapshot.Port(LEFT, MachineSnapshot.FLUID, -1, true,
+                Collections.emptyList(), Collections.singletonList(stock(B, 400)));
+        MachineSnapshot.Port compatible = new MachineSnapshot.Port(LEFT, MachineSnapshot.FLUID, -1, true,
+                Collections.emptyList(), Collections.singletonList(stock(A, 600)));
+        check(MachineReadiness.evaluate(step(demand(600, 600, A)), machine(unrelated, compatible)).status == Plan.Status.READY,
+                "A later pattern buffer can cover a shortage");
+        check(MachineReadiness.evaluate(step(demand(600, 600, A), demand(400, 400, B)), machine(unrelated, compatible))
+                .status == Plan.Status.WAITING, "Independent pattern buffers cannot pool their stock");
+    }
+
+    private static MachineSnapshot orderedMachine(MachineSnapshot.Port... ports) {
+        return new MachineSnapshot(true, false, true, Collections.emptyList(), Arrays.asList(ports));
+    }
+
+    private static MachineSnapshot.Port orderedPort(ChunkPosition pos, int kind, int index, List<ItemStack> items,
+            List<FluidStack> fluids) {
+        return new MachineSnapshot.Port(pos, kind, -1, false, false, index, 1, items, fluids);
+    }
+
+    private static void checkPacket() {
+        MachineSnapshot original = new MachineSnapshot(true, false, true, 42, Arrays.asList(LEFT, RIGHT),
+                Arrays.asList(port(RIGHT, 3, true, stock(A, 250000000)),
+                        directDualPort(LEFT, Collections.emptyList(), Collections.emptyList())));
+        MachineProbeNetwork network = new MachineProbeNetwork(false);
+        FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
+                new MachineProbeNetwork.Reply(-7, 113, LEFT, original));
+        ByteBuf bytes = packet.payload();
+        try {
+            check(MachineProbeNetwork.CHANNEL.equals(packet.channel()) && bytes.readUnsignedByte() == 1,
+                    "The common network setup registers the reply encoder without a client");
+            MachineProbeNetwork.Reply read = new MachineProbeNetwork.Reply();
+            read.fromBytes(bytes);
+            check(read.dimension == -7 && read.sequence == 113 && LEFT.equals(read.pos)
+                    && original.sameContents(read.snapshot) && original.structure.equals(read.snapshot.structure)
+                    && !bytes.isReadable(), "Packet preserves inventory, structure and origin");
+        } finally {
+            bytes.release();
+        }
+    }
+
+    private static Plan.Step step(MachineReadiness.Demand... inputs) {
+        return new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+                Arrays.asList(inputs), Collections.emptyList());
+    }
+
+    private static MachineReadiness.Demand demand(long requested, long shortage, Fluid... types) {
+        List<FluidStack> choices = new ArrayList<>();
+        for (Fluid fluid : types) {
+            choices.add(stock(fluid, 1));
+        }
+        return new MachineReadiness.Demand(Collections.emptyList(), choices, requested, shortage);
+    }
+
+    private static MachineSnapshot machine(MachineSnapshot.Port... ports) {
+        return new MachineSnapshot(true, false, Collections.emptyList(), Arrays.asList(ports));
+    }
+
+    private static MachineSnapshot.Port port(ChunkPosition pos, int color, boolean networked, FluidStack... fluids) {
+        return new MachineSnapshot.Port(pos, MachineSnapshot.FLUID, color, false, networked, -1, 1,
+                Collections.emptyList(), Arrays.asList(fluids));
+    }
+
+    private static Fluid fluid(String name) {
+        Fluid fluid = new Fluid(name);
+        FluidRegistry.registerFluid(fluid);
+        return fluid;
+    }
+
+    private static FluidStack stock(Fluid fluid, int amount) {
+        return new FluidStack(fluid, amount);
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+        checks++;
+    }
+}

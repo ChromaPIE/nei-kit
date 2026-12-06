@@ -50,9 +50,16 @@ final class Plan {
         final String handler;
         final String circuitSuffix;
         final transient List<ItemStack> circuits;
+        final transient List<MachineReadiness.Demand> machineDemands;
+        final transient List<MachineReadiness.OrderedInput> orderedInputs;
         final List<Product> items;
 
         Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits, List<Product> items) {
+            this(status, crafts, handlerId, handler, circuits, items, Collections.emptyList(), Collections.emptyList());
+        }
+
+        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits, List<Product> items,
+                List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs) {
             this.status = status;
             this.crafts = crafts;
             this.handlerId = handlerId;
@@ -62,6 +69,8 @@ final class Plan {
                     .map(stack -> Integer.toString(stack.getItemDamage()))
                     .collect(Collectors.joining(", ", "[", "]"));
             this.items = Collections.unmodifiableList(items);
+            this.machineDemands = Collections.unmodifiableList(machineDemands);
+            this.orderedInputs = Collections.unmodifiableList(orderedInputs);
         }
     }
 

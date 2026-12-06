@@ -1,40 +1,30 @@
 package cr.chromapie.neikit;
 
-import java.awt.Rectangle;
-
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.client.resources.Language;
 import net.minecraft.event.ClickEvent;
-import net.minecraft.inventory.Container;
-import net.minecraft.inventory.Slot;
-import net.minecraft.inventory.SlotCrafting;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.ChatComponentTranslation;
 import net.minecraftforge.client.ClientCommandHandler;
+import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.client.event.GuiScreenEvent;
-import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 
-import codechicken.nei.ItemStackAmount;
 import codechicken.nei.NEIClientConfig;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
-import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import codechicken.nei.config.ConfigSet;
 import codechicken.nei.event.NEIConfigsLoadedEvent;
-import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.client.event.ConfigChangedEvent;
 import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.relauncher.ReflectionHelper;
@@ -48,19 +38,26 @@ public final class ClientTracker {
     private static final Field TREE_GROUP = ReflectionHelper.findField(GuiCraftingTree.class, "groupId");
 
     private final LanServer lan = new LanServer();
-    private final MachineTracker machines = new MachineTracker();
+    private final MachineTracker machines;
+    private final MachineProbeClient machineProbe;
     private final MachineOverlay machineOverlay = new MachineOverlay();
     private final RecipeTabCatalog recipeTabs = new RecipeTabCatalog(Settings.file.getConfigFile().getParentFile().toPath());
-    private Rectangle hudBounds;
     private Selection selection;
+    private GuiCraftingTree openingTree;
     private Plan plan = Plan.NO_TREE;
     private int ticksUntilRefresh;
     private int sharingPort;
     private boolean shareNoticeShown;
     private boolean openConfig;
 
+    ClientTracker(MachineProbeNetwork network) {
+        machineProbe = new MachineProbeClient(network);
+        machines = new MachineTracker(machineProbe);
+    }
+
     void register() {
         FMLCommonHandler.instance().bus().register(this);
+        FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
         ClientCommandHandler.instance.registerCommand(new HandlerCommand(machines, recipeTabs, () -> openConfig = true, this::applyConfig));
         ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager())
@@ -76,11 +73,13 @@ public final class ClientTracker {
     public void onTreeOpened(GuiScreenEvent.InitGuiEvent.Post event) {
         Minecraft mc = Minecraft.getMinecraft();
         if (event.gui == mc.currentScreen && event.gui instanceof GuiCraftingTree && NEIClientConfig.world != null) {
+            boolean reopening = event.gui == openingTree;
+            openingTree = null;
             try {
                 BookmarkGrid grid = (BookmarkGrid) TREE_GRID.get(event.gui);
                 int groupId = TREE_GROUP.getInt(event.gui);
                 BookmarkGroup group = grid.getGroup(groupId);
-                if (group != null && (selection == null || selection.grid != grid || selection.group != group
+                if (group != null && (reopening || selection == null || selection.grid != grid || selection.group != group
                         || selection.groupId != groupId || selection.world != NEIClientConfig.world)) {
                     selection = new Selection(grid, groupId, group, NEIClientConfig.world);
                 }
@@ -89,6 +88,12 @@ public final class ClientTracker {
                 throw new IllegalStateException("Cannot read the selected NEI crafting tree", e);
             }
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onGuiOpen(GuiOpenEvent event) {
+        openingTree = event.gui instanceof GuiCraftingTree && event.gui != Minecraft.getMinecraft().currentScreen
+                ? (GuiCraftingTree) event.gui : null;
     }
 
     @SubscribeEvent
@@ -116,9 +121,6 @@ public final class ClientTracker {
                 } catch (IOException e) {
                     NeiKit.LOG.warn("Could not start crafting-plan sharing on port {}", port, e);
                 }
-            }
-            if (selection != null) {
-                selection.inventory = null;
             }
         }
         ticksUntilRefresh = 0;
@@ -158,38 +160,43 @@ public final class ClientTracker {
             plan = Plan.NO_TREE;
             return;
         }
-        if (!selection.world.nbt.getBoolean(SNAPSHOT_KEY)) {
-            selection.inventory = null;
-            ticksUntilRefresh = 0;
-            plan = Plan.SNAPSHOT_OFF;
-            return;
-        }
-        if ((!Settings.hudEnabled && !Settings.machineMarkers && !lan.isOpen())
-                || (language.equals(selection.language) && ticksUntilRefresh-- > 0)) {
-            return;
-        }
-        ticksUntilRefresh = REFRESH_TICKS - 1;
+        boolean snapshotEnabled = selection.world.nbt.getBoolean(SNAPSHOT_KEY);
         if (selection.group.crafting == null) {
-            selection.solver = null;
-            plan = Plan.EMPTY;
+            selection.tracker.clearTree();
+            plan = snapshotEnabled ? Plan.EMPTY : Plan.SNAPSHOT_OFF;
             return;
         }
-        Plan current = selection.refresh(readInventory(mc.thePlayer.inventoryContainer), language);
+        boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers || lan.isOpen());
+        boolean scheduled = ticksUntilRefresh-- <= 0;
+        scheduled |= tracking && (!language.equals(selection.language) || plan == Plan.SNAPSHOT_OFF);
+        if (scheduled) {
+            ticksUntilRefresh = REFRESH_TICKS - 1;
+        }
+        if (!tracking) {
+            if (scheduled && selection.tracker.isComplete()) {
+                selection.updateTree();
+            }
+            if (!snapshotEnabled) {
+                selection.tracker.discardInventory();
+                plan = Plan.SNAPSHOT_OFF;
+            }
+            return;
+        }
+        if (scheduled) {
+            selection.language = language;
+            selection.updateTree();
+        }
+        boolean changed = selection.tracker.updateInventory(mc.thePlayer.inventoryContainer);
+        if (!scheduled) {
+            if (!changed) {
+                return;
+            }
+            selection.updateTree();
+        }
+        Plan current = selection.tracker.refresh(language, scheduled);
         if (current != null) {
             plan = current;
         }
-    }
-
-    private static ItemStackAmount readInventory(Container container) {
-        ItemStackAmount snapshot = new ItemStackAmount();
-        for (Object entry : container.inventorySlots) {
-            Slot slot = (Slot) entry;
-            // Slot take permissions can depend on the active GUI. The tracker counts the items in the player's slots.
-            if (!(slot instanceof SlotCrafting) && slot.getHasStack()) {
-                snapshot.add(slot.getStack());
-            }
-        }
-        return snapshot;
     }
 
     private void showShareNotice(Minecraft mc) {
@@ -214,28 +221,16 @@ public final class ClientTracker {
         Minecraft mc = Minecraft.getMinecraft();
         if (Settings.machineMarkers && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
                 && mc.currentScreen == null && !mc.gameSettings.hideGUI) {
-            machineOverlay.project(mc, machines.markers(mc.theWorld), event.partialTicks);
+            machineOverlay.project(mc, machines.markers(mc.theWorld), machines.inputMarkers(mc.theWorld),
+                    event.partialTicks, plan.workbenchReady);
         }
     }
 
     @SubscribeEvent
     public void onRenderFrame(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
-            // Angelica caches the Forge HUD. World labels follow the camera on every rendered frame.
-            machineOverlay.draw(Minecraft.getMinecraft(), plan, hudBounds);
-        }
-    }
-
-    @SubscribeEvent
-    public void onRenderHud(RenderGameOverlayEvent.Post event) {
-        Minecraft mc = Minecraft.getMinecraft();
-        if (event.type != RenderGameOverlayEvent.ElementType.ALL || mc.currentScreen != null || mc.gameSettings.hideGUI) {
-            return;
-        }
-        if (Settings.hudEnabled && (plan.state == Plan.State.ACTIVE || plan.state == Plan.State.COMPLETE)) {
-            hudBounds = HudOverlay.draw(mc.fontRenderer, event.resolution, plan);
-        } else {
-            hudBounds = null;
+            // Draw after Angelica's HUD cache so a completed plan disappears in the next frame.
+            machineOverlay.draw(Minecraft.getMinecraft(), plan);
         }
     }
 
@@ -245,11 +240,8 @@ public final class ClientTracker {
         final BookmarkGroup group;
         final ConfigSet world;
 
-        private List<BookmarkItem> chain;
-        private Set<RecipeId> collapsed;
-        private ItemStackAmount inventory;
+        private final CraftingPlanTracker tracker = new CraftingPlanTracker();
         private String language;
-        private PlanSolver solver;
 
         Selection(BookmarkGrid grid, int groupId, BookmarkGroup group, ConfigSet world) {
             this.grid = grid;
@@ -258,36 +250,8 @@ public final class ClientTracker {
             this.world = world;
         }
 
-        Plan refresh(ItemStackAmount currentInventory, String currentLanguage) {
-            List<BookmarkItem> currentChain = new ArrayList<>(grid.createChainItems(groupId).values());
-            boolean changed = solver == null || !collapsed.equals(group.collapsedRecipes) || !sameChain(currentChain);
-            if (changed) {
-                chain = currentChain;
-                collapsed = new HashSet<>(group.collapsedRecipes);
-                solver = new PlanSolver(chain, collapsed);
-            }
-            if (changed || !currentInventory.equals(inventory) || !currentLanguage.equals(language)) {
-                inventory = currentInventory;
-                language = currentLanguage;
-                return solver.calculate(inventory);
-            }
-            return null;
-        }
-
-        private boolean sameChain(List<BookmarkItem> current) {
-            if (chain.size() != current.size()) {
-                return false;
-            }
-            for (int i = 0; i < chain.size(); i++) {
-                BookmarkItem previous = chain.get(i);
-                BookmarkItem item = current.get(i);
-                if (previous.recipeId != item.recipeId || previous.type != item.type || previous.itemStack != item.itemStack
-                        || previous.permutations != item.permutations || previous.multiplier != item.multiplier
-                        || previous.factor != item.factor || previous.chance != item.chance) {
-                    return false;
-                }
-            }
-            return true;
+        void updateTree() {
+            tracker.updateTree(grid.createChainItems(groupId), group.collapsedRecipes);
         }
     }
 }

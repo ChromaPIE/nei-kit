@@ -3,6 +3,8 @@ package cr.chromapie.neikit;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 
@@ -16,9 +18,11 @@ public final class NeiKit {
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
+        MachineProbeNetwork network = new MachineProbeNetwork(Loader.isModLoaded("gregtech"));
+        FMLCommonHandler.instance().bus().register(network);
         if (event.getSide().isClient()) {
             Settings.initialize(event.getSuggestedConfigurationFile());
-            new ClientTracker().register();
+            new ClientTracker(network).register();
         }
     }
 }

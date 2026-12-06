@@ -29,12 +29,16 @@ import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 final class PlanSolver extends RecipeChainMath {
     private final Item programmedCircuit = GameRegistry.findItem("gregtech", "gt.integrated_circuit");
+    private final Map<RecipeId, List<MachineReadiness.OrderedInput>> orderedInputs = new HashMap<>();
     private final Map<RecipeId, Set<RecipeId>> dependencies = new HashMap<>();
     private final Set<RecipeId> waiting = new HashSet<>();
+    private final Map<RecipeId, Map<BookmarkItem, Long>> machineShortfalls = new HashMap<>();
+    private final Map<RecipeId, Map<BookmarkItem, Long>> machineRequested = new HashMap<>();
     private final Map<ItemStack, RecipeId> containerOrigins = new IdentityHashMap<>();
     private RecipeId consumer;
     private RecipeId allocatedTool;
@@ -56,6 +60,8 @@ final class PlanSolver extends RecipeChainMath {
         }
         dependencies.clear();
         waiting.clear();
+        machineShortfalls.clear();
+        machineRequested.clear();
         containerOrigins.clear();
         refresh();
 
@@ -84,8 +90,13 @@ final class PlanSolver extends RecipeChainMath {
     @Override
     protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
             long containers, long inventory, long outstanding, long produced) {
+        if (consumer != null && requested > 0) {
+            machineRequested.computeIfAbsent(consumer, key -> new IdentityHashMap<>()).merge(ingredient, requested, Long::sum);
+        }
         if (consumer != null && (outstanding > 0 || containers > 0)) {
             waiting.add(consumer);
+            machineShortfalls.computeIfAbsent(consumer, key -> new IdentityHashMap<>())
+                    .merge(ingredient, outstanding + containers, Long::sum);
             if (outstanding > 0 && producer != null) {
                 require(producer.recipeId);
             }
@@ -173,9 +184,26 @@ final class PlanSolver extends RecipeChainMath {
             Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), products));
+                    circuits(recipe), products, machineDemands(recipe), orderedInputs(recipe)));
         });
         return crafts;
+    }
+
+    private List<MachineReadiness.OrderedInput> orderedInputs(RecipeId recipe) {
+        if (!GregTechRecipes.ASSEMBLY_LINE.equals(recipe.getHandlerName()) || !Loader.isModLoaded("gregtech")) {
+            return Collections.emptyList();
+        }
+        return orderedInputs.computeIfAbsent(recipe, GregTechRecipes::orderedInputs);
+    }
+
+    private List<MachineReadiness.Demand> machineDemands(RecipeId recipe) {
+        Map<BookmarkItem, Long> shortages = machineShortfalls.getOrDefault(recipe, Collections.emptyMap());
+        Map<BookmarkItem, Long> requested = machineRequested.getOrDefault(recipe, Collections.emptyMap());
+        List<MachineReadiness.Demand> demands = new ArrayList<>();
+        for (BookmarkItem input : ingredientsByRecipe.getOrDefault(recipe, Collections.emptyList())) {
+            demands.add(new MachineReadiness.Demand(input, requested.getOrDefault(input, 0L), shortages.getOrDefault(input, 0L)));
+        }
+        return demands;
     }
 
     private List<ItemStack> circuits(RecipeId recipe) {
