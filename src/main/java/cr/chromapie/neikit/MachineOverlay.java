@@ -301,49 +301,43 @@ final class MachineOverlay {
         content.clear();
     }
 
-    void draw(Minecraft mc, Plan plan, Rectangle hud) {
-        if (visible.isEmpty() && visibleInputs.isEmpty()) {
-            clearFrame();
-            return;
-        }
+    void draw(Minecraft mc, Plan plan) {
         try {
-            if (mc.currentScreen != null || mc.gameSettings.hideGUI) {
+            if (plan.state != Plan.State.ACTIVE || mc.theWorld == null || mc.currentScreen != null || mc.gameSettings.hideGUI
+                    || (!Settings.hudEnabled && visible.isEmpty() && visibleInputs.isEmpty())) {
                 return;
             }
-            FontRenderer font = mc.fontRenderer;
-            ScaledResolution resolution = new ScaledResolution(mc, mc.displayWidth, mc.displayHeight);
-            float scale = Settings.machineScale;
-            int unscaledWidth = (int) (resolution.getScaledWidth_double() / scale);
-            int unscaledHeight = (int) (resolution.getScaledHeight_double() / scale);
-            if (layoutPlan != plan || layoutFont != font || layoutWidth != unscaledWidth
-                    || layoutHeight != unscaledHeight || layoutScale != scale) {
-                invalidateLayout();
-                layoutPlan = plan;
-                layoutFont = font;
-                layoutWidth = unscaledWidth;
-                layoutHeight = unscaledHeight;
-                layoutScale = scale;
-            }
-            float screenWidth = (float) resolution.getScaledWidth_double();
-            float screenHeight = (float) resolution.getScaledHeight_double();
-            visible.sort(NEAREST_FIRST);
-            for (Projected projected : visible) {
-                PanelContent label = content.computeIfAbsent(projected.marker.steps, steps -> layoutContent(font, steps));
-                if (label != null) {
-                    projected.label = label;
-                    projected.scale = scale;
-                    projected.anchorX = projected.x * screenWidth;
-                    projected.anchorY = projected.y * screenHeight;
-                    if (place(projected, screenWidth, screenHeight, hud)) {
-                        panels.add(projected);
-                    }
-                }
-            }
-            if (!panels.isEmpty() || !visibleInputs.isEmpty()) {
-                render(font, screenWidth, screenHeight, hud, plan.workbenchReady);
-            }
+            render(mc.fontRenderer, new ScaledResolution(mc, mc.displayWidth, mc.displayHeight), plan);
         } finally {
             clearFrame();
+        }
+    }
+
+    private void layoutPanels(FontRenderer font, float screenWidth, float screenHeight, Plan plan, Rectangle hud) {
+        float scale = Settings.machineScale;
+        int unscaledWidth = (int) (screenWidth / scale);
+        int unscaledHeight = (int) (screenHeight / scale);
+        if (layoutPlan != plan || layoutFont != font || layoutWidth != unscaledWidth
+                || layoutHeight != unscaledHeight || layoutScale != scale) {
+            invalidateLayout();
+            layoutPlan = plan;
+            layoutFont = font;
+            layoutWidth = unscaledWidth;
+            layoutHeight = unscaledHeight;
+            layoutScale = scale;
+        }
+        visible.sort(NEAREST_FIRST);
+        for (Projected projected : visible) {
+            PanelContent label = content.computeIfAbsent(projected.marker.steps, steps -> layoutContent(font, steps));
+            if (label != null) {
+                projected.label = label;
+                projected.scale = scale;
+                projected.anchorX = projected.x * screenWidth;
+                projected.anchorY = projected.y * screenHeight;
+                if (place(projected, screenWidth, screenHeight, hud)) {
+                    panels.add(projected);
+                }
+            }
         }
     }
 
@@ -462,7 +456,9 @@ final class MachineOverlay {
         return y;
     }
 
-    private void render(FontRenderer font, float width, float height, Rectangle hud, boolean workbenchReady) {
+    private void render(FontRenderer font, ScaledResolution resolution, Plan plan) {
+        float width = (float) resolution.getScaledWidth_double();
+        float height = (float) resolution.getScaledHeight_double();
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glMatrixMode(GL11.GL_PROJECTION);
         GL11.glPushMatrix();
@@ -473,10 +469,16 @@ final class MachineOverlay {
         GL11.glLoadIdentity();
         GL11.glTranslatef(0, 0, -2000);
         try {
-            OverlayItems.prepare();
-            GuiContainerManager.enable2DRender();
             GL11.glDisable(GL11.GL_FOG);
             GL11.glDepthMask(false);
+            Rectangle hud = Settings.hudEnabled ? HudOverlay.draw(font, resolution, plan) : null;
+            if (visible.isEmpty() && visibleInputs.isEmpty()) {
+                return;
+            }
+            layoutPanels(font, width, height, plan, hud);
+            OverlayItems.prepare();
+            GuiContainerManager.enable2DRender();
+            boolean workbenchReady = plan.workbenchReady;
             drawInputs(font, width, height, hud, workbenchReady);
             drawAnchors(hud, workbenchReady);
             for (int i = panels.size() - 1; i >= 0; i--) {

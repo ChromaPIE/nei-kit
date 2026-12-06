@@ -63,7 +63,7 @@ final class HudOverlay {
             GuiContainerManager.enable2DRender();
             Gui.drawRect(x, y, x + width, y + height, 0xE8161D2A);
             Gui.drawRect(x, y, x + width, y + 1, 0xFF7397BC);
-            String heading = I18n.format(plan.state == Plan.State.COMPLETE ? "neikit.hud.complete" : "neikit.hud.title");
+            String heading = I18n.format("neikit.hud.title");
             text(font, heading, x + PAD, y + PAD, width - 2 * PAD, TEXT);
             int rowY = y + headerHeight - PAD;
             for (int i = 0; i < rows; i++) {

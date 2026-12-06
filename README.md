@@ -16,6 +16,8 @@ Open **Mods → NEI Kit → Config** or run `/neikit` in a world. Changes apply 
 
 Open a bookmark group's crafting tree in NEI, enable **Inventory Snapshot** in the toolbar, and return to the world. The HUD updates from your inventory and lists crafts in dependency order. Set its corner, margins, width, and row limit in **Crafting HUD**.
 
+Once your inventory contains the requested crafting targets, the HUD and world markers clear. Editing or reopening the crafting tree starts a new tracking session.
+
 Pink marks materials to gather, green marks crafts with inputs ready, and yellow marks crafts still waiting on inputs. When every remaining step can be finished at a crafting table with the materials on hand, the HUD turns blue. GregTech programmed circuits appear beside the machine name using the item icon for the required setting.
 
 [See the machine markers in the GTNH workshop screenshot](docs/images/workshop.png)

@@ -9,10 +9,18 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
+import net.minecraft.client.resources.LanguageManager;
+import net.minecraft.client.resources.Locale;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.launchwrapper.IClassTransformer;
 import net.minecraft.launchwrapper.Launch;
 import net.minecraft.launchwrapper.LaunchClassLoader;
 import net.minecraft.world.ChunkPosition;
@@ -20,8 +28,18 @@ import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Opcodes;
+
+import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
+import cpw.mods.fml.relauncher.ReflectionHelper;
 import io.netty.buffer.ByteBuf;
 
 public final class MachineMarkerChecks {
@@ -37,6 +55,7 @@ public final class MachineMarkerChecks {
         if (MachineMarkerChecks.class.getClassLoader() != Launch.classLoader) {
             URLClassLoader app = (URLClassLoader) MachineMarkerChecks.class.getClassLoader();
             Launch.classLoader = new LaunchClassLoader(app.getURLs());
+            Launch.classLoader.registerTransformer(NeiTestAccess.class.getName());
             Launch.blackboard = new HashMap<>();
             Thread.currentThread().setContextClassLoader(Launch.classLoader);
             Launch.classLoader.loadClass(MachineMarkerChecks.class.getName()).getMethod("main", String[].class)
@@ -82,7 +101,108 @@ public final class MachineMarkerChecks {
         checkInputFocus();
         checkPacket();
         checkSilhouettes();
-        System.out.println(checks + " machine marker checks passed");
+        checkCraftingCompletion();
+        System.out.println(checks + " crafting tracker and machine marker checks passed");
+    }
+
+    public static final class NeiTestAccess implements IClassTransformer {
+        @Override
+        public byte[] transform(String name, String transformedName, byte[] bytes) {
+            String field;
+            if ("net.minecraft.nbt.NBTTagCompound".equals(name)) {
+                field = "tagMap";
+            } else if ("net.minecraft.nbt.NBTTagList".equals(name)) {
+                field = "tagList";
+            } else {
+                return bytes;
+            }
+            // Apply NEI's NBT access rules in this standalone test.
+            ClassWriter writer = new ClassWriter(0);
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM5, writer) {
+                @Override
+                public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                    if (field.equals(name)) {
+                        access = (access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
+                    }
+                    return super.visitField(access, name, descriptor, signature, value);
+                }
+            }, 0);
+            return writer.toByteArray();
+        }
+    }
+
+    private static void checkCraftingCompletion() {
+        new LanguageManager(null, "en_US");
+        Locale locale = ReflectionHelper.getPrivateValue(LanguageManager.class, null, "currentLocale");
+        Map<String, String> translations = ReflectionHelper.getPrivateValue(Locale.class, locale, "field_135032_a");
+        translations.put("item.iron_ingot.name", "Iron Ingot");
+        ItemStack result = new ItemStack(Items.iron_ingot);
+        ItemStack ingredient = new ItemStack(Items.gold_ingot);
+        RecipeId recipe = RecipeId.of(result, "item.iron_ingot.name", Collections.singletonList(ingredient));
+        BookmarkItem output = BookmarkItem.builder(0, result).recipeId(recipe).type(BookmarkItemType.RESULT)
+                .factor(1).multiplier(2).build();
+        BookmarkItem input = BookmarkItem.builder(0, ingredient).recipeId(recipe).type(BookmarkItemType.INGREDIENT)
+                .factor(1).permutations(BookmarkItem.Builder.generatePermutations(ingredient)).build();
+        Map<Integer, BookmarkItem> tree = new HashMap<>();
+        tree.put(10, input);
+        tree.put(11, output);
+        InventoryBasic inventory = new InventoryBasic("neikit.test", false, 1);
+        Container container = new Container() {
+            {
+                addSlotToContainer(new Slot(inventory, 0, 0, 0));
+            }
+
+            @Override
+            public boolean canInteractWith(EntityPlayer player) {
+                return true;
+            }
+        };
+        CraftingPlanTracker tracker = new CraftingPlanTracker();
+        tracker.updateTree(tree, Collections.emptySet());
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", true).state == Plan.State.ACTIVE, "A new tree with missing targets starts active");
+
+        ItemStack acquired = result.copy();
+        inventory.setInventorySlotContents(0, acquired);
+        check(tracker.updateInventory(container) && tracker.refresh("en_US", false) == null && !tracker.isComplete(),
+                "Partial output does not clear the overlays or bypass the regular plan refresh");
+        acquired.stackSize = 2;
+        check(tracker.updateInventory(container) && tracker.refresh("en_US", false) == Plan.COMPLETE,
+                "An in-place stack increase completes the full order before the scheduled refresh");
+
+        inventory.setInventorySlotContents(0, null);
+        check(!tracker.updateInventory(container), "A completed session no longer reads or recalculates inventory");
+        tracker.discardInventory();
+        check(tracker.refresh("zh_CN", true) == Plan.COMPLETE,
+                "Removing the output, disabling the snapshot, and changing language preserve completion");
+
+        Map<Integer, BookmarkItem> reindexed = new HashMap<>();
+        reindexed.put(23, input.copy());
+        reindexed.put(24, output.copy());
+        tracker.updateTree(reindexed, Collections.emptySet());
+        check(tracker.isComplete(), "Moving another bookmark group leaves the active tree completed");
+
+        output.multiplier = 3;
+        tracker.updateTree(tree, Collections.emptySet());
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", true).state == Plan.State.ACTIVE,
+                "Editing the target quantity starts tracking from the current empty inventory");
+        ItemStack remaining = result.copy();
+        remaining.stackSize = 3;
+        inventory.setInventorySlotContents(0, remaining);
+        tracker.updateInventory(container);
+        check(tracker.refresh("en_US", false) == Plan.COMPLETE, "The edited quantity can complete again");
+
+        input.itemStack.setStackDisplayName("Edited ingredient");
+        tracker.updateTree(tree, Collections.emptySet());
+        check(!tracker.isComplete(), "In-place changes to an ingredient's NBT reset completion");
+
+        inventory.setInventorySlotContents(0, null);
+        CraftingPlanTracker reopened = new CraftingPlanTracker();
+        reopened.updateTree(tree, Collections.emptySet());
+        reopened.updateInventory(container);
+        check(reopened.refresh("en_US", true).state == Plan.State.ACTIVE,
+                "Reopening the same tree starts a new session after the output was consumed");
     }
 
     private static void checkCombinedInputs() {
