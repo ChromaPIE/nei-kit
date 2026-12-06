@@ -29,6 +29,13 @@ final class MachineShape {
         z = (lowZ + (double) highZ + 1) / 2;
     }
 
+    boolean contains(ChunkPosition pos) {
+        return pos.chunkPosX >= bounds.min[0] && pos.chunkPosX < bounds.max[0]
+                && pos.chunkPosY >= bounds.min[1] && pos.chunkPosY < bounds.max[1]
+                && pos.chunkPosZ >= bounds.min[2] && pos.chunkPosZ < bounds.max[2]
+                && members.contains(pos);
+    }
+
     boolean inRange(double playerX, double playerY, double playerZ, double rangeSquared) {
         if (members.isEmpty()) {
             double dx = playerX - x, dy = playerY - y, dz = playerZ - z;

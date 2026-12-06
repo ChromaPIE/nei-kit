@@ -25,6 +25,7 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
 
@@ -59,7 +60,7 @@ final class MachineOverlay {
     private final List<Projected> visible = new ArrayList<>();
     private final List<Projected> panels = new ArrayList<>();
     private final List<MachineTracker.Marker> inRange = new ArrayList<>();
-    private final Map<MachineTracker.Marker, Boolean> rangeMembership = new IdentityHashMap<>();
+    private final Map<MachineTracker.Marker, Boolean> inputFocus = new IdentityHashMap<>();
     private final Map<MachineTracker.Marker, Projected> visibleMachines = new IdentityHashMap<>();
     private final List<ProjectedInput> inputPool = new ArrayList<>();
     private final List<ProjectedInput> visibleInputs = new ArrayList<>();
@@ -94,13 +95,16 @@ final class MachineOverlay {
         double playerY = camera == player ? cameraY : interpolate(player.lastTickPosY, player.posY, partialTicks);
         double playerZ = camera == player ? cameraZ : interpolate(player.lastTickPosZ, player.posZ, partialTicks);
         double rangeSquared = Settings.machineRadius * Settings.machineRadius;
+        ChunkPosition aimedBlock = inputs.isEmpty() ? null : aimedBlock(mc, partialTicks);
 
         for (MachineTracker.Marker marker : markers) {
             if (!marker.shape.inRange(playerX, playerY, playerZ, rangeSquared)) {
                 continue;
             }
             inRange.add(marker);
-            rangeMembership.put(marker, Boolean.TRUE);
+            if (aimedBlock != null) {
+                inputFocus.put(marker, marker.ownsInputBlock(aimedBlock));
+            }
             double height = marker.shape.members.isEmpty() ? 0.58 : 0.0;
             if (projectPoint(marker.x - cameraX, marker.y + height - cameraY, marker.z - cameraZ)) {
                 int index = visible.size();
@@ -116,16 +120,39 @@ final class MachineOverlay {
                 visibleMachines.put(marker, projected);
             }
         }
+        if (aimedBlock != null) {
+            projectInputs(inputs, playerX, playerY, playerZ, cameraX, cameraY, cameraZ, rangeSquared);
+        }
+        if (Settings.machineOutline && !inRange.isEmpty()) {
+            renderOutlines(mc.theWorld, cameraX, cameraY, cameraZ, workbenchReady);
+        }
+    }
+
+    private static ChunkPosition aimedBlock(Minecraft mc, float partialTicks) {
+        MovingObjectPosition hit = mc.objectMouseOver;
+        if ((hit == null || hit.typeOfHit == MovingObjectPosition.MovingObjectType.MISS)
+                && Settings.machineRadius > mc.playerController.getBlockReachDistance()) {
+            hit = mc.renderViewEntity.rayTrace(Settings.machineRadius, partialTicks);
+        }
+        return hit != null && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK
+                ? new ChunkPosition(hit.blockX, hit.blockY, hit.blockZ) : null;
+    }
+
+    private void projectInputs(List<MachineTracker.InputMarker> inputs, double playerX, double playerY, double playerZ,
+            double cameraX, double cameraY, double cameraZ, double rangeSquared) {
         for (MachineTracker.InputMarker input : inputs) {
             int kinds = 0;
             int owners = 0;
             for (MachineTracker.Marker owner : input.owners) {
-                if (rangeMembership.containsKey(owner)) {
-                    kinds |= owner.inputs.get(input.pos);
+                Boolean focused = inputFocus.get(owner);
+                if (focused != null) {
                     owners++;
+                    if (focused) {
+                        kinds |= owner.inputs.get(input.pos);
+                    }
                 }
             }
-            if (owners == 0) {
+            if (kinds == 0) {
                 continue;
             }
             ChunkPosition pos = input.pos;
@@ -145,9 +172,6 @@ final class MachineOverlay {
             projected.x = (clip.x / clip.w + 1.0F) * 0.5F;
             projected.y = (1.0F - clip.y / clip.w) * 0.5F;
             visibleInputs.add(projected);
-        }
-        if (Settings.machineOutline && !inRange.isEmpty()) {
-            renderOutlines(mc.theWorld, cameraX, cameraY, cameraZ, workbenchReady);
         }
     }
 
@@ -332,7 +356,7 @@ final class MachineOverlay {
         visible.clear();
         panels.clear();
         inRange.clear();
-        rangeMembership.clear();
+        inputFocus.clear();
         visibleMachines.clear();
         for (ProjectedInput input : visibleInputs) {
             input.input = null;
@@ -499,9 +523,7 @@ final class MachineOverlay {
         }
         float scale = layoutScale;
         for (ProjectedInput input : visibleInputs) {
-            String key = input.kinds == MachineSnapshot.ITEM ? "item"
-                    : input.kinds == MachineSnapshot.FLUID ? "fluid" : "both";
-            input.label = I18n.format("neikit.machine.input." + key);
+            input.label = I18n.format("neikit.machine.input." + input.input.labelKey(input.kinds));
             if (input.owners > 1) {
                 input.label = I18n.format("neikit.machine.input.shared", input.label, input.owners);
             }
@@ -521,6 +543,9 @@ final class MachineOverlay {
                 continue;
             }
             for (MachineTracker.Marker owner : input.input.owners) {
+                if (!Boolean.TRUE.equals(inputFocus.get(owner))) {
+                    continue;
+                }
                 Projected machine = visibleMachines.get(owner);
                 if (machine != null) {
                     float x = machine.x * screenWidth;
@@ -539,7 +564,7 @@ final class MachineOverlay {
             if (hud == null || !hud.contains(input.x, input.y)) {
                 int color = TEXT;
                 for (MachineTracker.Marker owner : input.input.owners) {
-                    if (rangeMembership.containsKey(owner)) {
+                    if (Boolean.TRUE.equals(inputFocus.get(owner))) {
                         color = statusColor(owner, 0, workbenchReady);
                         break;
                     }

@@ -26,7 +26,7 @@ The active tree marks nearby compatible machines through walls. Each marker show
 
 Multiblock outlines follow the outer silhouette from the current viewing angle.
 
-World markers count available items and fluids in supported machine inputs alongside the player's inventory. Validated GregTech multiblocks are marked at their center, with range measured from their nearest structure block. Input labels mark where to add missing ingredients. A shared input gets one label and a line to each visible machine that uses it. Machine data is available in singleplayer and on multiplayer servers running the same NEI Kit build as the client. Without server support, world markers use the player's inventory and point to individual machine blocks or controllers. The fixed crafting HUD and LAN tracker use the player's inventory.
+World markers count available items and fluids in supported machine inputs alongside the player's inventory. Validated GregTech multiblocks are marked at their center, with range measured from their nearest structure block. Aim at a multiblock to reveal the ports that need loading. A combined input shows whether it needs items, fluids, or both. A shared input gets one label and links to the targeted structures in view. Machine data is available in singleplayer and on multiplayer servers running the same NEI Kit build as the client. Without server support, world markers use the player's inventory and point to individual machine blocks or controllers. The fixed crafting HUD and LAN tracker use the player's inventory.
 
 | Command | Action |
 | --- | --- |

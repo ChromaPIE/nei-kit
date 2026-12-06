@@ -73,4 +73,6 @@ neikit.command.unassigned=这个方块没有手动指派。
 neikit.machine.input.item=物品入料
 neikit.machine.input.fluid=流体入料
 neikit.machine.input.both=物品与流体入料
+neikit.machine.input.combined_item=合一输入 · 需补物品
+neikit.machine.input.combined_fluid=合一输入 · 需补流体
 neikit.machine.input.shared=%s · %s 台机器共用

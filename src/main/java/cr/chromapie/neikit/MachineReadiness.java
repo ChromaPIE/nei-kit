@@ -53,7 +53,7 @@ final class MachineReadiness {
         List<Supply> networkUsed = new ArrayList<>();
         boolean waiting = false;
         for (OrderedInput input : step.orderedInputs) {
-            MachineSnapshot.Port port = ports.stream().filter(p -> p.kinds == input.kind && p.index == input.index)
+            MachineSnapshot.Port port = ports.stream().filter(p -> p.canRoute(input.kind) && p.index == input.index)
                     .findFirst().orElse(null);
             long requested = input.perCraft == 0 ? 1 : input.perCraft * step.crafts;
             long loaded = port == null ? 0 : input.loaded(port, requested, networkUsed);
@@ -262,6 +262,7 @@ final class MachineReadiness {
         private final List<Demand> demands;
         private final List<MachineSnapshot.Port> ports;
         private final long[] missing;
+        private int routedDemands;
         private final double shortfall;
         private final double loading;
         private final boolean hadShortfall;
@@ -314,14 +315,16 @@ final class MachineReadiness {
             if (loading != other.loading) {
                 return loading < other.loading;
             }
-            return routes().size() > other.routes().size();
+            routes();
+            other.routes();
+            return routedDemands > other.routedDemands;
         }
 
         Map<ChunkPosition, Integer> routes() {
             if (routes != null) {
                 return routes;
             }
-            Map<ChunkPosition, Integer> routes = new LinkedHashMap<>();
+            Map<ChunkPosition, Integer> byPosition = new LinkedHashMap<>();
             Map<ChunkPosition, List<FluidStack>> plannedFluids = new LinkedHashMap<>();
             for (int i = 0; i < missing.length; i++) {
                 if (missing[i] <= 0) {
@@ -332,7 +335,7 @@ final class MachineReadiness {
                 MachineSnapshot.Port best = null;
                 int score = 0;
                 for (MachineSnapshot.Port port : ports) {
-                    if (port.buffered || (port.kinds & kind) == 0) {
+                    if (!port.canRoute(kind)) {
                         continue;
                     }
                     int candidate;
@@ -349,14 +352,15 @@ final class MachineReadiness {
                     }
                 }
                 if (best != null) {
-                    routes.merge(best.pos, kind, (left, right) -> left | right);
+                    routedDemands++;
+                    byPosition.merge(best.pos, kind, (left, right) -> left | right);
                     if (kind == MachineSnapshot.FLUID && score == 2) {
                         plannedFluids.computeIfAbsent(best.pos, key -> new ArrayList<>()).add(demand.fluids.get(0));
                     }
                 }
             }
-            this.routes = routes;
-            return this.routes;
+            routes = byPosition;
+            return routes;
         }
     }
 

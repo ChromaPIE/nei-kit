@@ -31,6 +31,7 @@ import cr.chromapie.neikit.mixin.GregTechMultiblockAccess;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.BaseMetaTileEntity;
+import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.metatileentity.implementations.MTEEnhancedMultiBlockBase;
 import gregtech.api.metatileentity.implementations.MTEHatchInput;
@@ -39,7 +40,9 @@ import gregtech.api.metatileentity.implementations.MTEHatchInputDebug;
 import gregtech.api.metatileentity.implementations.MTEHatchMultiInput;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.common.tileentities.machines.IDualInputHatch;
+import gregtech.common.tileentities.machines.IDualInputHatchWithPattern;
 import gregtech.common.tileentities.machines.IDualInputInventory;
+import gregtech.common.tileentities.machines.IDualInputInventoryWithPattern;
 import gregtech.common.tileentities.machines.MTEHatchInputBusME;
 import gregtech.common.tileentities.machines.MTEHatchInputME;
 import gregtech.common.tileentities.machines.multi.MTEAssemblyLine;
@@ -91,7 +94,7 @@ final class GregTechMachineProbe {
         addItems(items, ((GregTechBasicMachineAccess) machine).neikit$getAllInputs());
         List<FluidStack> fluids = new ArrayList<>();
         addFluid(fluids, machine.getFillableStack());
-        MachineSnapshot.Port port = new MachineSnapshot.Port(pos, MachineSnapshot.ITEM | MachineSnapshot.FLUID,
+        MachineSnapshot.Port port = new MachineSnapshot.Port(pos, MachineSnapshot.BOTH,
                 -1, false, items, fluids);
         return new MachineSnapshot(true, false, Collections.emptyList(), Collections.singletonList(port));
     }
@@ -110,23 +113,10 @@ final class GregTechMachineProbe {
             for (IDualInputHatch hatch : machine.mDualInputHatches) {
                 ChunkPosition pos = port(hatch, player, added, ports.size());
                 if (pos != null) {
-                    ItemStack[] shared = hatch.getSharedItems();
-                    Iterator<? extends IDualInputInventory> inventories = hatch.inventories();
-                    while (inventories.hasNext() && ports.size() < MachineProbeNetwork.MAX_PORTS) {
-                        IDualInputInventory inventory = inventories.next();
-                        if (inventory.isEmpty()) {
-                            continue;
-                        }
-                        List<ItemStack> items = new ArrayList<>();
-                        List<FluidStack> fluids = new ArrayList<>();
-                        addItems(items, shared);
-                        addItems(items, inventory.getItemInputs());
-                        addFluids(fluids, inventory.getFluidInputs());
-                        ports.add(new MachineSnapshot.Port(pos, MachineSnapshot.ITEM | (hatch.supportsFluids() ? MachineSnapshot.FLUID : 0),
-                                hatch.getBaseMetaTileEntity().getColorization(), true, items, fluids));
-                    }
+                    readDualInput(hatch, pos, ports);
                 }
             }
+            Set<ChunkPosition> addedFluids = new HashSet<>(added);
             for (int index = 0; index < machine.mInputBusses.size(); index++) {
                 MTEHatchInputBus bus = machine.mInputBusses.get(index);
                 ChunkPosition pos = port(bus, player, added, ports.size());
@@ -162,8 +152,17 @@ final class GregTechMachineProbe {
                 if (hatch instanceof MTEHatchSolidifier) {
                     continue;
                 }
-                ChunkPosition pos = port(hatch, player, added, ports.size());
+                IGregTechTileEntity base = hatch == null ? null : hatch.getBaseMetaTileEntity();
+                IMetaTileEntity installed = base == null ? null : base.getMetaTileEntity();
+                // Some assemblies register a fluid delegate on the installed item bus's tile.
+                if (installed != hatch && (!(hatch instanceof MetaTileEntity) || !((MetaTileEntity) hatch).isValid()
+                        || !(installed instanceof MTEHatchInputBus)
+                        || installed instanceof IDualInputHatch || !machine.mInputBusses.contains(installed))) {
+                    continue;
+                }
+                ChunkPosition pos = port(installed, player, addedFluids, ports.size());
                 if (pos != null) {
+                    added.add(pos);
                     List<FluidStack> fluids = new ArrayList<>();
                     int tanks = 1;
                     if (hatch instanceof MTEHatchMultiInput) {
@@ -176,8 +175,13 @@ final class GregTechMachineProbe {
                             addFluids(fluids, stored);
                         }
                     } else if (hatch instanceof MTEHatchInputME) {
-                        for (FluidTankInfo tank : hatch.getTankInfo(ForgeDirection.UNKNOWN)) {
-                            addFluid(fluids, tank.fluid);
+                        FluidTankInfo[] tankInfo = hatch.getTankInfo(ForgeDirection.UNKNOWN);
+                        if (tankInfo != null) {
+                            for (FluidTankInfo tank : tankInfo) {
+                                if (tank != null) {
+                                    addFluid(fluids, tank.fluid);
+                                }
+                            }
                         }
                         if (ordered && fluids.size() > 1 && fluids.stream().anyMatch(fluid -> !fluid.isFluidEqual(fluids.get(0)))) {
                             fluids.clear();
@@ -228,6 +232,41 @@ final class GregTechMachineProbe {
         return new MachineSnapshot(machine.mMachine, machine.isInputSeparationEnabled(), ordered, shape.version, shape.members, ports);
     }
 
+    private static void readDualInput(IDualInputHatch hatch, ChunkPosition pos, List<MachineSnapshot.Port> ports) {
+        int kinds = hatch.supportsFluids() ? MachineSnapshot.BOTH : MachineSnapshot.ITEM;
+        int tankCount = 0;
+        if (kinds == MachineSnapshot.BOTH && !(hatch instanceof IDualInputHatchWithPattern)) {
+            FluidTankInfo[] tanks = hatch.getTankInfo(ForgeDirection.UNKNOWN);
+            if (tanks != null) {
+                for (FluidTankInfo tank : tanks) {
+                    if (tank != null && tank.capacity > 0) {
+                        tankCount++;
+                    }
+                }
+            }
+        }
+        ItemStack[] shared = hatch.getSharedItems();
+        Iterator<? extends IDualInputInventory> inventories = hatch.inventories();
+        while (inventories.hasNext() && ports.size() < MachineProbeNetwork.MAX_PORTS) {
+            IDualInputInventory inventory = inventories.next();
+            boolean direct = tankCount > 0 && !(inventory instanceof IDualInputInventoryWithPattern);
+            boolean empty = inventory.isEmpty();
+            if (empty && !direct) {
+                continue;
+            }
+            List<ItemStack> items = new ArrayList<>();
+            List<FluidStack> fluids = new ArrayList<>();
+            addItems(items, shared);
+            if (!empty) {
+                addItems(items, inventory.getItemInputs());
+                addFluids(fluids, inventory.getFluidInputs());
+            }
+            // A directly loadable dual hatch is still an independent recipe input group.
+            ports.add(new MachineSnapshot.Port(pos, kinds, hatch.getBaseMetaTileEntity().getColorization(), true, false,
+                    direct ? MachineSnapshot.DIRECT_DUAL_INPUT : -1, direct ? tankCount : 0, items, fluids));
+        }
+    }
+
     private static List<ItemStack> stockingItems(MTEHatchInputBusME bus, boolean ordered) {
         List<ItemStack> stock = new ArrayList<>();
         if (!bus.isAllowedToWork()) {
@@ -237,7 +276,8 @@ final class GregTechMachineProbe {
             AENetworkProxy proxy = bus.getProxy();
             IMEMonitor<IAEItemStack> inventory = proxy.getStorage().getItemInventory();
             MachineSource source = new MachineSource((IActionHost) bus.getBaseMetaTileEntity());
-            for (int i = 0; i < MTEHatchInputBusME.SLOT_COUNT; i++) {
+            int slotCount = bus.getSizeInventory();
+            for (int i = 0; i < slotCount && stock.size() < MachineProbeNetwork.MAX_STACKS; i++) {
                 ItemStack item = bus.getSlotConfig(i);
                 if (item == null) {
                     continue;

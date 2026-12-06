@@ -217,7 +217,7 @@ final class MachineTracker {
             if (!previous.steps.isEmpty()) {
                 result.add(previous);
                 Marker owner = previous;
-                owner.inputs.keySet().forEach(pos -> ports.computeIfAbsent(pos, InputMarker::new).owners.add(owner));
+                owner.inputs.forEach((pos, kinds) -> ports.computeIfAbsent(pos, InputMarker::new).add(owner, kinds));
             }
             seen.add(candidate.pos);
         }
@@ -422,14 +422,49 @@ final class MachineTracker {
             y = shape == null ? pos.chunkPosY + 0.5 : shape.y;
             z = shape == null ? pos.chunkPosZ + 0.5 : shape.z;
         }
+
+        boolean ownsInputBlock(ChunkPosition hit) {
+            if (inputs.isEmpty()) {
+                return false;
+            }
+            if (pos.equals(hit) || shape.contains(hit) || inputs.containsKey(hit)) {
+                return true;
+            }
+            // Registered hatches can still identify a structure without a complete casing snapshot.
+            return snapshot != null && snapshot.ports.stream().anyMatch(port -> port.kinds != 0 && port.pos.equals(hit));
+        }
     }
 
     static final class InputMarker {
         final ChunkPosition pos;
         final List<Marker> owners = new ArrayList<>();
+        int supportedKinds;
 
         InputMarker(ChunkPosition pos) {
             this.pos = pos;
+        }
+
+        void add(Marker owner, int routedKinds) {
+            owners.add(owner);
+            supportedKinds |= routedKinds;
+            if (owner.snapshot != null) {
+                for (MachineSnapshot.Port port : owner.snapshot.ports) {
+                    if (port.pos.equals(pos)) {
+                        supportedKinds |= port.kinds;
+                    }
+                }
+            }
+        }
+
+        String labelKey(int routedKinds) {
+            if (routedKinds == MachineSnapshot.BOTH) {
+                return "both";
+            }
+            boolean item = routedKinds == MachineSnapshot.ITEM;
+            if (supportedKinds == MachineSnapshot.BOTH) {
+                return item ? "combined_item" : "combined_fluid";
+            }
+            return item ? "item" : "fluid";
         }
     }
 }

@@ -78,9 +78,82 @@ public final class MachineMarkerChecks {
         check(shape.inRange(8.9, 64.5, -6.5, 0.01), "A structure is in range from a far extremity");
         check(!shape.inRange(6.5, 64.5, -6.5, 0.01), "The interior gap does not count as a structure block");
         checkOrderedInputs();
+        checkCombinedInputs();
+        checkInputFocus();
         checkPacket();
         checkSilhouettes();
         System.out.println(checks + " machine marker checks passed");
+    }
+
+    private static void checkCombinedInputs() {
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        MachineReadiness.Demand item = new MachineReadiness.Demand(Collections.singletonList(iron),
+                Collections.emptyList(), 2, 2);
+        MachineReadiness.Demand fluid = demand(1000, 1000, A);
+        List<MachineSnapshot.Port> empty = Arrays.asList(
+                directDualPort(LEFT, Collections.emptyList(), Collections.emptyList()),
+                port(RIGHT, -1, false));
+        MachineReadiness.Result both = MachineReadiness.evaluate(step(item, fluid),
+                new MachineSnapshot(true, false, Collections.emptyList(), empty));
+        check(both.routes.equals(Collections.singletonMap(LEFT, MachineSnapshot.BOTH)),
+                "An empty dual hatch routes both materials to its single position");
+        MachineSnapshot.Port filled = directDualPort(LEFT, Collections.singletonList(iron), Collections.singletonList(stock(A, 1000)));
+        check(MachineReadiness.evaluate(step(item, fluid), machine(filled)).status == Plan.Status.READY,
+                "A dual hatch supplies both kinds of material to its own recipe group");
+        MachineSnapshot.Port partial = directDualPort(LEFT, Collections.singletonList(iron), Collections.emptyList());
+        check(MachineReadiness.evaluate(step(item, fluid), machine(partial)).routes.equals(
+                Collections.singletonMap(LEFT, MachineSnapshot.FLUID)), "A partially stocked dual hatch asks for the missing material only");
+        check(MachineReadiness.evaluate(step(item, fluid), machine(partial, port(RIGHT, -1, false, stock(A, 1000))))
+                .status == Plan.Status.WAITING, "An independent dual hatch cannot borrow fluid from a different group");
+        MachineSnapshot.Port pattern = new MachineSnapshot.Port(LEFT, MachineSnapshot.BOTH, -1, true,
+                Collections.emptyList(), Collections.emptyList());
+        check(MachineReadiness.evaluate(step(item, fluid), machine(pattern)).routes.isEmpty(),
+                "An AE pattern buffer does not offer a manual fill target");
+
+        MachineSnapshot.Port bus = new MachineSnapshot.Port(LEFT, MachineSnapshot.ITEM, -1, false, false, 0, 0,
+                Collections.emptyList(), Collections.emptyList());
+        MachineSnapshot.Port delegate = orderedPort(LEFT, MachineSnapshot.FLUID, 0, Collections.emptyList(), Collections.emptyList());
+        Plan.Step ordered = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+                Arrays.asList(item, fluid), Arrays.asList(new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
+                        new MachineReadiness.OrderedInput(0, stock(A, 1000))));
+        check(MachineReadiness.evaluate(ordered, orderedMachine(bus, delegate)).routes.equals(
+                Collections.singletonMap(LEFT, MachineSnapshot.BOTH)), "Separate ordered roles at one position share a single route");
+    }
+
+    private static void checkInputFocus() {
+        ChunkPosition casing = new ChunkPosition(5, 64, -7);
+        ChunkPosition gap = new ChunkPosition(6, 64, -7);
+        ChunkPosition spareHatch = new ChunkPosition(7, 64, -7);
+        MachineSnapshot snapshot = new MachineSnapshot(true, false, Arrays.asList(LEFT, casing, RIGHT),
+                Arrays.asList(directDualPort(RIGHT, Collections.emptyList(), Collections.emptyList()), port(spareHatch, -1, false)));
+        MachineTracker.Marker marker = new MachineTracker.Marker(LEFT, null, Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), snapshot, new MachineShape(LEFT, snapshot.structure),
+                Collections.singletonMap(RIGHT, MachineSnapshot.ITEM));
+        check(marker.ownsInputBlock(LEFT) && marker.ownsInputBlock(casing) && marker.ownsInputBlock(RIGHT),
+                "Aiming at any physical structure member can reveal its inputs");
+        check(!marker.ownsInputBlock(gap) && marker.ownsInputBlock(spareHatch),
+                "A structure gap cannot activate hints and a registered hatch can identify its machine");
+        MachineTracker.InputMarker input = new MachineTracker.InputMarker(RIGHT);
+        input.add(marker, MachineSnapshot.ITEM);
+        check("combined_item".equals(input.labelKey(MachineSnapshot.ITEM))
+                && "combined_fluid".equals(input.labelKey(MachineSnapshot.FLUID))
+                && "both".equals(input.labelKey(MachineSnapshot.BOTH)),
+                "Combined labels retain port identity and reflect the material still needed");
+
+        MachineSnapshot split = machine(new MachineSnapshot.Port(RIGHT, MachineSnapshot.ITEM, -1, false,
+                Collections.emptyList(), Collections.emptyList()), port(RIGHT, -1, false));
+        MachineTracker.Marker assembly = new MachineTracker.Marker(LEFT, null, Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), split, new MachineShape(LEFT, Collections.emptyList()),
+                Collections.singletonMap(RIGHT, MachineSnapshot.FLUID));
+        MachineTracker.InputMarker splitInput = new MachineTracker.InputMarker(RIGHT);
+        splitInput.add(assembly, MachineSnapshot.FLUID);
+        check(assembly.ownsInputBlock(RIGHT) && "combined_fluid".equals(splitInput.labelKey(MachineSnapshot.FLUID)),
+                "An assembly with split roles retains the same physical target and combined label");
+    }
+
+    private static MachineSnapshot.Port directDualPort(ChunkPosition pos, List<ItemStack> items, List<FluidStack> fluids) {
+        return new MachineSnapshot.Port(pos, MachineSnapshot.BOTH, -1, true, false, MachineSnapshot.DIRECT_DUAL_INPUT, 2,
+                items, fluids);
     }
 
     private static void checkSilhouettes() {
@@ -202,7 +275,8 @@ public final class MachineMarkerChecks {
 
     private static void checkPacket() {
         MachineSnapshot original = new MachineSnapshot(true, false, true, 42, Arrays.asList(LEFT, RIGHT),
-                Collections.singletonList(port(RIGHT, 3, true, stock(A, 250000000))));
+                Arrays.asList(port(RIGHT, 3, true, stock(A, 250000000)),
+                        directDualPort(LEFT, Collections.emptyList(), Collections.emptyList())));
         MachineProbeNetwork network = new MachineProbeNetwork(false);
         FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
                 new MachineProbeNetwork.Reply(-7, 113, LEFT, original));

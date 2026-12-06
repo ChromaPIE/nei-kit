@@ -9,8 +9,10 @@ import net.minecraftforge.fluids.FluidStack;
 final class MachineSnapshot {
     static final int ITEM = 1;
     static final int FLUID = 2;
+    static final int BOTH = ITEM | FLUID;
     static final int STOCKING_LOCAL_SLOTS = -2;
     static final int CONTROLLER_SLOT = -3;
+    static final int DIRECT_DUAL_INPUT = -4;
 
     final boolean formed;
     final boolean separated;
@@ -80,6 +82,10 @@ final class MachineSnapshot {
             this.fluidSlots = fluidSlots;
             this.items = items;
             this.fluids = fluids;
+        }
+
+        boolean canRoute(int kind) {
+            return (kinds & kind) != 0 && (!buffered || index == DIRECT_DUAL_INPUT);
         }
 
         private boolean sameContents(Port other) {

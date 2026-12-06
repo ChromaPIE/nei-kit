@@ -73,4 +73,6 @@ neikit.command.unassigned=This block has no manual assignment.
 neikit.machine.input.item=Item input
 neikit.machine.input.fluid=Fluid input
 neikit.machine.input.both=Item and fluid input
+neikit.machine.input.combined_item=Combined input · Items needed
+neikit.machine.input.combined_fluid=Combined input · Fluids needed
 neikit.machine.input.shared=%s · %s machines
