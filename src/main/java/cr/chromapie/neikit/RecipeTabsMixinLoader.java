@@ -28,6 +28,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
                 mixins.add("PreparationGridMixin");
+                if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
+                    mixins.add("ChromaticTooltipMixin");
+                }
                 if (loadedMods.contains("MouseTweaks")) {
                     mixins.add("MouseTweaksSlotMixin");
                     mixins.add("MouseTweaksWheelMixin");

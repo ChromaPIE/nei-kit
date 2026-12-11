@@ -174,7 +174,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         }
     }
 
-    private static final class TintedSlot extends ItemSlot {
+    static final class TintedSlot extends ItemSlot {
         private final PackedGrid grid;
         private final int cell;
         @SideOnly(Side.CLIENT)
@@ -213,9 +213,15 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @Override
         @SideOnly(Side.CLIENT)
         public RichTooltip getItemTooltip() {
+            PreparationMaterialTooltip tooltip = materialTooltip();
+            return tooltip == null ? super.getItemTooltip() : tooltip;
+        }
+
+        @SideOnly(Side.CLIENT)
+        PreparationMaterialTooltip materialTooltip() {
             PreparationLayout.Cell material = grid.material(cell);
             ItemStack result = material == null || material.recipe == null ? null : material.recipe.getResult();
-            if (result == null) return super.getItemTooltip();
+            if (result == null || getSlot().getStack() == null) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
             materialTooltip.result(result);
             return materialTooltip;
