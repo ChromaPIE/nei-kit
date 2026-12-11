@@ -70,7 +70,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         PreparationContainer container = new PreparationContainer(player, stock);
         settings.customContainer(() -> container);
 
-        ModularPanel panel = ModularPanel.defaultPanel("preparation", 241, 227);
+        ModularPanel panel = ModularPanel.defaultPanel("preparation", 241, 231);
         PackedGrid storage = new PackedGrid(container).pos(7, 22).size(162, 108);
         int pageLabelX = PREVIOUS_PAGE_X + PAGE_BUTTON_WIDTH;
         panel.child(label(KEY + "title", 7, 6))
