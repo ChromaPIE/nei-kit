@@ -8,9 +8,17 @@ NEI Kit 为 GTNH 版 NotEnoughItems 增加合成 HUD、世界机器标记、局�
 
 ## 安装
 
-将 `nei-kit-1.2.0.jar` 放入客户端的 `mods` 目录。适用于 GTNH 2.9.2（Minecraft 1.7.10、NEI 2.8.176-GTNH 和 UniMixins 0.3.1）。[下载 v1.2.0](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.2.0)
+将 NEI Kit 的 JAR 放入客户端的 `mods` 目录。适用于 GTNH 2.9.2（Minecraft 1.7.10、NEI 2.8.176-GTNH 和 UniMixins 0.3.1）。[版本下载](https://github.com/ChromaPIE/nei-kit/releases)
 
 通过 **模组 → NEI Kit → 配置**或在世界内输入 `/neikit` 打开设置，保存后即时生效。输入 `/neikit help` 可查看命令列表。
+
+## 备料区
+
+点击 NEI 扳手上方的箱子按钮打开备料区。每个原版箱子提供 27 格，最多放入 32 个箱子，每页 54 格。按住 Ctrl 点击箱子按钮，依次切换备料区优先、背包优先和仅背包。
+
+对书签合成链按 `V`、`Shift+V` 或 `Ctrl+V`，分别拿取全部材料、缺失材料或当前可制作步骤的材料。聊天栏显示实际入库数量。槽位按备料区和背包的总量标色，绿色表示满足当前合成树需求，黄色表示不足。备料区的工作台支持 `Shift+C`。点击**转移**将材料尽可能移入背包，按住 Shift 点击**清空**则丢出溢出物品。
+
+备料区使用 ModularUI2，联机时客户端和服务端均需安装 NEI Kit。
 
 ## 合成 HUD
 

@@ -14,6 +14,7 @@ import java.util.Map;
 import net.minecraft.client.resources.LanguageManager;
 import net.minecraft.client.resources.Locale;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
@@ -34,9 +35,11 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Opcodes;
 
+import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.chain.RecipeChainMath;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.ReflectionHelper;
@@ -102,6 +105,7 @@ public final class MachineMarkerChecks {
         checkPacket();
         checkSilhouettes();
         checkCraftingCompletion();
+        checkCraftableMaterialPull();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
     }
 
@@ -203,6 +207,64 @@ public final class MachineMarkerChecks {
         reopened.updateInventory(container);
         check(reopened.refresh("en_US", true).state == Plan.State.ACTIVE,
                 "Reopening the same tree starts a new session after the output was consumed");
+    }
+
+    private static void checkCraftableMaterialPull() {
+        ItemStack log = new ItemStack(Blocks.log);
+        ItemStack planks = new ItemStack(Blocks.planks);
+        ItemStack sticks = new ItemStack(Items.stick);
+        ItemStack diamonds = new ItemStack(Items.diamond);
+        List<BookmarkItem> chain = new ArrayList<>();
+        addPullRecipe(chain, new ItemStack(Items.diamond_pickaxe), 1, new ItemStack(Items.diamond, 3),
+                new ItemStack(Items.stick, 2));
+        addPullRecipe(chain, new ItemStack(Items.stick, 4), 1, new ItemStack(Blocks.planks, 2));
+        addPullRecipe(chain, new ItemStack(Blocks.planks, 4), 1, log);
+        ItemStackAmount result = pulled(chain, Collections.emptyList(), log, new ItemStack(Items.diamond, 3));
+        check(result.size() == 1 && result.getOrDefault(log, 0) == 1,
+                "Diamond pickaxe pulls only the log before planks and sticks exist");
+        result = pulled(chain, Collections.emptyList(), new ItemStack(Items.diamond, 3), new ItemStack(Items.stick, 2));
+        check(result.size() == 2 && result.getOrDefault(diamonds, 0) == 3 && result.getOrDefault(sticks, 0) == 2,
+                "Intermediates already in the container make the pickaxe directly craftable");
+
+        result = pulled(chain, Arrays.asList(new ItemStack(Items.diamond, 3), new ItemStack(Items.stick, 2)),
+                new ItemStack(Items.diamond, 3), new ItemStack(Items.stick, 2), log);
+        check(result.isEmpty(), "Materials already in the player inventory are not pulled again");
+        result = pulled(chain, Arrays.asList(diamonds, new ItemStack(Items.stick, 2)), new ItemStack(Items.diamond, 3), log);
+        check(result.size() == 1 && result.getOrDefault(diamonds, 0) == 2,
+                "Player stock is reserved before matching storage and only the missing diamonds are pulled");
+
+        chain.clear();
+        addPullRecipe(chain, new ItemStack(Items.wooden_pickaxe), 2, new ItemStack(Blocks.planks, 3),
+                new ItemStack(Items.stick, 2));
+        addPullRecipe(chain, new ItemStack(Items.stick, 4), 1, new ItemStack(Blocks.planks, 2));
+        result = pulled(chain, Collections.emptyList(), new ItemStack(Blocks.planks, 3));
+        check(result.size() == 1 && result.getOrDefault(planks, 0) == 2,
+                "The woodworking step takes two planks and leaves the remainder for the blocked pickaxe");
+        result = pulled(chain, Collections.singletonList(new ItemStack(Items.stick, 2)), new ItemStack(Blocks.planks, 4));
+        check(result.size() == 1 && result.getOrDefault(planks, 0) == 2,
+                "The upstream craft gets first use of shared stock and no incomplete batch is taken");
+        result = pulled(chain, Collections.singletonList(new ItemStack(Items.stick, 2)), new ItemStack(Blocks.planks, 5));
+        check(result.size() == 1 && result.getOrDefault(planks, 0) == 5,
+                "After the upstream craft, enough real stock can cover one complete pickaxe");
+        result = pulled(chain, Collections.singletonList(planks), new ItemStack(Blocks.planks, 3));
+        check(result.size() == 1 && result.getOrDefault(planks, 0) == 1,
+                "Only the difference for a full batch is pulled when the player has some materials");
+        check(pulled(chain, Collections.emptyList(), planks).isEmpty(), "No material is pulled for a partial batch");
+    }
+
+    private static ItemStackAmount pulled(List<BookmarkItem> chain, List<ItemStack> player, ItemStack... storage) {
+        return CraftableMaterialPull.select(RecipeChainMath.of(chain, Collections.emptySet()),
+                ItemStackAmount.of(player), ItemStackAmount.of(Arrays.asList(storage)));
+    }
+
+    private static void addPullRecipe(List<BookmarkItem> chain, ItemStack output, long count, ItemStack... inputs) {
+        RecipeId recipe = RecipeId.of(output, "crafting", Arrays.asList(inputs));
+        chain.add(BookmarkItem.builder(0, output).recipeId(recipe).type(BookmarkItemType.RESULT)
+                .factor(output.stackSize).multiplier(count).permutations(BookmarkItem.Builder.generatePermutations(output)).build());
+        for (ItemStack input : inputs) {
+            chain.add(BookmarkItem.builder(0, input).recipeId(recipe).type(BookmarkItemType.INGREDIENT)
+                    .factor(input.stackSize).permutations(BookmarkItem.Builder.generatePermutations(input)).build());
+        }
     }
 
     private static void checkCombinedInputs() {

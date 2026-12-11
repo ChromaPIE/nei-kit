@@ -35,7 +35,8 @@ public final class ConfigGuiFactory implements IModGuiFactory {
             super(parent, Arrays.asList(new ConfigElement<>(Settings.file.getCategory("hud")),
                     new ConfigElement<>(Settings.file.getCategory("lan")),
                     new ConfigElement<>(Settings.file.getCategory(Settings.MACHINES)),
-                    new ConfigElement<>(Settings.file.getCategory(Settings.RECIPE_TABS))), NeiKit.MOD_ID, false, false, "NEI Kit");
+                    new ConfigElement<>(Settings.file.getCategory(Settings.RECIPE_TABS)),
+                    new ConfigElement<>(Settings.file.getCategory(Settings.PREPARATION))), NeiKit.MOD_ID, false, false, "NEI Kit");
         }
 
         @Override

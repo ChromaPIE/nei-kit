@@ -8,9 +8,17 @@ NEI Kit adds a crafting HUD, in-world machine markers, a LAN tracker, and recipe
 
 ## Install
 
-Place `nei-kit-1.2.0.jar` in the client's `mods` folder. NEI Kit targets GTNH 2.9.2 on Minecraft 1.7.10 with NEI 2.8.176-GTNH and UniMixins 0.3.1. [Download v1.2.0](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.2.0)
+Place the NEI Kit JAR in the client's `mods` folder. NEI Kit targets GTNH 2.9.2 on Minecraft 1.7.10 with NEI 2.8.176-GTNH and UniMixins 0.3.1. [Releases](https://github.com/ChromaPIE/nei-kit/releases)
 
 Open **Mods → NEI Kit → Config** or run `/neikit` in a world. Changes apply when you save. Run `/neikit help` for commands.
+
+## Preparation Area
+
+Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 vanilla chests to unlock 27 slots each, with 54 slots per page. Ctrl-click the chest button to cycle between preparation first, inventory first, and inventory only.
+
+Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Green and yellow slots show whether you have enough of each material for the active tree, counting the area and your inventory. Use `Shift+C` in the area to craft at its workbench. Click **Transfer** to fill your inventory, or Shift-click **Empty** to drop the overflow.
+
+The Preparation Area uses ModularUI2 and requires NEI Kit on both sides in multiplayer.
 
 ## Crafting HUD
 

@@ -1,0 +1,264 @@
+package cr.chromapie.neikit.preparation;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.NetworkManager;
+import net.minecraft.util.ChatComponentTranslation;
+
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.api.widget.IVanillaSlot;
+
+import codechicken.nei.BookmarkContainerInfo;
+import codechicken.nei.ItemStackAmount;
+import codechicken.nei.LayoutManager;
+import codechicken.nei.api.API;
+import codechicken.nei.api.IBookmarkContainerHandler;
+import codechicken.nei.api.INEIGuiHandler;
+import codechicken.nei.api.IGuiContainerOverlay;
+import codechicken.nei.bookmark.BookmarkGrid;
+import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
+import cpw.mods.fml.relauncher.Side;
+
+public final class PreparationClient {
+    private static final ItemStack[] EMPTY = new ItemStack[0];
+    private static final AtomicInteger CRAFT_IDS = new AtomicInteger();
+    private static final Map<Integer, CompletableFuture<Integer>> CRAFTS = new ConcurrentHashMap<>();
+    private static volatile NetworkManager remote;
+    private static volatile ItemStack[] stock = EMPTY;
+    private static volatile long version;
+    private static ItemStack[] incoming;
+    private static NetworkManager subscribed;
+    private static PreparationButton button;
+    private static Supplier<PullPriority> priority;
+    private static final PreparationReadiness READINESS = new PreparationReadiness();
+    private static long treeRevision;
+
+    private PreparationClient() {}
+
+    public static void initialize(Supplier<PullPriority> preferred, Runnable cycle) {
+        priority = preferred;
+        button = new PreparationButton(preferred, cycle);
+        FMLCommonHandler.instance().bus().register(new Events());
+        API.registerGuiOverlay(PreparationScreen.class, "crafting", PreparationUi.GRID_X + 1 - 25,
+                PreparationUi.GRID_Y + 1 - 6);
+        API.registerGuiOverlayHandler(PreparationScreen.class, new PreparationCrafting(), "crafting");
+        API.registerNEIGuiHandler(new INEIGuiHandler() {
+            @Override
+            public boolean hideItemPanelSlot(GuiContainer gui, int x, int y, int w, int h) {
+                if (!available() || LayoutManager.options == null) return false;
+                int left = LayoutManager.options.x;
+                int bottom = LayoutManager.options.y - 2;
+                int top = bottom - LayoutManager.options.h;
+                return x < left + LayoutManager.options.w && x + w > left && y < bottom && y + h > top;
+            }
+        });
+    }
+
+    static boolean available() {
+        return remote != null && connected(Minecraft.getMinecraft().getNetHandler());
+    }
+
+    private static boolean connected(NetHandlerPlayClient net) {
+        return net != null && net.getNetworkManager() == remote;
+    }
+
+    public static void addButton() {
+        if (button != null && available() && LayoutManager.options != null) {
+            button.x = LayoutManager.options.x;
+            button.y = LayoutManager.options.y - LayoutManager.options.h - 2;
+            button.w = LayoutManager.options.w;
+            button.h = LayoutManager.options.h;
+            LayoutManager.addWidget(button);
+        }
+    }
+
+    public static long stockVersion() {
+        return version;
+    }
+
+    public static void addStock(ItemStackAmount destination) {
+        for (ItemStack item : stock) {
+            if (item != null) destination.add(item);
+        }
+    }
+
+    public static ItemStackAmount inventoryFor(GuiContainer gui, ItemStackAmount original) {
+        if (!(gui instanceof PreparationScreen)) return original;
+        // The real slots include the expansion chest and the result preview.
+        PreparationContainer container = (PreparationContainer) gui.inventorySlots;
+        ItemStackAmount available = ItemStackAmount.of(Arrays.asList(gui.mc.thePlayer.inventory.mainInventory));
+        available.addAll(Arrays.asList(container.stock.slots()));
+        for (int i = 0; i < container.matrix.getSizeInventory(); i++) {
+            ItemStack item = container.matrix.getStackInSlot(i);
+            if (item != null) available.add(item);
+        }
+        return available;
+    }
+
+    public static boolean isPreparationScreen(GuiScreen gui) {
+        return gui instanceof PreparationScreen;
+    }
+
+    public static Slot hoveredSlot(GuiScreen gui) {
+        IWidget widget = ((PreparationScreen) gui).getScreen().getContext().getTopHovered();
+        if (!(widget instanceof IVanillaSlot)) return null;
+        IVanillaSlot slot = (IVanillaSlot) widget;
+        return slot.handleAsVanillaSlot() ? slot.getVanillaSlot() : null;
+    }
+
+    public static boolean scrollStock(GuiScreen gui, Slot slot, int count) {
+        if (!(gui instanceof PreparationScreen)) return false;
+        PreparationContainer container = (PreparationContainer) ((PreparationScreen) gui).inventorySlots;
+        if (!container.isStaged(slot)) return false;
+        ItemStack item = slot.getStack();
+        if (count > 0 && item != null && slot.func_111238_b()
+                && container.getPlayer().inventory.getItemStack() == null
+                && StockMoves.playerRoom(container.getPlayer().inventory, item) > 0) {
+            PreparationNetwork.send(new PreparationNetwork.Take(container.windowId, slot.slotNumber, item, count));
+        }
+        return true;
+    }
+
+    public static void treeChanged() {
+        treeRevision++;
+    }
+
+    public static void updateReadiness(GuiContainer screen, BookmarkGrid grid, int groupId) {
+        PreparationContainer current = screen instanceof PreparationScreen ? (PreparationContainer) screen.inventorySlots : null;
+        READINESS.update(current, grid, groupId, treeRevision);
+    }
+
+    static int readinessColor(ItemStack stack) {
+        return READINESS.color(stack);
+    }
+
+    public static boolean canPull(GuiContainer gui) {
+        if (gui == null || !available()) return false;
+        IBookmarkContainerHandler handler = BookmarkContainerInfo.getBookmarkContainerHandler(gui);
+        return handler != null && PreparationSources.supports(gui.inventorySlots, handler.getClass().getName());
+    }
+
+    public static GuiContainer sourceGui(GuiContainer gui) {
+        if (gui instanceof IGuiContainerOverlay) {
+            GuiContainer first = ((IGuiContainerOverlay) gui).getFirstScreen();
+            if (first != gui && canPull(first)) return first;
+        }
+        return gui;
+    }
+
+    public static boolean pull(GuiContainer gui, ItemStackAmount requested) {
+        if (!canPull(gui)) return false;
+        List<ItemStack> items = new ArrayList<>();
+        for (ItemStack request : requested.values()) {
+            if (request != null && request.stackSize > 0) items.add(request);
+        }
+        if (!PreparationNetwork.Pull.sendItems(gui.inventorySlots.windowId, priority.get(), items)) {
+            oversizedRequest(gui);
+        }
+        return !items.isEmpty();
+    }
+
+    static void receiveStock(NetHandlerPlayClient handler, PreparationNetwork.Stock reply) {
+        if (!connected(handler)) return;
+        if (reply.reset) incoming = new ItemStack[PreparationStock.SIZE];
+        if (incoming == null) incoming = Arrays.copyOf(stock, PreparationStock.SIZE);
+        for (PreparationNetwork.SlotUpdate change : reply.slots) incoming[change.index] = change.stack;
+        if (reply.last) {
+            stock = reply.capacity == 0 ? EMPTY : incoming;
+            incoming = null;
+            version++;
+        }
+    }
+
+    static boolean fill(GuiContainer gui, ItemStack[] ingredients, ItemStack result, int count) {
+        boolean sent = PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, 0, count, ingredients,
+                result));
+        if (!sent) oversizedRequest(gui);
+        return sent;
+    }
+
+    private static void oversizedRequest(GuiContainer gui) {
+        gui.mc.func_152344_a(() -> gui.mc.thePlayer.addChatMessage(
+                new ChatComponentTranslation("neikit.preparation.request_too_large")));
+    }
+
+    static boolean craft(GuiContainer gui, ItemStack[] ingredients, ItemStack result, int count) {
+        if (gui.mc.func_152345_ab() || gui.mc.currentScreen != gui || !available()) return false;
+        int id = CRAFT_IDS.incrementAndGet();
+        CompletableFuture<Integer> reply = new CompletableFuture<>();
+        CRAFTS.put(id, reply);
+        try {
+            if (!PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, id, count,
+                    ingredients, result))) {
+                oversizedRequest(gui);
+                return false;
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (gui.mc.currentScreen == gui && System.nanoTime() < deadline) {
+                try {
+                    return reply.get(100, TimeUnit.MILLISECONDS) > 0;
+                } catch (TimeoutException ignored) {
+                    // Stop waiting as soon as the player closes the crafting screen.
+                }
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        } finally {
+            CRAFTS.remove(id);
+        }
+        return false;
+    }
+
+    static void crafted(NetHandlerPlayClient handler, int id, int count) {
+        CompletableFuture<Integer> future = connected(handler) ? CRAFTS.get(id) : null;
+        if (future != null) future.complete(count);
+    }
+
+    public static final class Events {
+        @SubscribeEvent
+        public void registration(FMLNetworkEvent.CustomPacketRegistrationEvent<?> event) {
+            if (event.side == Side.CLIENT && event.registrations.contains(PreparationNetwork.NAME)) {
+                remote = "REGISTER".equals(event.operation) ? event.manager : null;
+            }
+        }
+
+        @SubscribeEvent
+        public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+            if (remote == event.manager) remote = null;
+        }
+
+        @SubscribeEvent
+        public void tick(TickEvent.ClientTickEvent event) {
+            if (event.phase != TickEvent.Phase.START) return;
+            Minecraft mc = Minecraft.getMinecraft();
+            NetworkManager connection = mc.thePlayer != null && available() ? remote : null;
+            if (subscribed == connection) return;
+            subscribed = connection;
+            stock = EMPTY;
+            incoming = null;
+            version++;
+            if (connection != null) PreparationNetwork.send(PreparationNetwork.Subscribe.INSTANCE);
+        }
+    }
+}

@@ -20,6 +20,19 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
         List<String> mixins = new ArrayList<>();
         if (FMLLaunchHandler.side().isClient()) {
             mixins.add("RecipeTabsMixin");
+            mixins.add("BookmarkPullMixin");
+            mixins.add("HotkeyEventMixin");
+            if (loadedMods.contains("modularui2")) {
+                mixins.add("PreparationBookmarkMixin");
+                mixins.add("PreparationCraftingMixin");
+                mixins.add("PreparationLayoutMixin");
+                mixins.add("PreparationTreeMixin");
+                mixins.add("PreparationGridMixin");
+                if (loadedMods.contains("MouseTweaks")) {
+                    mixins.add("MouseTweaksSlotMixin");
+                    mixins.add("MouseTweaksWheelMixin");
+                }
+            }
         }
         if (loadedMods.contains("gregtech")) {
             mixins.add("GregTechStructureCheckMixin");

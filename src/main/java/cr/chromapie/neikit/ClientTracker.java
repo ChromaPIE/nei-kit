@@ -2,9 +2,12 @@ package cr.chromapie.neikit;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.client.resources.Language;
 import net.minecraft.event.ClickEvent;
@@ -22,6 +25,8 @@ import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import codechicken.nei.config.ConfigSet;
 import codechicken.nei.event.NEIConfigsLoadedEvent;
+import cr.chromapie.neikit.preparation.Preparation;
+import cr.chromapie.neikit.preparation.PreparationClient;
 import cpw.mods.fml.client.event.ConfigChangedEvent;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -37,6 +42,14 @@ public final class ClientTracker {
     private static final Field TREE_GRID = ReflectionHelper.findField(GuiCraftingTree.class, "grid");
     private static final Field TREE_GROUP = ReflectionHelper.findField(GuiCraftingTree.class, "groupId");
 
+    private static final Method REBUILD_TREE = Arrays.stream(GuiCraftingTree.class.getDeclaredMethods())
+            .filter(method -> method.getName().equals("rebuildTree") && method.getParameterCount() == 1)
+            .findFirst().orElseThrow(() -> new IllegalStateException("Cannot find the NEI crafting tree refresh"));
+
+    static {
+        REBUILD_TREE.setAccessible(true);
+    }
+
     private final LanServer lan = new LanServer();
     private final MachineTracker machines;
     private final MachineProbeClient machineProbe;
@@ -49,6 +62,7 @@ public final class ClientTracker {
     private int sharingPort;
     private boolean shareNoticeShown;
     private boolean openConfig;
+    private long preparationVersion;
 
     ClientTracker(MachineProbeNetwork network) {
         machineProbe = new MachineProbeClient(network);
@@ -138,9 +152,30 @@ public final class ClientTracker {
         }
         Language language = mc.getLanguageManager().getCurrentLanguage();
         recipeTabs.tick(language.getLanguageCode());
+        refreshOpenTree(mc);
         refreshPlan(mc, language.getLanguageCode());
+        if (Preparation.enabled) {
+            GuiContainer container = mc.currentScreen instanceof GuiContainer ? (GuiContainer) mc.currentScreen : null;
+            PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
+                    selection == null ? -1 : selection.groupId);
+        }
         lan.publish(plan, language);
         machines.tick(mc, plan);
+    }
+
+    private void refreshOpenTree(Minecraft mc) {
+        if (!Preparation.enabled || preparationVersion == PreparationClient.stockVersion()) return;
+        preparationVersion = PreparationClient.stockVersion();
+        if (selection == null || selection.world != NEIClientConfig.world
+                || selection.grid.getGroup(selection.groupId) != selection.group
+                || !selection.world.nbt.getBoolean(SNAPSHOT_KEY) || !(mc.currentScreen instanceof GuiCraftingTree)) {
+            return;
+        }
+        try {
+            REBUILD_TREE.invoke(mc.currentScreen, new Object[] { null });
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot refresh the NEI crafting tree", e);
+        }
     }
 
     private void refreshPlan(Minecraft mc, String language) {

@@ -18,6 +18,8 @@ import net.minecraft.item.ItemStack;
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import cr.chromapie.neikit.preparation.Preparation;
+import cr.chromapie.neikit.preparation.PreparationClient;
 
 final class CraftingPlanTracker {
     private List<BookmarkItem> chain = Collections.emptyList();
@@ -26,6 +28,7 @@ final class CraftingPlanTracker {
     private Plan calculated;
     private ItemStack[] slots;
     private ItemStackAmount inventory;
+    private long preparationVersion;
     private String language;
 
     boolean isComplete() {
@@ -79,6 +82,10 @@ final class CraftingPlanTracker {
                 changed = true;
             }
         }
+        if (Preparation.enabled && preparationVersion != PreparationClient.stockVersion()) {
+            preparationVersion = PreparationClient.stockVersion();
+            changed = true;
+        }
         if (!changed) {
             return false;
         }
@@ -88,6 +95,7 @@ final class CraftingPlanTracker {
                 snapshot.add(stack);
             }
         }
+        if (Preparation.enabled) PreparationClient.addStock(snapshot);
         if (snapshot.equals(inventory)) {
             return false;
         }

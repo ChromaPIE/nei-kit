@@ -1,0 +1,249 @@
+package cr.chromapie.neikit.preparation;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.nbt.NBTTagList;
+import net.minecraft.util.ChatComponentTranslation;
+import net.minecraft.world.World;
+import net.minecraftforge.common.IExtendedEntityProperties;
+import net.minecraftforge.common.util.Constants.NBT;
+import net.minecraftforge.event.entity.EntityEvent;
+
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+
+final class PreparationStock implements IExtendedEntityProperties {
+    private static final String KEY = "neikit.preparation";
+    static final int CHESTS = 32;
+    static final int CHEST_SIZE = 27;
+    static final int PAGE_SIZE = 54;
+    static final int PAGES = CHESTS / 2;
+    static final int SIZE = CHESTS * CHEST_SIZE;
+
+    final InventoryBasic expansion = new InventoryBasic("neikit.preparation.chests", false, 1) {
+        @Override
+        public int getInventoryStackLimit() {
+            return CHESTS;
+        }
+
+        @Override
+        public void markDirty() {
+            super.markDirty();
+            revision++;
+        }
+    };
+    final InventoryBasic items = new InventoryBasic(KEY, false, SIZE) {
+        @Override
+        public boolean isItemValidForSlot(int index, ItemStack stack) {
+            return false;
+        }
+
+        @Override
+        public void markDirty() {
+            super.markDirty();
+            revision++;
+        }
+    };
+    long revision;
+    private long sentRevision = -1;
+    private long countedRevision = -1;
+    private int occupied;
+    private int sentCapacity;
+    private boolean subscribed;
+    private boolean resetSync = true;
+    private ItemStack[] syncedSlots;
+    private int storedNotice;
+
+    static PreparationStock of(EntityPlayer player) {
+        return (PreparationStock) player.getExtendedProperties(KEY);
+    }
+
+    static boolean isChest(ItemStack stack) {
+        return stack != null && stack.getItem() == Item.getItemFromBlock(Blocks.chest) && stack.getItemDamage() == 0;
+    }
+
+    int capacity() {
+        ItemStack chest = expansion.getStackInSlot(0);
+        return chest == null ? 0 : chest.stackSize * CHEST_SIZE;
+    }
+
+    int used() {
+        if (countedRevision != revision) {
+            occupied = 0;
+            for (int slot = 0; slot < SIZE; slot++) {
+                if (items.getStackInSlot(slot) != null) occupied++;
+            }
+            countedRevision = revision;
+        }
+        return occupied;
+    }
+
+    ItemStack[] slots() {
+        ItemStack[] slots = new ItemStack[SIZE];
+        for (int i = 0; i < SIZE; i++) slots[i] = items.getStackInSlot(i);
+        return slots;
+    }
+
+    int room(ItemStack stack) {
+        int limit = StockMoves.limit(stack);
+        int room = Math.max(0, capacity() - used()) * limit;
+        for (int i = 0; i < SIZE; i++) {
+            ItemStack current = items.getStackInSlot(i);
+            if (StockMoves.sameItem(stack, current)) room += Math.max(0, limit - current.stackSize);
+        }
+        return room;
+    }
+
+    void store(ItemStack remainder) {
+        int free = capacity() - used();
+        int limit = StockMoves.limit(remainder);
+        for (int i = 0; i < SIZE && remainder.stackSize > 0; i++) {
+            ItemStack current = items.getStackInSlot(i);
+            if (StockMoves.sameItem(remainder, current) && current.stackSize < limit) {
+                int count = Math.min(limit - current.stackSize, remainder.stackSize);
+                items.setInventorySlotContents(i, StockMoves.copyWithCount(current, current.stackSize + count));
+                remainder.stackSize -= count;
+            }
+        }
+        for (int i = 0; i < SIZE && free > 0 && remainder.stackSize > 0; i++) {
+            if (items.getStackInSlot(i) == null) {
+                items.setInventorySlotContents(i, remainder.splitStack(Math.min(limit, remainder.stackSize)));
+                free--;
+            }
+        }
+    }
+
+    void transferToPlayer(EntityPlayer player, boolean dropOverflow) {
+        for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, dropOverflow);
+    }
+
+    boolean transferSlotToPlayer(EntityPlayer player, int index, int limit, boolean dropOverflow) {
+        ItemStack current = items.getStackInSlot(index);
+        if (current == null) return false;
+        int count = Math.min(limit, current.stackSize);
+        ItemStack remainder = StockMoves.copyWithCount(current, count);
+        StockMoves.putInPlayer(player.inventory, remainder);
+        if (dropOverflow && remainder.stackSize > 0 && StockMoves.dropOverflow(player, remainder)) {
+            remainder.stackSize = 0;
+        }
+        int moved = count - remainder.stackSize;
+        if (moved == 0) return false;
+        items.decrStackSize(index, moved);
+        return true;
+    }
+
+    void noteStored(int amount) {
+        storedNotice += amount;
+    }
+
+    void notifyPlayer(EntityPlayerMP player) {
+        if (storedNotice > 0) {
+            player.addChatMessage(new ChatComponentTranslation(storedNotice == 1
+                    ? "neikit.preparation.added.one" : "neikit.preparation.added", storedNotice));
+            storedNotice = 0;
+        }
+    }
+
+    void subscribe(EntityPlayerMP player) {
+        subscribed = true;
+        sentRevision = -1;
+        resetSync = true;
+        sync(player);
+    }
+
+    void sync(EntityPlayerMP player) {
+        if (!subscribed || sentRevision == revision) return;
+        sentRevision = revision;
+        if (syncedSlots == null) syncedSlots = new ItemStack[SIZE];
+        if (resetSync) Arrays.fill(syncedSlots, null);
+        List<PreparationNetwork.SlotUpdate> changes = new ArrayList<>();
+        for (int i = 0; i < SIZE; i++) {
+            ItemStack stack = items.getStackInSlot(i);
+            if (!ItemStack.areItemStacksEqual(stack, syncedSlots[i])) {
+                ItemStack snapshot = ItemStack.copyItemStack(stack);
+                syncedSlots[i] = snapshot;
+                changes.add(new PreparationNetwork.SlotUpdate(i, snapshot));
+            }
+        }
+        int capacity = capacity();
+        if (!resetSync && sentCapacity == capacity && changes.isEmpty()) return;
+        PreparationNetwork.sendStock(player, capacity, changes, resetSync);
+        sentCapacity = capacity;
+        resetSync = false;
+    }
+
+    @Override
+    public void init(Entity entity, World world) {}
+
+    @Override
+    public void saveNBTData(NBTTagCompound root) {
+        NBTTagCompound saved = new NBTTagCompound();
+        ItemStack chest = expansion.getStackInSlot(0);
+        if (chest != null) saved.setTag("Chests", chest.writeToNBT(new NBTTagCompound()));
+        NBTTagList list = new NBTTagList();
+        for (int i = 0; i < SIZE; i++) {
+            ItemStack stack = items.getStackInSlot(i);
+            if (stack == null) continue;
+            NBTTagCompound entry = stack.writeToNBT(new NBTTagCompound());
+            entry.setShort("Slot", (short) i);
+            list.appendTag(entry);
+        }
+        saved.setTag("Items", list);
+        root.setTag(KEY, saved);
+    }
+
+    @Override
+    public void loadNBTData(NBTTagCompound root) {
+        NBTTagCompound saved = root.getCompoundTag(KEY);
+        ItemStack chest = ItemStack.loadItemStackFromNBT(saved.getCompoundTag("Chests"));
+        if (isChest(chest) && chest.stackSize > 0) expansion.setInventorySlotContents(0, chest);
+        NBTTagList list = saved.getTagList("Items", NBT.TAG_COMPOUND);
+        for (int i = 0; i < list.tagCount(); i++) {
+            NBTTagCompound entry = list.getCompoundTagAt(i);
+            int slot = entry.getShort("Slot");
+            ItemStack stack = ItemStack.loadItemStackFromNBT(entry);
+            if (slot >= 0 && slot < SIZE && stack != null && stack.stackSize > 0) {
+                items.setInventorySlotContents(slot, stack);
+            }
+        }
+    }
+
+    public static final class Events {
+        @SubscribeEvent
+        public void attach(EntityEvent.EntityConstructing event) {
+            if (event.entity instanceof EntityPlayer && event.entity.getExtendedProperties(KEY) == null) {
+                event.entity.registerExtendedProperties(KEY, new PreparationStock());
+            }
+        }
+
+        @SubscribeEvent
+        public void clonePlayer(net.minecraftforge.event.entity.player.PlayerEvent.Clone event) {
+            if (event.entityPlayer.worldObj.isRemote) return;
+            PreparationStock previous = of(event.original);
+            PreparationStock replacement = of(event.entityPlayer);
+            NBTTagCompound saved = new NBTTagCompound();
+            previous.saveNBTData(saved);
+            replacement.loadNBTData(saved);
+            replacement.subscribed = previous.subscribed;
+        }
+
+        @SubscribeEvent
+        public void tick(TickEvent.PlayerTickEvent event) {
+            if (event.phase == TickEvent.Phase.END && event.player instanceof EntityPlayerMP) {
+                PreparationStock stock = of(event.player);
+                stock.sync((EntityPlayerMP) event.player);
+                stock.notifyPlayer((EntityPlayerMP) event.player);
+            }
+        }
+    }
+}

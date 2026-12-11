@@ -75,3 +75,23 @@ neikit.machine.input.both=Item and fluid input
 neikit.machine.input.combined_item=Combined input · Items needed
 neikit.machine.input.combined_fluid=Combined input · Fluids needed
 neikit.machine.input.shared=%s · %s machines
+
+neikit.bookmark.pull_craftable=[NEIK] Take materials for craftable recipes
+
+neikit.preparation.title=Preparation Area
+neikit.preparation.chests=Chests
+neikit.preparation.chests.tooltip=27 slots per chest, up to 32. Empty the area to remove chests.
+neikit.preparation.workbench=Crafting
+neikit.preparation.priority.PREPARATION_FIRST=Preparation area first
+neikit.preparation.priority.PLAYER_FIRST=Player inventory first
+neikit.preparation.priority.PLAYER_ONLY=Player inventory only
+neikit.preparation.cycle=%s-click to change priority
+neikit.config.preparation=Preparation Area
+neikit.config.preparation.pullPriority=Material destination
+neikit.preparation.transfer=Transfer
+neikit.preparation.transfer.tooltip=Fill your inventory. Shift-click to empty the area.
+neikit.preparation.empty=Empty
+neikit.preparation.empty.tooltip=Fill your inventory and drop the overflow.
+neikit.preparation.added=Moved %s items into the Preparation Area.
+neikit.preparation.added.one=Moved one item into the Preparation Area.
+neikit.preparation.request_too_large=Some item data was too large to transfer.

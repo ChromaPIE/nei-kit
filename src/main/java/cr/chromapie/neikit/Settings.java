@@ -11,6 +11,8 @@ import java.util.Set;
 import net.minecraftforge.common.config.Configuration;
 import net.minecraftforge.common.config.Property;
 
+import cr.chromapie.neikit.preparation.PullPriority;
+
 final class Settings {
     enum Corner {
         TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT;
@@ -28,6 +30,8 @@ final class Settings {
     private static final String LAN = "lan";
     static final String MACHINES = "machines";
     static final String RECIPE_TABS = "recipetabs";
+    static final String PREPARATION = "preparation";
+    private static final String PULL_PRIORITY = "pullPriority";
     private static final String TAB_ORDER = "order";
     private static final String TAB_HIDDEN = "hidden";
     private static final String[] EMPTY_LIST = {};
@@ -53,7 +57,10 @@ final class Settings {
     static boolean machineOutline;
     static boolean manualAssign;
     static Set<String> hiddenCategories;
+    static PullPriority pullPriority;
     static RecipeTabRules recipeTabs = RecipeTabRules.EMPTY;
+
+    private static final String[] DESTINATIONS = Arrays.stream(PullPriority.values()).map(Enum::name).toArray(String[]::new);
 
     private Settings() {}
 
@@ -81,6 +88,7 @@ final class Settings {
                 .setPropertyOrder(Arrays.asList("enabled", "radius", "scale", "outline", "manualAssign", HIDDEN_CATEGORIES));
         file.getCategory(RECIPE_TABS).setLanguageKey(KEY + RECIPE_TABS)
                 .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_HIDDEN));
+        file.getCategory(PREPARATION).setLanguageKey(KEY + PREPARATION);
     }
 
     static void sync() {
@@ -123,9 +131,21 @@ final class Settings {
         if (!tabs.order.equals(recipeTabs.order) || !tabs.hidden.equals(recipeTabs.hidden)) {
             recipeTabs = tabs;
         }
+        Property destination = file.get(PREPARATION, PULL_PRIORITY, PullPriority.PREPARATION_FIRST.name(),
+                "Choose where to put materials pulled from a crafting tree.", DESTINATIONS);
+        destination.setLanguageKey(KEY + PREPARATION + "." + PULL_PRIORITY);
+        if (!Arrays.asList(DESTINATIONS).contains(destination.getString())) {
+            destination.set(PullPriority.PREPARATION_FIRST.name());
+        }
+        pullPriority = PullPriority.valueOf(destination.getString());
         if (file.hasChanged()) {
             file.save();
         }
+    }
+
+    static void cyclePullPriority() {
+        file.getCategory(PREPARATION).get(PULL_PRIORITY).set(pullPriority.next().name());
+        sync();
     }
 
     static void setManualAssign(boolean manual) {

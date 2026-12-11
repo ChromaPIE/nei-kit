@@ -1,0 +1,72 @@
+package cr.chromapie.neikit.mixin;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.item.ItemStack;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import cr.chromapie.neikit.preparation.HotkeyEvent;
+import cr.chromapie.neikit.preparation.Preparation;
+import cr.chromapie.neikit.preparation.PreparationClient;
+import codechicken.nei.BookmarkContainerInfo;
+import codechicken.nei.BookmarkPanel;
+import codechicken.nei.ItemPanels;
+import codechicken.nei.KeyManager;
+import codechicken.nei.NEIClientUtils;
+import codechicken.nei.api.IBookmarkContainerHandler;
+import codechicken.nei.api.ShortcutInputHandler;
+import cr.chromapie.neikit.CraftableMaterialPull;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(value = ShortcutInputHandler.class, remap = false)
+abstract class BookmarkPullMixin {
+    @WrapOperation(method = "handleKeyEvent", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/KeyManager;isKeyDown(Ljava/lang/String;)Z"))
+    private static boolean neikit$singleShortcutEvent(String binding, Operation<Boolean> original) {
+        if (("bookmark.pull_items".equals(binding) || "gui.craft_items".equals(binding)
+                && Preparation.enabled && PreparationClient.isPreparationScreen(NEIClientUtils.getGuiContainer()))
+                && !HotkeyEvent.matches(binding)) return false;
+        return original.call(binding);
+    }
+
+    @Inject(method = "handleKeyEvent", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/BookmarkPanel;pullBookmarkItems(IZ)Z"), cancellable = true)
+    private static void neikit$pullCraftableMaterials(ItemStack stack, CallbackInfoReturnable<Boolean> ci) {
+        if (!NEIClientUtils.controlKey() || NEIClientUtils.shiftKey() || NEIClientUtils.altKey()) {
+            return;
+        }
+        BookmarkPanel panel = ItemPanels.bookmarkPanel;
+        int groupId = panel.getHoveredGroupId(true);
+        GuiContainer gui = NEIClientUtils.getGuiContainer();
+        if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
+        IBookmarkContainerHandler handler = BookmarkContainerInfo.getBookmarkContainerHandler(gui);
+        if (handler != null && panel.getGrid().isCraftingMode(groupId)) {
+            CraftableMaterialPull.pull(panel, groupId, gui, handler);
+            ci.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "handleHotkeys", at = @At("RETURN"), cancellable = true)
+    private static void neikit$showCraftablePull(int mouseX, int mouseY, ItemStack stack,
+            CallbackInfoReturnable<Map<String, String>> ci) {
+        BookmarkPanel panel = ItemPanels.bookmarkPanel;
+        int groupId = panel.getHoveredGroupId(true);
+        String key = KeyManager.getKeyName("bookmark.pull_items", NEIClientUtils.CTRL_HASH);
+        GuiContainer gui = NEIClientUtils.getGuiContainer();
+        if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
+        if (groupId != -1 && panel.getGrid().isCraftingMode(groupId) && key != null
+                && BookmarkContainerInfo.getBookmarkContainerHandler(gui) != null) {
+            // NEI caches its own tooltip map across frames.
+            Map<String, String> hotkeys = new LinkedHashMap<>(ci.getReturnValue());
+            hotkeys.put(key, I18n.format("neikit.bookmark.pull_craftable"));
+            ci.setReturnValue(hotkeys);
+        }
+    }
+}
