@@ -11,6 +11,7 @@ import net.minecraft.item.ItemStack;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 
 public final class PreparationLayoutChecks {
@@ -64,7 +65,25 @@ public final class PreparationLayoutChecks {
                 "Splitting one physical stack after a transfer does not create an empty seventeenth page");
         check(pages.get(0)[0].amount == 4 && pages.get(0)[1].amount == 7,
                 "Both recipe shares are still visible after the transfer");
-        System.out.println("9 preparation layout checks passed");
+        checkFinalRecipeMaterials();
+        System.out.println("11 preparation layout checks passed");
+    }
+
+    private static void checkFinalRecipeMaterials() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack component = new ItemStack(Items.bucket);
+        ItemStack tool = new ItemStack(Items.stick);
+        ItemStack result = new ItemStack(Items.minecart);
+        RecipeId first = recipe(component, iron);
+        RecipeId last = recipe(result, component, tool);
+        List<BookmarkItem> chain = Arrays.asList(result(first, component), ingredient(first, iron, 3),
+                result(last, result), ingredient(last, component, 1), ingredient(last, tool, 0));
+        List<BookmarkItem> ingredients = RecipeChainMath.of(chain, Collections.emptySet()).refresh().recipeIngredients;
+        ItemStack[] stored = { component, tool };
+        List<PreparationLayout.Credit> taken = Collections.singletonList(new PreparationLayout.Credit(last, component));
+        Cell[] page = PreparationLayout.build(stored, 27, ingredients, taken).get(0);
+        check(last.equals(page[0].recipe), "Restaged components keep the target recipe after its share was withdrawn");
+        check(last.equals(page[1].recipe), "Nonconsumed inputs belong to the final recipe");
     }
 
     private static RecipeId recipe(ItemStack result, ItemStack... inputs) {
@@ -74,6 +93,11 @@ public final class PreparationLayoutChecks {
     private static BookmarkItem ingredient(RecipeId recipe, ItemStack stack, int count) {
         return BookmarkItem.builder(0, stack).recipeId(recipe).type(BookmarkItemType.INGREDIENT)
                 .factor(count).multiplier(1).permutations(BookmarkItem.Builder.generatePermutations(stack)).build();
+    }
+
+    private static BookmarkItem result(RecipeId recipe, ItemStack stack) {
+        return BookmarkItem.builder(0, stack).recipeId(recipe).type(BookmarkItemType.RESULT)
+                .factor(1).multiplier(1).permutations(BookmarkItem.Builder.generatePermutations(stack)).build();
     }
 
     private static void check(boolean passed, String description) {

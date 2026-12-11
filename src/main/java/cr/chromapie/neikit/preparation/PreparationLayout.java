@@ -21,7 +21,7 @@ final class PreparationLayout {
         Map<RecipeId, List<Cell>> groups = new LinkedHashMap<>();
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
-            if (input.recipeId == null || input.emptyFactor() || input.getMultiplier() <= 0) continue;
+            if (input.recipeId == null || input.getMultiplier() <= 0) continue;
             Ingredient ingredient = new Ingredient(input);
             groups.computeIfAbsent(input.recipeId, key -> new ArrayList<>());
             for (String variant : input.permutations.keySet()) {
@@ -64,8 +64,14 @@ final class PreparationLayout {
         if (variants.isEmpty()) return amount;
         BookmarkItem stored = BookmarkItem.of(-1, stack);
         int units = stored.fluidCellAmount;
+        RecipeId matchingRecipe = null;
+        boolean shared = false;
         for (String variant : stored.permutations.keySet()) {
             for (Ingredient input : variants.getOrDefault(variant, Collections.emptyList())) {
+                if (portions != null) {
+                    if (matchingRecipe == null) matchingRecipe = input.recipe;
+                    else if (!matchingRecipe.equals(input.recipe)) shared = true;
+                }
                 if (input.remaining <= 0 || onlyRecipe != null && !onlyRecipe.equals(input.recipe)) continue;
                 int used = (int) Math.min(amount, 1 + (input.remaining - 1) / units);
                 if (portions != null) portions.merge(input.recipe, used, Integer::sum);
@@ -73,6 +79,10 @@ final class PreparationLayout {
                 amount -= used;
                 if (amount == 0) return 0;
             }
+        }
+        if (portions != null && matchingRecipe != null && !shared) {
+            portions.merge(matchingRecipe, amount, Integer::sum);
+            return 0;
         }
         return amount;
     }
@@ -108,7 +118,7 @@ final class PreparationLayout {
 
         Ingredient(BookmarkItem input) {
             recipe = input.recipeId;
-            remaining = input.getAmount();
+            remaining = input.emptyFactor() ? input.fluidCellAmount : input.getAmount();
         }
     }
 }
