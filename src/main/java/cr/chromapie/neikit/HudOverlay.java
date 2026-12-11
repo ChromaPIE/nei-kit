@@ -21,6 +21,7 @@ final class HudOverlay {
     private static final int MUTED = 0xA7B9CF;
     private static final int GATHER = 0xFFA5AB;
     private static final int READY = 0x87EAC0;
+    private static final int STAGED = 0xC6A3FF;
     private static final int WAITING = 0xF8D484;
     private static final int WORKBENCH = 0x8FC5FF;
 
@@ -121,14 +122,19 @@ final class HudOverlay {
     }
 
     static int color(Plan.Step step, boolean workbenchReady) {
-        if (workbenchReady) {
+        if (workbenchReady && step.status == Plan.Status.READY) {
             return WORKBENCH;
         }
         return color(step.status);
     }
 
     static int color(Plan.Status status) {
-        return status == Plan.Status.GATHER ? GATHER : status == Plan.Status.READY ? READY : WAITING;
+        switch (status) {
+            case GATHER: return GATHER;
+            case READY: return READY;
+            case STAGED: return STAGED;
+            default: return WAITING;
+        }
     }
 
     private static void text(FontRenderer font, String value, int x, int y, int width, int color) {

@@ -20,6 +20,7 @@ import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 
 import codechicken.nei.NEIClientConfig;
+import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
@@ -156,6 +157,9 @@ public final class ClientTracker {
         refreshPlan(mc, language.getLanguageCode());
         if (Preparation.enabled) {
             GuiContainer container = mc.currentScreen instanceof GuiContainer ? (GuiContainer) mc.currentScreen : null;
+            if (container instanceof IGuiContainerOverlay) {
+                container = ((IGuiContainerOverlay) container).getFirstScreen();
+            }
             PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
                     selection == null ? -1 : selection.groupId);
         }

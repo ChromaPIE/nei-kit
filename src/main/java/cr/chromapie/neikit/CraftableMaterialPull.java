@@ -49,7 +49,7 @@ public final class CraftableMaterialPull {
         }
     }
 
-    static ItemStackAmount select(RecipeChainMath chain, ItemStackAmount player, ItemStackAmount container) {
+    public static ItemStackAmount select(RecipeChainMath chain, ItemStackAmount player, ItemStackAmount container) {
         ItemStackAmount materials = new ItemStackAmount();
         if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
             return materials;

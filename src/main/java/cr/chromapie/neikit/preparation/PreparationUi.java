@@ -1,9 +1,14 @@
 package cr.chromapie.neikit.preparation;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
+
+import org.lwjgl.input.Mouse;
 
 import com.cleanroommc.modularui.api.IGuiHolder;
 import com.cleanroommc.modularui.api.IMuiScreen;
@@ -19,21 +24,25 @@ import com.cleanroommc.modularui.screen.ModularScreen;
 import com.cleanroommc.modularui.screen.UISettings;
 import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
 import com.cleanroommc.modularui.theme.WidgetThemeEntry;
+import com.cleanroommc.modularui.utils.Alignment;
 import com.cleanroommc.modularui.utils.item.InvWrapper;
 import com.cleanroommc.modularui.value.sync.InteractionSyncHandler;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.widget.ParentWidget;
 import com.cleanroommc.modularui.widgets.ButtonWidget;
-import com.cleanroommc.modularui.widgets.PagedWidget;
 import com.cleanroommc.modularui.widgets.SlotGroupWidget;
 import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import codechicken.nei.NEIClientConfig;
+import codechicken.nei.bookmark.BookmarkItem;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 final class PreparationUi implements IGuiHolder<GuiData> {
     private static final String KEY = "neikit.preparation.";
+    private static final int PREVIOUS_PAGE_X = 109;
+    private static final int NEXT_PAGE_X = 160;
+    private static final int PAGE_BUTTON_WIDTH = 14;
     static final int GRID_X = 179;
     static final int GRID_Y = 110;
     static final SimpleGuiFactory FACTORY = new SimpleGuiFactory("neikit.preparation", new PreparationUi()) {
@@ -58,17 +67,13 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         settings.customContainer(() -> container);
 
         ModularPanel panel = ModularPanel.defaultPanel("preparation", 241, 227);
-        int pageWidth = 34;
-        PagedWidget<?> page = new PagedWidget<>().pos(124, 6).size(pageWidth, 12);
-        for (int i = 0; i < PreparationStock.PAGES; i++) {
-            int number = i + 1;
-            page.addPage(IKey.dynamic(() -> number + "/" + pageCount(stock)).asWidget().size(pageWidth, 12));
-        }
-        PackedGrid storage = new PackedGrid(container, page).pos(7, 22).size(162, 108);
+        PackedGrid storage = new PackedGrid(container).pos(7, 22).size(162, 108);
+        int pageLabelX = PREVIOUS_PAGE_X + PAGE_BUTTON_WIDTH;
         panel.child(label(KEY + "title", 7, 6))
-                .child(page)
-                .child(pageButton("‹", 109, -1, page, stock))
-                .child(pageButton("›", 160, 1, page, stock))
+                .child(IKey.dynamic(storage::pageLabel).asWidget().textAlign(Alignment.Center).pos(pageLabelX, 5)
+                        .size(NEXT_PAGE_X - pageLabelX, 13))
+                .child(pageButton("‹", PREVIOUS_PAGE_X, -1, storage))
+                .child(pageButton("›", NEXT_PAGE_X, 1, storage))
                 .child(storage)
                 .child(label("container.inventory", 7, 136))
                 .child(SlotGroupWidget.playerInventory(false).pos(7, 148))
@@ -99,41 +104,70 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         }.filter(PreparationStock::isChest).canDragInto(false);
     }
 
-    private static int pageCount(PreparationStock stock) {
-        return Math.max(1, (stock.capacity() + PreparationStock.PAGE_SIZE - 1) / PreparationStock.PAGE_SIZE);
-    }
-
-    private static ButtonWidget<?> pageButton(String icon, int x, int direction, PagedWidget<?> page,
-            PreparationStock stock) {
-        return new ButtonWidget<>().name(direction > 0 ? "next_page" : "previous_page").pos(x, 5).size(14, 13)
-                .overlay(IKey.str(icon)).onMousePressed(button -> {
-            int next = page.getCurrentPageIndex() + direction;
-            if (button != 0 || next < 0 || next >= pageCount(stock)) return false;
-            page.setPage(next);
-            return true;
-        });
+    private static ButtonWidget<?> pageButton(String icon, int x, int direction, PackedGrid storage) {
+        return new ButtonWidget<>().name(direction > 0 ? "next_page" : "previous_page")
+                .pos(x, 5).size(PAGE_BUTTON_WIDTH, 13).overlay(IKey.str(icon))
+                .onMousePressed(button -> button == 0 && storage.movePage(direction));
     }
 
     private static ButtonWidget<?> transferButton(GuiData data, PreparationContainer container) {
         EntityPlayer player = data.getPlayer();
         ButtonWidget<?> button = new ButtonWidget<>().name("transfer").pos(179, 61).size(54, 16);
-        if (data.isClient()) configureTransferLabels(button);
+        if (data.isClient()) TransferLabels.configure(button, container);
         return button.syncHandler(new InteractionSyncHandler().setOnMousePressed(mouse -> {
-            if (!mouse.isClient() && mouse.mouseButton == 0 && player.openContainer == container) {
-                container.stock.transferToPlayer(player, mouse.shift);
+            Transfer action = Transfer.of(mouse.shift, mouse.ctrl);
+            if (!mouse.isClient() && mouse.mouseButton == 0 && action != Transfer.TAKE
+                    && player.openContainer == container && player.isEntityAlive()
+                    && container.canInteractWith(player) && container.isPlayerNotUsingContainer(player)) {
+                container.stock.transferToPlayer(player, action == Transfer.EMPTY);
                 container.detectAndSendChanges();
+                container.stock.sync((EntityPlayerMP) player);
             }
         }));
     }
 
+    private enum Transfer {
+        TAKE("transfer", 0), FILL("fill", 0xFFFFD45C), EMPTY("empty", 0xFFFF6666);
+
+        final String translation;
+        final int color;
+
+        Transfer(String translation, int color) {
+            this.translation = KEY + translation;
+            this.color = color;
+        }
+
+        static Transfer of(boolean shift, boolean control) {
+            if (!shift) return TAKE;
+            return control ? EMPTY : FILL;
+        }
+    }
+
     @SideOnly(Side.CLIENT)
-    private static void configureTransferLabels(ButtonWidget<?> button) {
-        IKey transfer = IKey.lang(KEY + "transfer");
-        IKey empty = IKey.lang(KEY + "empty").color(0xFFD85C5C);
-        button.overlay(IKey.dynamicKey(() -> button.isHovering() && Interactable.hasShiftDown() ? empty : transfer));
-        button.tooltipDynamic(tooltip -> tooltip.addLine(IKey.lang(KEY
-                + (Interactable.hasShiftDown() ? "empty.tooltip" : "transfer.tooltip"))));
-        button.tooltip().setAutoUpdate(true);
+    private static final class TransferLabels {
+        static void configure(ButtonWidget<?> button, PreparationContainer container) {
+            Transfer[] actions = Transfer.values();
+            IKey[] labels = new IKey[actions.length];
+            IKey[] tooltips = new IKey[actions.length];
+            for (Transfer action : actions) {
+                IKey label = IKey.lang(action.translation);
+                labels[action.ordinal()] = action.color == 0 ? label : label.color(action.color);
+                tooltips[action.ordinal()] = IKey.lang(action.translation + ".tooltip");
+            }
+            button.overlay((context, x, y, width, height, theme) ->
+                    labels[mode().ordinal()].draw(context, x, y, width, height, theme));
+            button.tooltipDynamic(tooltip -> tooltip.addLine(tooltips[mode().ordinal()]));
+            button.tooltip().setAutoUpdate(true);
+            button.onMousePressed(mouse -> {
+                if (mouse != 0 || mode() != Transfer.TAKE) return false;
+                PreparationClient.takeCraftable(container);
+                return true;
+            });
+        }
+
+        private static Transfer mode() {
+            return Transfer.of(Interactable.hasShiftDown(), Interactable.hasControlDown());
+        }
     }
 
     private static final class TintedSlot extends ItemSlot {
@@ -156,16 +190,17 @@ final class PreparationUi implements IGuiHolder<GuiData> {
 
     private static final class PackedGrid extends ParentWidget<PackedGrid> {
         private final PreparationStock stock;
-        private final PagedWidget<?> page;
         private final ItemSlot[] slots = new ItemSlot[PreparationStock.SIZE];
         private final int[] previousCells = new int[PreparationStock.SIZE];
         private final int[] cells = new int[PreparationStock.SIZE];
+        private List<PreparationLayout.Page> pages = Collections.emptyList();
+        private List<BookmarkItem> ingredients;
+        private PreparationLayout.Page visiblePage;
         private long revision = -1;
-        private int previousPage = -1;
+        private int page;
 
-        PackedGrid(PreparationContainer container, PagedWidget<?> page) {
+        PackedGrid(PreparationContainer container) {
             stock = container.stock;
-            this.page = page;
             Arrays.fill(previousCells, -1);
             for (int i = 0; i < slots.length; i++) {
                 ModularSlot slot = new ModularSlot(container.stagedInventory, i).canPut(false).canDragInto(false);
@@ -176,32 +211,48 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             }
         }
 
+        String pageLabel() {
+            return (page + 1) + "/" + Math.max(1, pages.size());
+        }
+
+        boolean movePage(int direction) {
+            int next = page + direction;
+            if (next < 0 || next >= pages.size()) return false;
+            page = next;
+            showPage(pages.get(page));
+            return true;
+        }
+
         @Override
         @SideOnly(Side.CLIENT)
         public void onUpdate() {
             super.onUpdate();
-            int current = Math.min(page.getCurrentPageIndex(), pageCount(stock) - 1);
-            if (current != page.getCurrentPageIndex()) page.setPage(current);
-            if (revision == stock.revision && previousPage == current) return;
-            revision = stock.revision;
-            previousPage = current;
-            Arrays.fill(cells, -1);
-            int start = current * PreparationStock.PAGE_SIZE;
-            int end = Math.min(start + PreparationStock.PAGE_SIZE, stock.capacity());
-            int position = 0;
-            for (int i = 0; i < slots.length; i++) {
-                ItemStack stack = stock.items.getStackInSlot(i);
-                if (stack != null) map(i, position++, start, end);
+            List<BookmarkItem> activeIngredients = PreparationClient.recipeIngredients(stock);
+            // Keep the same physical slots under the pointer throughout a click or shift-drag.
+            boolean canRepack = !Mouse.isButtonDown(0) && !Mouse.isButtonDown(1);
+            if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients)) {
+                ingredients = activeIngredients;
+                revision = stock.revision;
+                pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients);
+                page = Math.min(page, pages.size() - 1);
             }
-            for (int i = 0; i < slots.length && position < end; i++) {
-                if (stock.items.getStackInSlot(i) == null) map(i, position++, start, end);
+            showPage(pages.get(page));
+        }
+
+        private void showPage(PreparationLayout.Page next) {
+            if (visiblePage == next) return;
+            visiblePage = next;
+            Arrays.fill(cells, -1);
+            for (int cell = 0; cell < next.slots.length; cell++) {
+                int slot = next.slots[cell];
+                if (slot >= 0) cells[slot] = cell;
             }
             for (int i = 0; i < slots.length; i++) {
                 int cell = cells[i];
                 int oldCell = previousCells[i];
                 if (cell == oldCell) continue;
                 ItemSlot slot = slots[i];
-                if (cell >= 0) slot.pos(cell % 9 * 18, cell / 9 * 18);
+                if (cell >= 0) slot.pos(cell % PreparationLayout.COLUMNS * 18, cell / PreparationLayout.COLUMNS * 18);
                 if ((cell >= 0) != (oldCell >= 0)) {
                     slot.setEnabled(cell >= 0);
                     slot.getSyncHandler().setEnabled(cell >= 0, true);
@@ -210,8 +261,12 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             }
         }
 
-        private void map(int index, int position, int start, int end) {
-            if (position >= start && position < end) cells[index] = position - start;
+        @Override
+        @SideOnly(Side.CLIENT)
+        public void draw(ModularGuiContext context, WidgetThemeEntry<?> theme) {
+            super.draw(context, theme);
+            if (visiblePage == null) return;
+            PreparationRecipeBadge.draw(visiblePage.recipes);
         }
     }
 }

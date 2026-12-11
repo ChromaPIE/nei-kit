@@ -9,6 +9,7 @@
     --muted: #a7b9cf;
     --gather: #ffa5ab;
     --ready: #87eac0;
+    --staged: #c6a3ff;
     --waiting: #f8d484;
     --workbench: #8fc5ff;
 }
@@ -96,7 +97,8 @@ h2 { font-size: 0.975rem; font-weight: 650; }
 
 .step[data-status="GATHER"] { --status: var(--gather); }
 .step[data-status="READY"] { --status: var(--ready); }
-#plan[data-workbench-ready="true"] .step { --status: var(--workbench); }
+.step[data-status="STAGED"] { --status: var(--staged); }
+#plan[data-workbench-ready="true"] .step[data-status="READY"] { --status: var(--workbench); }
 .step .position, .quantity { font-variant-numeric: tabular-nums; }
 .step .position { color: var(--muted); font-size: 0.8rem; margin-top: 0.19rem; }
 .step .product { color: var(--status); font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }

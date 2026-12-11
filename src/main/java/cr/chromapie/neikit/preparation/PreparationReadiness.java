@@ -8,6 +8,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import net.minecraft.item.ItemStack;
 
@@ -17,6 +18,7 @@ import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.chain.RecipeChainMath;
+import cr.chromapie.neikit.CraftableMaterialPull;
 
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
@@ -24,8 +26,11 @@ final class PreparationReadiness {
     private final Map<ItemStack, Integer> colors = new IdentityHashMap<>();
     private ItemStack[] previousPlayer = new ItemStack[0];
     private PreparationContainer container;
+    private BookmarkGrid grid;
+    private int groupId;
     private BookmarkGroup group;
     private Demand demand;
+    private List<BookmarkItem> ingredients = Collections.emptyList();
     private long inventoryRevision;
     private long definitionRevision;
 
@@ -34,16 +39,25 @@ final class PreparationReadiness {
         if (current == null || active == null || active.crafting == null) {
             colors.clear();
             container = null;
+            this.grid = null;
             group = null;
             demand = null;
+            ingredients = Collections.emptyList();
             return;
         }
         boolean newTree = current != container || active != group || treeRevision != definitionRevision;
         if (newTree) {
             container = current;
+            this.grid = grid;
+            this.groupId = groupId;
             group = active;
             definitionRevision = treeRevision;
-            demand = new Demand(new ArrayList<>(grid.createChainItems(groupId).values()), active);
+            List<BookmarkItem> chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
+            demand = new Demand(chain, active);
+            ingredients = new ArrayList<>();
+            for (BookmarkItem item : chain) {
+                if (item.type == BookmarkItemType.INGREDIENT) ingredients.add(item);
+            }
         }
         ItemStack[] player = current.getPlayer().inventory.mainInventory;
         boolean changed = newTree || inventoryRevision != current.stock.revision;
@@ -74,6 +88,17 @@ final class PreparationReadiness {
 
     int color(ItemStack stack) {
         return colors.getOrDefault(stack, 0);
+    }
+
+    List<BookmarkItem> ingredients(PreparationStock stock) {
+        return container != null && container.stock == stock ? ingredients : Collections.emptyList();
+    }
+
+    ItemStackAmount craftableMaterials(PreparationContainer current, ItemStackAmount player, ItemStackAmount staged) {
+        if (container != current || grid == null || grid.getGroup(groupId) != group || group.crafting == null) {
+            return new ItemStackAmount();
+        }
+        return CraftableMaterialPull.select(grid.createRecipeChainMath(groupId), player, staged);
     }
 
     private static final class Demand extends RecipeChainMath {

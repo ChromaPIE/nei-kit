@@ -232,7 +232,7 @@ final class MachineTracker {
         Map<ChunkPosition, Integer> inputs = new LinkedHashMap<>();
         for (Plan.Step step : source.allSteps) {
             MachineReadiness.Result local = MachineReadiness.evaluate(step, snapshot);
-            if (blocked.contains(step) && local.status != Plan.Status.READY) {
+            if (blocked.contains(step) && !local.status.ready()) {
                 continue;
             }
             steps.add(step);

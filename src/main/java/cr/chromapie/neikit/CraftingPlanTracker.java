@@ -28,6 +28,7 @@ final class CraftingPlanTracker {
     private Plan calculated;
     private ItemStack[] slots;
     private ItemStackAmount inventory;
+    private ItemStackAmount staged;
     private long preparationVersion;
     private String language;
 
@@ -45,6 +46,7 @@ final class CraftingPlanTracker {
     void discardInventory() {
         slots = null;
         inventory = null;
+        staged = null;
     }
 
     void updateTree(Map<Integer, BookmarkItem> items, Set<RecipeId> collapsedRecipes) {
@@ -82,26 +84,26 @@ final class CraftingPlanTracker {
                 changed = true;
             }
         }
-        if (Preparation.enabled && preparationVersion != PreparationClient.stockVersion()) {
-            preparationVersion = PreparationClient.stockVersion();
-            changed = true;
-        }
-        if (!changed) {
-            return false;
-        }
-        ItemStackAmount snapshot = new ItemStackAmount();
-        for (ItemStack stack : slots) {
-            if (stack != null) {
-                snapshot.add(stack);
+        boolean stockChanged = staged == null || Preparation.enabled && preparationVersion != PreparationClient.stockVersion();
+        if (stockChanged) {
+            ItemStackAmount stock = new ItemStackAmount();
+            if (Preparation.enabled) {
+                preparationVersion = PreparationClient.stockVersion();
+                PreparationClient.addStock(stock);
             }
+            stockChanged = !stock.equals(staged);
+            staged = stock;
         }
-        if (Preparation.enabled) PreparationClient.addStock(snapshot);
-        if (snapshot.equals(inventory)) {
-            return false;
+        if (changed) {
+            ItemStackAmount snapshot = new ItemStackAmount();
+            for (ItemStack stack : slots) {
+                if (stack != null) snapshot.add(stack);
+            }
+            changed = !snapshot.equals(inventory);
+            inventory = snapshot;
         }
-        inventory = snapshot;
-        calculated = null;
-        return true;
+        if (changed || stockChanged) calculated = null;
+        return changed || stockChanged;
     }
 
     Plan refresh(String currentLanguage, boolean scheduled) {
@@ -110,7 +112,7 @@ final class CraftingPlanTracker {
         }
         if (calculated == null || !currentLanguage.equals(language)) {
             language = currentLanguage;
-            calculated = solver.calculate(inventory);
+            calculated = solver.calculate(inventory, staged);
             if (isComplete()) {
                 discardInventory();
             }

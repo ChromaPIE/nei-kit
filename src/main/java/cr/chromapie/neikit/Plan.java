@@ -15,7 +15,11 @@ final class Plan {
     }
 
     enum Status {
-        GATHER, READY, WAITING
+        GATHER, READY, STAGED, WAITING;
+
+        boolean ready() {
+            return this == READY || this == STAGED;
+        }
     }
 
     static final Plan NO_TREE = new Plan(State.NO_TREE);

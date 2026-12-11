@@ -181,7 +181,7 @@ public final class PreparationNetwork {
             PreparationContainer container = (PreparationContainer) open;
             ModularSlot source = container.stagedSlot(container.getSlot(slot));
             if (source != null && source.func_111238_b() && StockMoves.sameItem(source.getStack(), expected)
-                    && container.stock.transferSlotToPlayer(player, source.getSlotIndex(), count, false)) {
+                    && container.stock.transferSlotToPlayer(player, source.getSlotIndex(), count, false) > 0) {
                 container.detectAndSendChanges();
                 container.stock.sync(player);
             }
@@ -286,11 +286,12 @@ public final class PreparationNetwork {
             EntityPlayerMP player = handler.playerEntity;
             int done = 0;
             if (player.isEntityAlive() && player.openContainer.windowId == window
-                    && player.openContainer instanceof PreparationContainer) {
+                    && player.openContainer instanceof PreparationContainer && player.openContainer.canInteractWith(player)
+                    && player.openContainer.isPlayerNotUsingContainer(player)) {
                 PreparationContainer container = (PreparationContainer) player.openContainer;
                 done = container.process(grid, result, crafts, requestId == 0);
                 container.detectAndSendChanges();
-                PreparationStock.of(player).sync(player);
+                container.stock.sync(player);
             }
             if (requestId != 0) CHANNEL.sendTo(new WorkbenchResult(requestId, done), player);
             return null;

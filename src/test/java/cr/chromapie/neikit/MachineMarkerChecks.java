@@ -106,6 +106,7 @@ public final class MachineMarkerChecks {
         checkSilhouettes();
         checkCraftingCompletion();
         checkCraftableMaterialPull();
+        checkStagedReadiness();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
     }
 
@@ -257,8 +258,53 @@ public final class MachineMarkerChecks {
                 ItemStackAmount.of(player), ItemStackAmount.of(Arrays.asList(storage)));
     }
 
+    private static void checkStagedReadiness() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        ItemStack gold = new ItemStack(Items.gold_ingot);
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.diamond), 1, iron, gold);
+        // Keep a separate step pending so the standalone check does not load the recipe GUI.
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.emerald));
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount player = ItemStackAmount.of(Collections.singletonList(gold));
+        ItemStackAmount staged = ItemStackAmount.of(Collections.singletonList(iron));
+        Plan.Step recipe = diamondStep(solver.calculate(player, staged));
+        check(recipe.status == Plan.Status.STAGED, "A recipe with enough stock across both inventories is purple");
+        check(HudOverlay.color(recipe, true) == HudOverlay.color(Plan.Status.STAGED),
+                "The workbench color preserves purple steps");
+        check(MachineReadiness.evaluate(recipe, null).status == Plan.Status.STAGED,
+                "Markers retain the staged status when machine inventory is unavailable");
+        check(MachineReadiness.evaluate(recipe,
+                machine(directDualPort(LEFT, Collections.singletonList(new ItemStack(Items.iron_ingot)),
+                        Collections.emptyList()))).status == Plan.Status.STAGED,
+                "A machine covering part of the staged amount still needs staged materials");
+        check(MachineReadiness.evaluate(recipe,
+                machine(directDualPort(LEFT, Collections.singletonList(iron), Collections.emptyList()))).status
+                == Plan.Status.READY, "A machine with the staged quantity loaded no longer requires it");
+        player.add(iron);
+        check(diamondStep(solver.calculate(player, staged)).status == Plan.Status.READY,
+                "Matching stock does not turn a recipe purple when the player already carries enough");
+        player.remove(iron);
+        staged.put(iron, 1);
+        recipe = diamondStep(solver.calculate(player, staged));
+        check(recipe.status == Plan.Status.WAITING, "Partial staged stock does not make a recipe ready");
+        check(MachineReadiness.evaluate(recipe,
+                machine(directDualPort(LEFT, Collections.singletonList(new ItemStack(Items.iron_ingot)),
+                        Collections.emptyList()))).status == Plan.Status.STAGED,
+                "Machine stock covers the true shortage before the remaining staged quantity");
+    }
+
+    private static Plan.Step diamondStep(Plan plan) {
+        return plan.steps.stream().filter(step -> step.items.get(0).icon.getItem() == Items.diamond).findFirst().get();
+    }
+
     private static void addPullRecipe(List<BookmarkItem> chain, ItemStack output, long count, ItemStack... inputs) {
-        RecipeId recipe = RecipeId.of(output, "crafting", Arrays.asList(inputs));
+        addPullRecipe(chain, "crafting", output, count, inputs);
+    }
+
+    private static void addPullRecipe(List<BookmarkItem> chain, String handler, ItemStack output, long count,
+            ItemStack... inputs) {
+        RecipeId recipe = RecipeId.of(output, handler, Arrays.asList(inputs));
         chain.add(BookmarkItem.builder(0, output).recipeId(recipe).type(BookmarkItemType.RESULT)
                 .factor(output.stackSize).multiplier(count).permutations(BookmarkItem.Builder.generatePermutations(output)).build());
         for (ItemStack input : inputs) {

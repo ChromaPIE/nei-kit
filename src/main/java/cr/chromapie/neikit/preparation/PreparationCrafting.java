@@ -17,9 +17,20 @@ import codechicken.nei.recipe.IRecipeHandler;
 
 final class PreparationCrafting extends DefaultOverlayHandler {
     @Override
+    public boolean requireShiftForOverlayRecipe() {
+        return false;
+    }
+
+    @Override
+    public boolean canFillCraftingGrid(GuiContainer gui, IRecipeHandler handler, int index) {
+        PositionedStack result = handler.getResultStack(index);
+        return result != null && result.item != null && gridSlots(handler.getIngredientStacks(index)) != null;
+    }
+
+    @Override
     public boolean canCraft(GuiContainer gui, IRecipeHandler handler, int index) {
-        return handler.getResultStack(index) != null && gui.mc.thePlayer.inventory.getItemStack() == null
-                && layout(gui, handler, index) != null;
+        return gui.mc.thePlayer.inventory.getItemStack() == null && canFillCraftingGrid(gui, handler, index)
+                && presenceOverlay(gui, handler, index).stream().allMatch(ItemOverlayState::isPresent);
     }
 
     @Override
@@ -49,28 +60,41 @@ final class PreparationCrafting extends DefaultOverlayHandler {
     @Override
     public boolean canMoveFrom(Slot slot, GuiContainer gui) {
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
-        return container.stagedSlot(slot) != null || slot instanceof ModularSlot
-                && (ModularSlot.isPlayerSlot((ModularSlot) slot)
-                        || slot.isSlotInInventory(container.matrix, slot.getSlotIndex()));
+        return container.stagedSlot(slot) != null || slot.isSlotInInventory(container.matrix, slot.getSlotIndex())
+                || slot.isSlotInInventory(gui.mc.thePlayer.inventory, slot.getSlotIndex())
+                || slot instanceof ModularSlot && ModularSlot.isPlayerSlot((ModularSlot) slot);
     }
 
     private ItemStack[] layout(GuiContainer gui, IRecipeHandler handler, int index) {
         List<PositionedStack> ingredients = handler.getIngredientStacks(index);
-        if (ingredients.isEmpty() || ingredients.size() > 9) return null;
+        int[] slots = gridSlots(ingredients);
+        if (slots == null) return null;
         List<DistributedIngred> available = getPermutationIngredients(ingredients);
         findInventoryQuantities(gui, available);
         List<IngredientDistribution> assigned = assignIngredients(ingredients, available);
         ItemStack[] grid = new ItemStack[9];
         for (int i = 0; i < ingredients.size(); i++) {
+            ItemStack selected = assigned.get(i).permutation;
+            if (selected == null || selected.stackSize <= 0) return null;
+            grid[slots[i]] = selected.copy();
+        }
+        return grid;
+    }
+
+    private static int[] gridSlots(List<PositionedStack> ingredients) {
+        if (ingredients.isEmpty() || ingredients.size() > 9) return null;
+        int[] slots = new int[ingredients.size()];
+        int used = 0;
+        for (int i = 0; i < slots.length; i++) {
             PositionedStack position = ingredients.get(i);
             int x = position.relx - 25;
             int y = position.rely - 6;
             if (x < 0 || y < 0 || x > 36 || y > 36 || x % 18 != 0 || y % 18 != 0) return null;
             int slot = x / 18 + y / 18 * 3;
-            ItemStack selected = assigned.get(i).permutation;
-            if (grid[slot] != null || selected.stackSize <= 0) return null;
-            grid[slot] = selected.copy();
+            if ((used & (1 << slot)) != 0) return null;
+            used |= 1 << slot;
+            slots[i] = slot;
         }
-        return grid;
+        return slots;
     }
 }

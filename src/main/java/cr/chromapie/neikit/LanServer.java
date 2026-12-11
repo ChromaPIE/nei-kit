@@ -32,7 +32,7 @@ final class LanServer {
     private static final Gson JSON = new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create();
     private static final String WEB_KEY = "neikit.web.";
     private static final String[] WEB_LABELS = { "title", "steps", "blocked", "live", "lost", "offline",
-            "NO_TREE", "SNAPSHOT_OFF", "EMPTY", "COMPLETE", "GATHER", "READY", "WAITING" };
+            "NO_TREE", "SNAPSHOT_OFF", "EMPTY", "COMPLETE", "GATHER", "READY", "STAGED", "WAITING" };
 
     private HttpServer server;
     private ExecutorService executor;

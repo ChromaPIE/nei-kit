@@ -33,6 +33,7 @@ import codechicken.nei.api.IBookmarkContainerHandler;
 import codechicken.nei.api.INEIGuiHandler;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.bookmark.BookmarkGrid;
+import codechicken.nei.bookmark.BookmarkItem;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -59,9 +60,12 @@ public final class PreparationClient {
         priority = preferred;
         button = new PreparationButton(preferred, cycle);
         FMLCommonHandler.instance().bus().register(new Events());
-        API.registerGuiOverlay(PreparationScreen.class, "crafting", PreparationUi.GRID_X + 1 - 25,
-                PreparationUi.GRID_Y + 1 - 6);
-        API.registerGuiOverlayHandler(PreparationScreen.class, new PreparationCrafting(), "crafting");
+        PreparationCrafting crafting = new PreparationCrafting();
+        for (String overlay : new String[] { "crafting", "crafting2x2" }) {
+            API.registerGuiOverlay(PreparationScreen.class, overlay, PreparationUi.GRID_X + 1 - 25,
+                    PreparationUi.GRID_Y + 1 - 6);
+            API.registerGuiOverlayHandler(PreparationScreen.class, crafting, overlay);
+        }
         API.registerNEIGuiHandler(new INEIGuiHandler() {
             @Override
             public boolean hideItemPanelSlot(GuiContainer gui, int x, int y, int w, int h) {
@@ -99,6 +103,19 @@ public final class PreparationClient {
     public static void addStock(ItemStackAmount destination) {
         for (ItemStack item : stock) {
             if (item != null) destination.add(item);
+        }
+    }
+
+    static void takeCraftable(PreparationContainer container) {
+        if (!available() || container.getPlayer().openContainer != container) return;
+        if (container.getPlayer().inventory.getItemStack() != null) return;
+        ItemStackAmount player = ItemStackAmount.of(Arrays.asList(container.getPlayer().inventory.mainInventory));
+        ItemStackAmount staged = ItemStackAmount.of(Arrays.asList(container.stock.slots()));
+        ItemStackAmount requested = READINESS.craftableMaterials(container, player, staged);
+        if (requested.isEmpty()) return;
+        List<ItemStack> items = new ArrayList<>(requested.values());
+        if (!PreparationNetwork.Pull.sendItems(container.windowId, PullPriority.PLAYER_ONLY, items)) {
+            oversizedRequest(Minecraft.getMinecraft());
         }
     }
 
@@ -153,6 +170,10 @@ public final class PreparationClient {
         return READINESS.color(stack);
     }
 
+    static List<BookmarkItem> recipeIngredients(PreparationStock stock) {
+        return READINESS.ingredients(stock);
+    }
+
     public static boolean canPull(GuiContainer gui) {
         if (gui == null || !available()) return false;
         IBookmarkContainerHandler handler = BookmarkContainerInfo.getBookmarkContainerHandler(gui);
@@ -174,7 +195,7 @@ public final class PreparationClient {
             if (request != null && request.stackSize > 0) items.add(request);
         }
         if (!PreparationNetwork.Pull.sendItems(gui.inventorySlots.windowId, priority.get(), items)) {
-            oversizedRequest(gui);
+            oversizedRequest(gui.mc);
         }
         return !items.isEmpty();
     }
@@ -192,14 +213,16 @@ public final class PreparationClient {
     }
 
     static boolean fill(GuiContainer gui, ItemStack[] ingredients, ItemStack result, int count) {
+        if (!available() || gui.mc.thePlayer.openContainer != gui.inventorySlots
+                || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
         boolean sent = PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, 0, count, ingredients,
                 result));
-        if (!sent) oversizedRequest(gui);
+        if (!sent) oversizedRequest(gui.mc);
         return sent;
     }
 
-    private static void oversizedRequest(GuiContainer gui) {
-        gui.mc.func_152344_a(() -> gui.mc.thePlayer.addChatMessage(
+    private static void oversizedRequest(Minecraft mc) {
+        mc.func_152344_a(() -> mc.thePlayer.addChatMessage(
                 new ChatComponentTranslation("neikit.preparation.request_too_large")));
     }
 
@@ -211,7 +234,7 @@ public final class PreparationClient {
         try {
             if (!PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, id, count,
                     ingredients, result))) {
-                oversizedRequest(gui);
+                oversizedRequest(gui.mc);
                 return false;
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

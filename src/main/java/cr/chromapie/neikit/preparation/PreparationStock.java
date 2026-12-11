@@ -27,7 +27,6 @@ final class PreparationStock implements IExtendedEntityProperties {
     static final int CHESTS = 32;
     static final int CHEST_SIZE = 27;
     static final int PAGE_SIZE = 54;
-    static final int PAGES = CHESTS / 2;
     static final int SIZE = CHESTS * CHEST_SIZE;
 
     final InventoryBasic expansion = new InventoryBasic("neikit.preparation.chests", false, 1) {
@@ -127,9 +126,20 @@ final class PreparationStock implements IExtendedEntityProperties {
         for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, dropOverflow);
     }
 
-    boolean transferSlotToPlayer(EntityPlayer player, int index, int limit, boolean dropOverflow) {
+    void transferToPlayer(EntityPlayer player, Iterable<ItemStack> requests) {
+        for (ItemStack request : requests) {
+            int remaining = Math.min(request.stackSize, StockMoves.playerRoom(player.inventory, request));
+            for (int i = 0; i < SIZE && remaining > 0; i++) {
+                if (StockMoves.sameItem(request, items.getStackInSlot(i))) {
+                    remaining -= transferSlotToPlayer(player, i, remaining, false);
+                }
+            }
+        }
+    }
+
+    int transferSlotToPlayer(EntityPlayer player, int index, int limit, boolean dropOverflow) {
         ItemStack current = items.getStackInSlot(index);
-        if (current == null) return false;
+        if (current == null) return 0;
         int count = Math.min(limit, current.stackSize);
         ItemStack remainder = StockMoves.copyWithCount(current, count);
         StockMoves.putInPlayer(player.inventory, remainder);
@@ -137,9 +147,8 @@ final class PreparationStock implements IExtendedEntityProperties {
             remainder.stackSize = 0;
         }
         int moved = count - remainder.stackSize;
-        if (moved == 0) return false;
-        items.decrStackSize(index, moved);
-        return true;
+        if (moved > 0) items.decrStackSize(index, moved);
+        return moved;
     }
 
     void noteStored(int amount) {

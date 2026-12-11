@@ -46,6 +46,15 @@ final class PreparationSources {
     }
 
     static void pull(EntityPlayerMP player, Container container, PullPriority priority, Iterable<ItemStack> items) {
+        if (container instanceof PreparationContainer) {
+            if (priority != PullPriority.PLAYER_ONLY || player.inventory.getItemStack() != null
+                    || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return;
+            PreparationStock stock = ((PreparationContainer) container).stock;
+            stock.transferToPlayer(player, items);
+            container.detectAndSendChanges();
+            stock.sync(player);
+            return;
+        }
         Source source = source(player, container);
         if (source == null || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return;
         PreparationStock stock = PreparationStock.of(player);

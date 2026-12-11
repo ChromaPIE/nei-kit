@@ -14,15 +14,17 @@ Open **Mods → NEI Kit → Config** or run `/neikit` in a world. Changes apply 
 
 ## Preparation Area
 
-Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 vanilla chests to unlock 27 slots each, with 54 slots per page. Ctrl-click the chest button to cycle between preparation first, inventory first, and inventory only.
+Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 vanilla chests to unlock 27 slots each. Ctrl-click the chest button to cycle between preparation first, inventory first, and inventory only.
 
-Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Green and yellow slots show whether you have enough of each material for the active tree, counting the area and your inventory. Use `Shift+C` in the area to craft at its workbench. Click **Transfer** to fill your inventory, or Shift-click **Empty** to drop the overflow.
+Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials for the active tree are grouped by recipe, with the crafting environment shown on each row's output icon. Green and yellow slots indicate whether the area and your inventory together cover the required quantity.
+
+Click **Take** to bring the active tree's currently craftable materials into your inventory. Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to also drop the overflow. Use the NEI workbench recipe's transfer button to fill the crafting grid from both inventories, or use `Shift+C` to craft. Closing the area returns the grid contents to your inventory and drops any overflow.
 
 The Preparation Area uses ModularUI2 and requires NEI Kit on both sides in multiplayer.
 
 ## Crafting HUD
 
-Open a bookmark group's crafting tree in NEI and turn on **Inventory Snapshot**. Back in the world, the HUD lists the remaining crafts in dependency order. Pink marks materials to gather, green marks ready crafts, and yellow marks crafts that still need inputs. The list turns blue when you have everything needed to finish the remaining crafts at a crafting table. GregTech circuit settings appear as item icons.
+Open a bookmark group's crafting tree in NEI and turn on **Inventory Snapshot**. Back in the world, the HUD lists the remaining crafts in dependency order. Pink marks materials to gather, green marks ready crafts, purple marks ready crafts that need materials from the Preparation Area, and yellow marks crafts that still need inputs. Ready workbench steps turn blue when all remaining steps can be made at a crafting table. GregTech circuit settings appear as item icons.
 
 Once you have the requested outputs, the HUD and world markers stay clear even if you use the items. Reopen or edit the tree to resume tracking. You can configure the HUD's position, width, and row limit independently of the world markers.
 

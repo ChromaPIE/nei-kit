@@ -33,36 +33,40 @@ import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 final class PlanSolver extends RecipeChainMath {
+    private static final int PLAYER_STOCK = -1;
+    private static final int PREPARATION_STOCK = -2;
     private final Item programmedCircuit = GameRegistry.findItem("gregtech", "gt.integrated_circuit");
     private final Map<RecipeId, List<MachineReadiness.OrderedInput>> orderedInputs = new HashMap<>();
     private final Map<RecipeId, Set<RecipeId>> dependencies = new HashMap<>();
     private final Set<RecipeId> waiting = new HashSet<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineShortfalls = new HashMap<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineRequested = new HashMap<>();
+    private final Map<BookmarkItem, Long> preparationUsed = new IdentityHashMap<>();
     private final Map<ItemStack, RecipeId> containerOrigins = new IdentityHashMap<>();
-    private RecipeId consumer;
+    private final Set<ItemStack> preparationTools = Collections.newSetFromMap(new IdentityHashMap<>());
+    private BookmarkItem currentInput;
     private RecipeId allocatedTool;
+    private boolean allocatingPreparation;
 
     PlanSolver(List<BookmarkItem> chainItems, Set<RecipeId> collapsedRecipes) {
         super(chainItems, collapsedRecipes);
     }
 
-    Plan calculate(ItemStackAmount inventory) {
+    Plan calculate(ItemStackAmount inventory, ItemStackAmount staged) {
         if (outputRecipes.isEmpty()) {
             return Plan.EMPTY;
         }
 
         initialItems.clear();
-        for (ItemStack stack : inventory.values()) {
-            if (stack != null) {
-                initialItems.add(BookmarkItem.of(-1, stack));
-            }
-        }
+        addStock(inventory, PLAYER_STOCK);
+        addStock(staged, PREPARATION_STOCK);
         dependencies.clear();
         waiting.clear();
         machineShortfalls.clear();
         machineRequested.clear();
+        preparationUsed.clear();
         containerOrigins.clear();
+        preparationTools.clear();
         refresh();
 
         List<Plan.Step> steps = gatherSteps();
@@ -76,24 +80,32 @@ final class PlanSolver extends RecipeChainMath {
         return new Plan(steps, blocked, workbenchReady);
     }
 
+    private void addStock(ItemStackAmount stock, int source) {
+        for (ItemStack stack : stock.values()) {
+            if (stack != null) initialItems.add(BookmarkItem.of(source, stack));
+        }
+    }
+
     @Override
     protected void calculateSuitableRecipe(BookmarkItem item, long multiplier, List<RecipeId> visited) {
-        RecipeId previous = consumer;
-        consumer = item.type == BookmarkItemType.INGREDIENT ? item.recipeId : null;
+        BookmarkItem previousInput = currentInput;
+        currentInput = item.type == BookmarkItemType.INGREDIENT ? item : null;
         try {
             super.calculateSuitableRecipe(item, multiplier, visited);
         } finally {
-            consumer = previous;
+            currentInput = previousInput;
         }
     }
 
     @Override
     protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
             long containers, long inventory, long outstanding, long produced) {
-        if (consumer != null && requested > 0) {
+        RecipeId consumer = ingredient.type == BookmarkItemType.INGREDIENT ? ingredient.recipeId : null;
+        if (consumer == null) return;
+        if (requested > 0) {
             machineRequested.computeIfAbsent(consumer, key -> new IdentityHashMap<>()).merge(ingredient, requested, Long::sum);
         }
-        if (consumer != null && (outstanding > 0 || containers > 0)) {
+        if (outstanding > 0 || containers > 0) {
             waiting.add(consumer);
             machineShortfalls.computeIfAbsent(consumer, key -> new IdentityHashMap<>())
                     .merge(ingredient, outstanding + containers, Long::sum);
@@ -106,18 +118,35 @@ final class PlanSolver extends RecipeChainMath {
     @Override
     protected long addRequiredAmount(BookmarkItem item, long amount, long maximum, List<ItemStack> containers) {
         RecipeId previous = allocatedTool;
+        boolean wasAllocatingPreparation = allocatingPreparation;
         allocatedTool = item.type == BookmarkItemType.RESULT ? item.recipeId : null;
+        allocatingPreparation = item.type == BookmarkItemType.ITEM && item.groupId == PREPARATION_STOCK;
         try {
-            return super.addRequiredAmount(item, amount, maximum, containers);
+            long remaining = super.addRequiredAmount(item, amount, maximum, containers);
+            if (allocatingPreparation) recordPreparationUse(amount - remaining);
+            return remaining;
         } finally {
             allocatedTool = previous;
+            allocatingPreparation = wasAllocatingPreparation;
         }
+    }
+
+    private void recordPreparationUse(long amount) {
+        if (currentInput != null && amount > 0) preparationUsed.merge(currentInput, amount, Long::sum);
     }
 
     @Override
     protected ContainerItemResult getToolsContainerItems(ItemStack stack, long steps) {
         RecipeId origin = containerOrigins.get(stack);
         ContainerItemResult result = super.getToolsContainerItems(stack, steps);
+        boolean fromPreparation = allocatingPreparation || preparationTools.contains(stack);
+        if (fromPreparation) {
+            if (!allocatingPreparation && currentInput != null) {
+                recordPreparationUse((steps - result.leftSteps) * currentInput.fluidCellAmount);
+            }
+            if (result.stack != null) preparationTools.add(result.stack);
+            if (result.containerItem != null) preparationTools.add(result.containerItem);
+        }
         if (result.leftSteps < steps) {
             require(origin);
         }
@@ -126,12 +155,13 @@ final class PlanSolver extends RecipeChainMath {
             containerOrigins.put(result.stack, containerOrigins.getOrDefault(stack, allocatedTool));
         }
         if (result.containerItem != null) {
-            containerOrigins.put(result.containerItem, consumer);
+            containerOrigins.put(result.containerItem, currentInput == null ? null : currentInput.recipeId);
         }
         return result;
     }
 
     private void require(RecipeId producer) {
+        RecipeId consumer = currentInput == null ? null : currentInput.recipeId;
         if (consumer != null && producer != null && !consumer.equals(producer)) {
             dependencies.computeIfAbsent(consumer, key -> new LinkedHashSet<>()).add(producer);
             waiting.add(consumer);
@@ -181,10 +211,12 @@ final class PlanSolver extends RecipeChainMath {
                     products.add(item);
                 }
             }
-            Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING : Plan.Status.READY;
+            List<MachineReadiness.Demand> demands = machineDemands(recipe);
+            Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING
+                    : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), products, machineDemands(recipe), orderedInputs(recipe)));
+                    circuits(recipe), products, demands, orderedInputs(recipe)));
         });
         return crafts;
     }
@@ -201,7 +233,8 @@ final class PlanSolver extends RecipeChainMath {
         Map<BookmarkItem, Long> requested = machineRequested.getOrDefault(recipe, Collections.emptyMap());
         List<MachineReadiness.Demand> demands = new ArrayList<>();
         for (BookmarkItem input : ingredientsByRecipe.getOrDefault(recipe, Collections.emptyList())) {
-            demands.add(new MachineReadiness.Demand(input, requested.getOrDefault(input, 0L), shortages.getOrDefault(input, 0L)));
+            demands.add(new MachineReadiness.Demand(input, requested.getOrDefault(input, 0L),
+                    shortages.getOrDefault(input, 0L), preparationUsed.getOrDefault(input, 0L)));
         }
         return demands;
     }

@@ -39,8 +39,8 @@ final class MachineReadiness {
         if (best == null) {
             return new Result(step.status, Collections.emptyMap());
         }
-        Plan.Status status = best.hadShortfall
-                ? best.shortfall == 0 ? Plan.Status.READY : Plan.Status.WAITING : step.status;
+        Plan.Status status = best.hadShortfall || step.status == Plan.Status.STAGED
+                ? readiness(best.shortfall > 0, best.staged > 0) : step.status;
         return new Result(status, best.routes());
     }
 
@@ -72,13 +72,20 @@ final class MachineReadiness {
                 }
             }
         }
+        boolean staged = false;
         for (Map.Entry<Demand, Long> shortage : missing.entrySet()) {
             Demand demand = shortage.getKey();
             if (shortage.getValue() > demand.requested - demand.shortfall) {
                 waiting = true;
             }
+            if (shortage.getValue() > demand.requested - demand.shortfall - demand.staged) staged = true;
         }
-        return new Result(waiting ? Plan.Status.WAITING : Plan.Status.READY, routes);
+        return new Result(readiness(waiting, staged), routes);
+    }
+
+    private static Plan.Status readiness(boolean waiting, boolean staged) {
+        if (waiting) return Plan.Status.WAITING;
+        return staged ? Plan.Status.STAGED : Plan.Status.READY;
     }
 
     static final class OrderedInput {
@@ -212,6 +219,7 @@ final class MachineReadiness {
         final List<FluidStack> fluids = new ArrayList<>();
         final long requested;
         final long shortfall;
+        final long staged;
         final ItemStack originalItem;
         final FluidStack originalFluid;
 
@@ -222,11 +230,13 @@ final class MachineReadiness {
             originalFluid = fluids.isEmpty() ? null : fluids.get(0);
             this.requested = requested;
             this.shortfall = shortfall;
+            this.staged = 0;
         }
 
-        Demand(BookmarkItem ingredient, long requested, long shortfall) {
+        Demand(BookmarkItem ingredient, long requested, long shortfall, long staged) {
             this.requested = ingredient.getStackSize(requested);
             this.shortfall = ingredient.getStackSize(shortfall);
+            this.staged = Math.max(0, Math.min(this.requested - this.shortfall, ingredient.getStackSize(staged)));
             originalFluid = StackInfo.isFluidDisplayItem(ingredient.itemStack) ? StackInfo.getFluid(ingredient.itemStack) : null;
             originalItem = originalFluid == null ? ingredient.itemStack : null;
             for (ItemStack variant : ingredient.permutations.values()) {
@@ -264,6 +274,7 @@ final class MachineReadiness {
         private final long[] missing;
         private int routedDemands;
         private final double shortfall;
+        private final double staged;
         private final double loading;
         private final boolean hadShortfall;
         private Map<ChunkPosition, Integer> routes;
@@ -292,6 +303,12 @@ final class MachineReadiness {
             }
             shortfall = unmet;
             hadShortfall = hadShortage;
+            double stored = 0;
+            for (int i = 0; i < demands.size(); i++) {
+                long required = demands.get(i).staged;
+                if (required > 0) stored += (double) (required - allocation.satisfy(i, required)) / required;
+            }
+            staged = stored;
             missing = new long[demands.size()];
             double handling = 0;
             for (int i = 0; i < demands.size(); i++) {
@@ -311,6 +328,9 @@ final class MachineReadiness {
         boolean betterThan(Choice other) {
             if (shortfall != other.shortfall) {
                 return shortfall < other.shortfall;
+            }
+            if (staged != other.staged) {
+                return staged < other.staged;
             }
             if (loading != other.loading) {
                 return loading < other.loading;
