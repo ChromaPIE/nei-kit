@@ -1,6 +1,6 @@
 package cr.chromapie.neikit.preparation;
 
-import net.minecraft.item.ItemStack;
+import net.minecraft.client.renderer.RenderHelper;
 
 import org.lwjgl.opengl.GL11;
 
@@ -21,36 +21,25 @@ final class PreparationRecipeBadge {
     private PreparationRecipeBadge() {}
 
     static void draw(RecipeId recipe) {
+        HandlerInfo info = GuiRecipeTab.getHandlerInfo(recipe.getHandlerName(), null);
+        boolean itemIcon = info != null && info.hasImageOrItem() && info.getImage() == null;
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        try {
-            drawEnvironment(GuiRecipeTab.getHandlerInfo(recipe.getHandlerName(), null));
-        } finally {
-            GL11.glPopAttrib();
-        }
-    }
-
-    private static void drawEnvironment(HandlerInfo info) {
         GL11.glPushMatrix();
         try {
+            if (itemIcon) RenderHelper.enableGUIStandardItemLighting();
             GL11.glTranslatef(9, 0, 150);
             GL11.glScalef(0.5F, 0.5F, 1);
             GL11.glColor4f(1, 1, 1, 1);
-            if (info == null || !info.hasImageOrItem()) {
-                CRAFTING.draw(0, 0);
-            } else if (info.getImage() != null) {
+            if (itemIcon) {
+                GuiContainerManager.drawItem(0, 0, info.getItemStack(), true, "");
+            } else if (info != null && info.getImage() != null) {
                 info.getImage().draw(0, 0, 16, 16);
             } else {
-                drawItem(0, 0, info.getItemStack());
+                CRAFTING.draw(0, 0);
             }
         } finally {
             GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-    }
-
-    private static void drawItem(int x, int y, ItemStack stack) {
-        GuiContainerManager.enable3DRender();
-        GL11.glColor4f(1, 1, 1, 1);
-        GuiContainerManager.drawItem(x, y, stack, true, "");
-        GuiContainerManager.enable2DRender();
     }
 }
