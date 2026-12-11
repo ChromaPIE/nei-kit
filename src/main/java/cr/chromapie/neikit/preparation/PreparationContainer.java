@@ -32,8 +32,11 @@ final class PreparationContainer extends ModularContainer {
         craftPickup = new SlotCrafting(player, matrix, result, 0, 0, 0);
     }
 
-    boolean isStaged(Slot slot) {
-        return slot instanceof ModularSlot && ((ModularSlot) slot).getItemHandler() == stagedInventory;
+    // The enabled check is available on ModularSlot on both sides.
+    ModularSlot stagedSlot(Slot slot) {
+        if (!(slot instanceof ModularSlot)) return null;
+        ModularSlot modular = (ModularSlot) slot;
+        return modular.getItemHandler() == stagedInventory ? modular : null;
     }
 
     @Override
@@ -47,6 +50,7 @@ final class PreparationContainer extends ModularContainer {
     @Override
     public ItemStack slotClick(int index, int button, int mode, EntityPlayer player) {
         if (index >= inventorySlots.size()) return null;
+        ModularSlot staged = null;
         if (index >= 0) {
             Slot slot = getSlot(index);
             if (slot == resultSlot) {
@@ -54,17 +58,20 @@ final class PreparationContainer extends ModularContainer {
                 detectAndSendChanges();
                 return null;
             }
-            if (isStaged(slot) && (mode == 3 || !slot.func_111238_b())) return null;
+            staged = stagedSlot(slot);
+            if (staged != null && (mode == 3 || !staged.func_111238_b())) return null;
         }
         ItemStack clicked = super.slotClick(index, button, mode, player);
         // Some vanilla click modes mutate an existing ItemStack in place.
-        if (mode == 6 || index >= 0 && isStaged(getSlot(index))) stock.items.markDirty();
+        if (mode == 6 || staged != null) stock.items.markDirty();
         return clicked;
     }
 
     @Override
     public boolean func_94530_a(ItemStack stack, Slot slot) {
-        return slot != resultSlot && (!isStaged(slot) || slot.func_111238_b()) && super.func_94530_a(stack, slot);
+        if (slot == resultSlot) return false;
+        ModularSlot staged = stagedSlot(slot);
+        return (staged == null || staged.func_111238_b()) && super.func_94530_a(stack, slot);
     }
 
     @Override

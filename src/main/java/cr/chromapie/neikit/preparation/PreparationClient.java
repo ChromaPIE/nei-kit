@@ -23,6 +23,7 @@ import net.minecraft.util.ChatComponentTranslation;
 
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.api.widget.IVanillaSlot;
+import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 
 import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.ItemStackAmount;
@@ -128,12 +129,13 @@ public final class PreparationClient {
     public static boolean scrollStock(GuiScreen gui, Slot slot, int count) {
         if (!(gui instanceof PreparationScreen)) return false;
         PreparationContainer container = (PreparationContainer) ((PreparationScreen) gui).inventorySlots;
-        if (!container.isStaged(slot)) return false;
-        ItemStack item = slot.getStack();
-        if (count > 0 && item != null && slot.func_111238_b()
+        ModularSlot staged = container.stagedSlot(slot);
+        if (staged == null) return false;
+        ItemStack item = staged.getStack();
+        if (count > 0 && item != null && staged.func_111238_b()
                 && container.getPlayer().inventory.getItemStack() == null
                 && StockMoves.playerRoom(container.getPlayer().inventory, item) > 0) {
-            PreparationNetwork.send(new PreparationNetwork.Take(container.windowId, slot.slotNumber, item, count));
+            PreparationNetwork.send(new PreparationNetwork.Take(container.windowId, staged.slotNumber, item, count));
         }
         return true;
     }

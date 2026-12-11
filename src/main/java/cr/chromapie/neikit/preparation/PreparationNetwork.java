@@ -7,11 +7,11 @@ import java.util.List;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.Container;
-import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.PacketBuffer;
 
+import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizon.gtnhlib.network.base.IPacket;
 import com.gtnewhorizon.gtnhlib.network.base.NetworkChannel;
 import cpw.mods.fml.relauncher.Side;
@@ -179,8 +179,8 @@ public final class PreparationNetwork {
                     || slot >= open.inventorySlots.size() || !player.isEntityAlive()
                     || !open.isPlayerNotUsingContainer(player) || player.inventory.getItemStack() != null) return null;
             PreparationContainer container = (PreparationContainer) open;
-            Slot source = container.getSlot(slot);
-            if (container.isStaged(source) && source.func_111238_b() && StockMoves.sameItem(source.getStack(), expected)
+            ModularSlot source = container.stagedSlot(container.getSlot(slot));
+            if (source != null && source.func_111238_b() && StockMoves.sameItem(source.getStack(), expected)
                     && container.stock.transferSlotToPlayer(player, source.getSlotIndex(), count, false)) {
                 container.detectAndSendChanges();
                 container.stock.sync(player);

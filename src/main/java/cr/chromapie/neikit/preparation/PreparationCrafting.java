@@ -49,7 +49,7 @@ final class PreparationCrafting extends DefaultOverlayHandler {
     @Override
     public boolean canMoveFrom(Slot slot, GuiContainer gui) {
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
-        return container.isStaged(slot) || slot instanceof ModularSlot
+        return container.stagedSlot(slot) != null || slot instanceof ModularSlot
                 && (ModularSlot.isPlayerSlot((ModularSlot) slot)
                         || slot.isSlotInInventory(container.matrix, slot.getSlotIndex()));
     }
