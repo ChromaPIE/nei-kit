@@ -3,7 +3,10 @@ def instanceDirectory = layout.projectDirectory.dir('run/test-instance')
 repositories {
     maven {
         url = 'https://cursemaven.com'
-        content { includeModule 'curse.maven', 'industrial-craft-242638' }
+        content {
+            includeModule 'curse.maven', 'cofh-core-69162'
+            includeModule 'curse.maven', 'industrial-craft-242638'
+        }
     }
     maven {
         url = 'https://mvn.falsepattern.com/releases'
@@ -67,6 +70,7 @@ dependencies {
         "${gtnh}MouseTweaks:2.6.0-GTNH",
         "${gtnh}Backhand:1.8.18",
         "${gtnh}GT5-Unofficial:5.09.54.277",
+        "${gtnh}Baubles-Expanded:2.2.29-GTNH",
         "${gtnh}StructureLib:1.4.47",
         "${gtnh}ModularUI:1.3.4",
         "${gtnh}Postea:1.2.9",
@@ -75,6 +79,7 @@ dependencies {
         "${gtnh}TinkersConstruct:1.14.124-GTNH",
         "${gtnh}Mantle:0.5.4",
         'io.github.legacymoddingmc:unimixins:0.3.1',
+        'curse.maven:cofh-core-69162:2388750',
         'curse.maven:industrial-craft-242638:6833054',
         'com.falsepattern:chunkapi-mc1.7.10:0.8.4',
         'com.falsepattern:endlessids-mc1.7.10:1.7.4',
@@ -97,12 +102,7 @@ dependencies {
         'org.joml:joml:1.10.8',
         'com.mojang:brigadier:1.0.18',
         'com.github.GTNewHorizons:DataFixerUpper-J8:10.0.21-2:preshadow',
-        'xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:2.0.1:downgraded-8',
-        'org.ow2.asm:asm:9.8',
-        'org.ow2.asm:asm-analysis:9.8',
-        'org.ow2.asm:asm-commons:9.8',
-        'org.ow2.asm:asm-tree:9.8',
-        'org.ow2.asm:asm-util:9.8'
+        'xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:2.0.1:downgraded-8'
     ].each { localTestLibraries(it) }
 }
 
@@ -114,7 +114,4 @@ tasks.named('runObfClient') {
     workingDir = instanceDirectory.asFile
     maxHeapSize = '4G'
     classpath configurations.localTestLibraries
-    doFirst {
-        classpath = files(classpath.files.findAll { !it.name.startsWith('asm-debug-all-') })
-    }
 }
