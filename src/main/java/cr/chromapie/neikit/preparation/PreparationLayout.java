@@ -33,11 +33,9 @@ final class PreparationLayout {
         }
 
         List<Cell> loose = new ArrayList<>();
-        int occupied = 0;
         for (int source = 0; source < stock.length; source++) {
             ItemStack stack = stock[source];
             if (stack == null) continue;
-            occupied++;
             Map<RecipeId, Integer> portions = new LinkedHashMap<>();
             int amount = allocate(stack, variants, null, portions);
             for (Map.Entry<RecipeId, Integer> portion : portions.entrySet()) {
@@ -49,7 +47,7 @@ final class PreparationLayout {
         List<Cell> cells = new ArrayList<>();
         for (List<Cell> group : groups.values()) cells.addAll(group);
         cells.addAll(loose);
-        for (int i = occupied; i < capacity; i++) cells.add(Cell.EMPTY);
+        while (cells.size() < capacity) cells.add(Cell.EMPTY);
         List<Cell[]> pages = new ArrayList<>();
         for (int start = 0; start < cells.size() || start == 0; start += PreparationStock.PAGE_SIZE) {
             Cell[] page = new Cell[PreparationStock.PAGE_SIZE];

@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
 
@@ -51,7 +52,19 @@ public final class PreparationLayoutChecks {
         List<Cell[]> pages = PreparationLayout.build(full, full.length, ingredients, Collections.emptyList());
         check(pages.size() == 2 && pages.get(1)[0].source == 52 && pages.get(1)[1].source == 53,
                 "Split stacks can extend a full inventory onto the next page");
-        System.out.println("6 preparation layout checks passed");
+
+        PreparationStock stock = new PreparationStock();
+        stock.expansion.setInventorySlotContents(0, new ItemStack(Blocks.chest, PreparationStock.CHESTS));
+        stock.store(StockMoves.copyWithCount(iron, 4));
+        pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients, Collections.emptyList());
+        check(pages.size() == 16, "Thirty-two chests provide sixteen pages");
+        stock.store(StockMoves.copyWithCount(iron, 7));
+        pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients, Collections.emptyList());
+        check(stock.used() == 1 && pages.size() == 16,
+                "Splitting one physical stack after a transfer does not create an empty seventeenth page");
+        check(pages.get(0)[0].amount == 4 && pages.get(0)[1].amount == 7,
+                "Both recipe shares are still visible after the transfer");
+        System.out.println("9 preparation layout checks passed");
     }
 
     private static RecipeId recipe(ItemStack result, ItemStack... inputs) {
