@@ -2,6 +2,7 @@ package cr.chromapie.neikit.preparation;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -10,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 import net.minecraft.client.Minecraft;
@@ -23,7 +25,6 @@ import net.minecraft.util.ChatComponentTranslation;
 
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.api.widget.IVanillaSlot;
-import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 
 import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.ItemStackAmount;
@@ -34,6 +35,7 @@ import codechicken.nei.api.INEIGuiHandler;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -44,6 +46,8 @@ public final class PreparationClient {
     private static final ItemStack[] EMPTY = new ItemStack[0];
     private static final AtomicInteger CRAFT_IDS = new AtomicInteger();
     private static final Map<Integer, CompletableFuture<Integer>> CRAFTS = new ConcurrentHashMap<>();
+    private static final Map<Integer, PendingTake> TAKES = new HashMap<>();
+    private static int takeId;
     private static volatile NetworkManager remote;
     private static volatile ItemStack[] stock = EMPTY;
     private static volatile long version;
@@ -100,6 +104,20 @@ public final class PreparationClient {
         return version;
     }
 
+    static long syncStock(PreparationStock target, long previousVersion) {
+        long current = version;
+        if (current != previousVersion) {
+            ItemStack[] items = stock;
+            for (int i = 0; i < PreparationStock.SIZE; i++) {
+                ItemStack stack = i < items.length ? items[i] : null;
+                if (!ItemStack.areItemStacksEqual(stack, target.items.getStackInSlot(i))) {
+                    target.items.setInventorySlotContents(i, stack);
+                }
+            }
+        }
+        return current;
+    }
+
     public static void addStock(ItemStackAmount destination) {
         for (ItemStack item : stock) {
             if (item != null) destination.add(item);
@@ -110,7 +128,8 @@ public final class PreparationClient {
         if (!available() || container.getPlayer().openContainer != container) return;
         if (container.getPlayer().inventory.getItemStack() != null) return;
         ItemStackAmount player = ItemStackAmount.of(Arrays.asList(container.getPlayer().inventory.mainInventory));
-        ItemStackAmount staged = ItemStackAmount.of(Arrays.asList(container.stock.slots()));
+        ItemStackAmount staged = new ItemStackAmount();
+        addStock(staged);
         ItemStackAmount requested = READINESS.craftableMaterials(container, player, staged);
         if (requested.isEmpty()) return;
         List<ItemStack> items = new ArrayList<>(requested.values());
@@ -124,7 +143,7 @@ public final class PreparationClient {
         // The real slots include the expansion chest and the result preview.
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
         ItemStackAmount available = ItemStackAmount.of(Arrays.asList(gui.mc.thePlayer.inventory.mainInventory));
-        available.addAll(Arrays.asList(container.stock.slots()));
+        addStock(available);
         for (int i = 0; i < container.matrix.getSizeInventory(); i++) {
             ItemStack item = container.matrix.getStackInSlot(i);
             if (item != null) available.add(item);
@@ -145,16 +164,11 @@ public final class PreparationClient {
 
     public static boolean scrollStock(GuiScreen gui, Slot slot, int count) {
         if (!(gui instanceof PreparationScreen)) return false;
-        PreparationContainer container = (PreparationContainer) ((PreparationScreen) gui).inventorySlots;
-        ModularSlot staged = container.stagedSlot(slot);
-        if (staged == null) return false;
-        ItemStack item = staged.getStack();
-        if (count > 0 && item != null && staged.func_111238_b()
-                && container.getPlayer().inventory.getItemStack() == null
-                && StockMoves.playerRoom(container.getPlayer().inventory, item) > 0) {
-            PreparationNetwork.send(new PreparationNetwork.Take(container.windowId, staged.slotNumber, item, count));
-        }
-        return true;
+        return ((PreparationScreen) gui).take(slot, 1, 0, count);
+    }
+
+    public static boolean clickStock(GuiScreen gui, Slot slot, int button, boolean shift) {
+        return gui instanceof PreparationScreen && ((PreparationScreen) gui).take(slot, shift ? 1 : 0, button, 64);
     }
 
     public static void treeChanged() {
@@ -172,6 +186,31 @@ public final class PreparationClient {
 
     static List<BookmarkItem> recipeIngredients(PreparationStock stock) {
         return READINESS.ingredients(stock);
+    }
+
+    static List<PreparationLayout.Credit> takenIngredients() {
+        return READINESS.taken();
+    }
+
+    static void noteTaken(List<BookmarkItem> recipeDefinition, RecipeId recipe, ItemStack item, int count) {
+        READINESS.noteTaken(recipeDefinition, recipe, item, count);
+    }
+
+    static boolean takeStock(int window, int source, ItemStack stack, int amount, int mode, int button,
+            IntConsumer complete) {
+        int request = ++takeId;
+        TAKES.put(request, new PendingTake(window, complete));
+        if (PreparationNetwork.send(new PreparationNetwork.Take(window, request, source, stack, amount, mode, button))) {
+            return true;
+        }
+        TAKES.remove(request);
+        return false;
+    }
+
+    static void taken(NetHandlerPlayClient handler, int window, int request, int count) {
+        if (!connected(handler)) return;
+        PendingTake take = TAKES.remove(request);
+        if (take != null && take.window == window) take.complete.accept(count);
     }
 
     public static boolean canPull(GuiContainer gui) {
@@ -283,7 +322,19 @@ public final class PreparationClient {
             stock = EMPTY;
             incoming = null;
             version++;
+            TAKES.clear();
+            READINESS.update(null, null, -1, treeRevision);
             if (connection != null) PreparationNetwork.send(PreparationNetwork.Subscribe.INSTANCE);
+        }
+    }
+
+    private static final class PendingTake {
+        final int window;
+        final IntConsumer complete;
+
+        PendingTake(int window, IntConsumer complete) {
+            this.window = window;
+            this.complete = complete;
         }
     }
 }

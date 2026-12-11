@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.IInventory;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCraftResult;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.inventory.Slot;
@@ -20,6 +21,7 @@ import codechicken.nei.NEIServerUtils;
 final class PreparationContainer extends ModularContainer {
     final InventoryCrafting matrix = new InventoryCrafting(this, 3, 3);
     final IInventory result = new InventoryCraftResult();
+    final IInventory stagedView = new InventoryBasic("neikit.preparation.view", false, PreparationStock.PAGE_SIZE);
     final InvWrapper stagedInventory;
     final PreparationStock stock;
     final ModularSlot resultSlot = new ModularSlot(new InvWrapper(result), 0).canPut(false).canDragInto(false);
@@ -28,11 +30,10 @@ final class PreparationContainer extends ModularContainer {
 
     PreparationContainer(EntityPlayer player, PreparationStock stock) {
         this.stock = stock;
-        stagedInventory = new InvWrapper(stock.items);
+        stagedInventory = new InvWrapper(stagedView);
         craftPickup = new SlotCrafting(player, matrix, result, 0, 0, 0);
     }
 
-    // The enabled check is available on ModularSlot on both sides.
     ModularSlot stagedSlot(Slot slot) {
         if (!(slot instanceof ModularSlot)) return null;
         ModularSlot modular = (ModularSlot) slot;
@@ -50,7 +51,6 @@ final class PreparationContainer extends ModularContainer {
     @Override
     public ItemStack slotClick(int index, int button, int mode, EntityPlayer player) {
         if (index >= inventorySlots.size()) return null;
-        ModularSlot staged = null;
         if (index >= 0) {
             Slot slot = getSlot(index);
             if (slot == resultSlot) {
@@ -58,20 +58,14 @@ final class PreparationContainer extends ModularContainer {
                 detectAndSendChanges();
                 return null;
             }
-            staged = stagedSlot(slot);
-            if (staged != null && (mode == 3 || !staged.func_111238_b())) return null;
+            if (stagedSlot(slot) != null) return null;
         }
-        ItemStack clicked = super.slotClick(index, button, mode, player);
-        // Some vanilla click modes mutate an existing ItemStack in place.
-        if (mode == 6 || staged != null) stock.items.markDirty();
-        return clicked;
+        return super.slotClick(index, button, mode, player);
     }
 
     @Override
     public boolean func_94530_a(ItemStack stack, Slot slot) {
-        if (slot == resultSlot) return false;
-        ModularSlot staged = stagedSlot(slot);
-        return (staged == null || staged.func_111238_b()) && super.func_94530_a(stack, slot);
+        return slot != resultSlot && stagedSlot(slot) == null && super.func_94530_a(stack, slot);
     }
 
     @Override

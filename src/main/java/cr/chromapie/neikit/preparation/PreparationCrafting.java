@@ -60,9 +60,21 @@ final class PreparationCrafting extends DefaultOverlayHandler {
     @Override
     public boolean canMoveFrom(Slot slot, GuiContainer gui) {
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
-        return container.stagedSlot(slot) != null || slot.isSlotInInventory(container.matrix, slot.getSlotIndex())
+        return slot.inventory == container.stock.items || slot.isSlotInInventory(container.matrix, slot.getSlotIndex())
                 || slot.isSlotInInventory(gui.mc.thePlayer.inventory, slot.getSlotIndex())
                 || slot instanceof ModularSlot && ModularSlot.isPlayerSlot((ModularSlot) slot);
+    }
+
+    @Override
+    protected List<Slot> getSourceSlots(GuiContainer gui) {
+        List<Slot> slots = super.getSourceSlots(gui);
+        PreparationContainer container = (PreparationContainer) gui.inventorySlots;
+        for (int i = 0; i < PreparationStock.SIZE; i++) {
+            if (container.stock.items.getStackInSlot(i) != null) {
+                slots.add(new Slot(container.stock.items, i, 0, 0));
+            }
+        }
+        return slots;
     }
 
     private ItemStack[] layout(GuiContainer gui, IRecipeHandler handler, int index) {

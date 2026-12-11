@@ -95,6 +95,7 @@ neikit.preparation.fill=Fill
 neikit.preparation.fill.tooltip=Fill your inventory with staged materials.
 neikit.preparation.empty=Empty
 neikit.preparation.empty.tooltip=Empty the Preparation Area. Items that do not fit in your inventory are dropped.
+neikit.preparation.material_for=Crafting material for %s
 neikit.preparation.added=Moved %s items into the Preparation Area.
 neikit.preparation.added.one=Moved one item into the Preparation Area.
 neikit.preparation.request_too_large=Some item data was too large to transfer.

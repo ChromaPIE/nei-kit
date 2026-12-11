@@ -17,6 +17,7 @@ import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.CraftableMaterialPull;
 
@@ -31,36 +32,51 @@ final class PreparationReadiness {
     private BookmarkGroup group;
     private Demand demand;
     private List<BookmarkItem> ingredients = Collections.emptyList();
+    private final List<PreparationLayout.Credit> taken = new ArrayList<>();
     private long inventoryRevision;
     private long definitionRevision;
 
     void update(PreparationContainer current, BookmarkGrid grid, int groupId, long treeRevision) {
         BookmarkGroup active = grid == null ? null : grid.getGroup(groupId);
-        if (current == null || active == null || active.crafting == null) {
+        if (active == null || active.crafting == null) {
             colors.clear();
             container = null;
             this.grid = null;
             group = null;
             demand = null;
             ingredients = Collections.emptyList();
+            taken.clear();
             return;
         }
-        boolean newTree = current != container || active != group || treeRevision != definitionRevision;
+        boolean newTree = grid != this.grid || groupId != this.groupId || active != group
+                || treeRevision != definitionRevision;
         if (newTree) {
-            container = current;
-            this.grid = grid;
-            this.groupId = groupId;
-            group = active;
             definitionRevision = treeRevision;
             List<BookmarkItem> chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
             demand = new Demand(chain, active);
-            ingredients = new ArrayList<>();
-            for (BookmarkItem item : chain) {
-                if (item.type == BookmarkItemType.INGREDIENT) ingredients.add(item);
+            demand.initialItems.clear();
+            demand.refresh();
+            List<BookmarkItem> updated = new ArrayList<>();
+            for (BookmarkItem item : demand.recipeIngredients) {
+                if (item.getMultiplier() > 0) updated.add(item.copy());
             }
+            if (grid != this.grid || groupId != this.groupId || active != group
+                    || !sameIngredients(updated)) {
+                ingredients = updated;
+                taken.clear();
+            }
+            this.grid = grid;
+            this.groupId = groupId;
+            group = active;
+        }
+        boolean newContainer = current != container;
+        container = current;
+        if (current == null) {
+            colors.clear();
+            return;
         }
         ItemStack[] player = current.getPlayer().inventory.mainInventory;
-        boolean changed = newTree || inventoryRevision != current.stock.revision;
+        boolean changed = newTree || newContainer || inventoryRevision != current.stock.revision;
         if (previousPlayer.length != player.length) {
             previousPlayer = Arrays.copyOf(previousPlayer, player.length);
             changed = true;
@@ -92,6 +108,32 @@ final class PreparationReadiness {
 
     List<BookmarkItem> ingredients(PreparationStock stock) {
         return container != null && container.stock == stock ? ingredients : Collections.emptyList();
+    }
+
+    List<PreparationLayout.Credit> taken() {
+        return taken;
+    }
+
+    private boolean sameIngredients(List<BookmarkItem> updated) {
+        if (ingredients.size() != updated.size()) return false;
+        for (int i = 0; i < ingredients.size(); i++) {
+            BookmarkItem before = ingredients.get(i);
+            BookmarkItem after = updated.get(i);
+            if (!before.equals(after) || before.getAmount() != after.getAmount()
+                    || !before.permutations.keySet().equals(after.permutations.keySet())) return false;
+        }
+        return true;
+    }
+
+    void noteTaken(List<BookmarkItem> recipeDefinition, RecipeId recipe, ItemStack stack, int count) {
+        if (recipeDefinition != ingredients || recipe == null) return;
+        for (PreparationLayout.Credit entry : taken) {
+            if (entry.recipe.equals(recipe) && StockMoves.sameItem(entry.stack, stack)) {
+                entry.stack.stackSize += count;
+                return;
+            }
+        }
+        taken.add(new PreparationLayout.Credit(recipe, StockMoves.copyWithCount(stack, count)));
     }
 
     ItemStackAmount craftableMaterials(PreparationContainer current, ItemStackAmount player, ItemStackAmount staged) {

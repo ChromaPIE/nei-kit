@@ -151,6 +151,58 @@ final class PreparationStock implements IExtendedEntityProperties {
         return moved;
     }
 
+    int takeSlice(EntityPlayer player, int index, ItemStack expected, int amount, int mode, int button) {
+        ItemStack current = items.getStackInSlot(index);
+        if (expected == null || !ItemStack.areItemStacksEqual(current, expected) || amount <= 0
+                || amount > current.stackSize || amount > StockMoves.limit(current)) return 0;
+        ItemStack held = player.inventory.getItemStack();
+        if (mode == 0) {
+            if (button < 0 || button > 1) return 0;
+            if (held == null) {
+                int count = button == 0 ? amount : (amount + 1) / 2;
+                player.inventory.setItemStack(items.decrStackSize(index, count));
+                return count;
+            }
+            if (StockMoves.sameItem(held, current) && held.stackSize + amount <= StockMoves.limit(held)) {
+                items.decrStackSize(index, amount);
+                held.stackSize += amount;
+                return amount;
+            }
+            return 0;
+        }
+        if (mode == 6) {
+            if (!StockMoves.sameItem(held, current)) return 0;
+            int count = Math.min(amount, StockMoves.limit(held) - held.stackSize);
+            if (count <= 0) return 0;
+            items.decrStackSize(index, count);
+            held.stackSize += count;
+            return count;
+        }
+        if (held != null) return 0;
+        if (mode == 1) return transferSlotToPlayer(player, index, amount, false);
+        if (mode == 2 && button >= 0 && button < 9) {
+            ItemStack hotbar = player.inventory.getStackInSlot(button);
+            if (hotbar == null) {
+                player.inventory.setInventorySlotContents(button, items.decrStackSize(index, amount));
+                return amount;
+            } else if (StockMoves.sameItem(hotbar, current)) {
+                int count = Math.min(amount, StockMoves.limit(hotbar) - hotbar.stackSize);
+                if (count <= 0) return 0;
+                items.decrStackSize(index, count);
+                player.inventory.setInventorySlotContents(button, StockMoves.copyWithCount(hotbar, hotbar.stackSize + count));
+                return count;
+            }
+        }
+        if (mode == 4 && (button == 0 || button == 1)) {
+            int count = button == 0 ? 1 : amount;
+            if (StockMoves.dropOverflow(player, StockMoves.copyWithCount(current, count))) {
+                items.decrStackSize(index, count);
+                return count;
+            }
+        }
+        return 0;
+    }
+
     void noteStored(int amount) {
         storedNotice += amount;
     }

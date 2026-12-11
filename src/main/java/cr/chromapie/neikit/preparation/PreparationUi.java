@@ -1,8 +1,11 @@
 package cr.chromapie.neikit.preparation;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.IntConsumer;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -21,6 +24,7 @@ import com.cleanroommc.modularui.factory.SimpleGuiFactory;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.screen.ModularPanel;
 import com.cleanroommc.modularui.screen.ModularScreen;
+import com.cleanroommc.modularui.screen.RichTooltip;
 import com.cleanroommc.modularui.screen.UISettings;
 import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
 import com.cleanroommc.modularui.theme.WidgetThemeEntry;
@@ -171,6 +175,16 @@ final class PreparationUi implements IGuiHolder<GuiData> {
     }
 
     private static final class TintedSlot extends ItemSlot {
+        private final PackedGrid grid;
+        private final int cell;
+        @SideOnly(Side.CLIENT)
+        private PreparationMaterialTooltip materialTooltip;
+
+        TintedSlot(PackedGrid grid, int cell) {
+            this.grid = grid;
+            this.cell = cell;
+        }
+
         @Override
         @SideOnly(Side.CLIENT)
         public boolean onMouseScroll(UpOrDown direction, int amount) {
@@ -182,30 +196,52 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @Override
         @SideOnly(Side.CLIENT)
         public void draw(ModularGuiContext context, WidgetThemeEntry<?> theme) {
-            int color = PreparationClient.readinessColor(getSlot().getStack());
+            PreparationLayout.Cell material = grid.material(cell);
+            ItemStack source = material == null ? null : grid.source(material);
+            int color = PreparationClient.readinessColor(source);
             if (color != 0) GuiDraw.drawRect(1, 1, 16, 16, color);
             super.draw(context, theme);
+            if (source != null && material.recipe != null && getSlot().getStack() != null) {
+                PreparationLayout.Cell previous = cell == 0 ? null : grid.material(cell - 1);
+                if (previous == null || !material.recipe.equals(previous.recipe)) {
+                    GuiDraw.drawRect(0, 1, 1, 16, 0xFFDFD6E8);
+                }
+                PreparationRecipeBadge.draw(material.recipe);
+            }
+        }
+
+        @Override
+        @SideOnly(Side.CLIENT)
+        public RichTooltip getItemTooltip() {
+            PreparationLayout.Cell material = grid.material(cell);
+            ItemStack result = material == null || material.recipe == null ? null : material.recipe.getResult();
+            if (result == null) return super.getItemTooltip();
+            if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
+            materialTooltip.result(result);
+            return materialTooltip;
         }
     }
 
-    private static final class PackedGrid extends ParentWidget<PackedGrid> {
+    static final class PackedGrid extends ParentWidget<PackedGrid> {
+        private final PreparationContainer container;
         private final PreparationStock stock;
-        private final ItemSlot[] slots = new ItemSlot[PreparationStock.SIZE];
-        private final int[] previousCells = new int[PreparationStock.SIZE];
-        private final int[] cells = new int[PreparationStock.SIZE];
-        private List<PreparationLayout.Page> pages = Collections.emptyList();
+        private final ItemSlot[] slots = new ItemSlot[PreparationStock.PAGE_SIZE];
+        private final boolean[] pending = new boolean[PreparationStock.SIZE];
+        private List<PreparationLayout.Cell[]> pages = Collections.emptyList();
         private List<BookmarkItem> ingredients;
-        private PreparationLayout.Page visiblePage;
+        private PreparationLayout.Cell[] visiblePage;
+        private long stockVersion = -1;
         private long revision = -1;
         private int page;
 
         PackedGrid(PreparationContainer container) {
+            this.container = container;
             stock = container.stock;
-            Arrays.fill(previousCells, -1);
             for (int i = 0; i < slots.length; i++) {
                 ModularSlot slot = new ModularSlot(container.stagedInventory, i).canPut(false).canDragInto(false);
                 slot.setEnabled(false);
-                slots[i] = new TintedSlot().slot(slot).pos(0, 0);
+                slots[i] = new TintedSlot(this, i).slot(slot)
+                        .pos(i % PreparationLayout.COLUMNS * 18, i / PreparationLayout.COLUMNS * 18);
                 slots[i].setEnabled(false);
                 child(slots[i]);
             }
@@ -215,6 +251,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             return (page + 1) + "/" + Math.max(1, pages.size());
         }
 
+        @SideOnly(Side.CLIENT)
         boolean movePage(int direction) {
             int next = page + direction;
             if (next < 0 || next >= pages.size()) return false;
@@ -227,46 +264,107 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @SideOnly(Side.CLIENT)
         public void onUpdate() {
             super.onUpdate();
+            PreparationScreen screen = (PreparationScreen) getScreen().getScreenWrapper().getGuiScreen();
+            screen.storage = this;
+            stockVersion = PreparationClient.syncStock(stock, stockVersion);
             List<BookmarkItem> activeIngredients = PreparationClient.recipeIngredients(stock);
             // Keep the same physical slots under the pointer throughout a click or shift-drag.
             boolean canRepack = !Mouse.isButtonDown(0) && !Mouse.isButtonDown(1);
             if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients)) {
                 ingredients = activeIngredients;
                 revision = stock.revision;
-                pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients);
+                pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients,
+                        PreparationClient.takenIngredients());
                 page = Math.min(page, pages.size() - 1);
             }
             showPage(pages.get(page));
         }
 
-        private void showPage(PreparationLayout.Page next) {
-            if (visiblePage == next) return;
+        @SideOnly(Side.CLIENT)
+        private void showPage(PreparationLayout.Cell[] next) {
             visiblePage = next;
-            Arrays.fill(cells, -1);
-            for (int cell = 0; cell < next.slots.length; cell++) {
-                int slot = next.slots[cell];
-                if (slot >= 0) cells[slot] = cell;
-            }
             for (int i = 0; i < slots.length; i++) {
-                int cell = cells[i];
-                int oldCell = previousCells[i];
-                if (cell == oldCell) continue;
-                ItemSlot slot = slots[i];
-                if (cell >= 0) slot.pos(cell % PreparationLayout.COLUMNS * 18, cell / PreparationLayout.COLUMNS * 18);
-                if ((cell >= 0) != (oldCell >= 0)) {
-                    slot.setEnabled(cell >= 0);
-                    slot.getSyncHandler().setEnabled(cell >= 0, true);
+                PreparationLayout.Cell cell = next[i];
+                slots[i].setEnabled(cell != null);
+                ItemStack source = cell == null ? null : source(cell);
+                ItemStack previous = container.stagedView.getStackInSlot(i);
+                int amount = source == null ? 0 : Math.min(cell.amount, source.stackSize);
+                if (amount == 0) {
+                    if (previous != null) container.stagedView.setInventorySlotContents(i, null);
+                } else if (!StockMoves.sameItem(previous, source) || previous.stackSize != amount) {
+                    container.stagedView.setInventorySlotContents(i, StockMoves.copyWithCount(source, amount));
                 }
-                previousCells[i] = cell;
             }
         }
 
-        @Override
+        PreparationLayout.Cell material(int cell) {
+            return visiblePage == null ? null : visiblePage[cell];
+        }
+
+        ItemStack source(PreparationLayout.Cell cell) {
+            if (cell.source < 0) return null;
+            ItemStack current = stock.items.getStackInSlot(cell.source);
+            return StockMoves.sameItem(cell.stack, current) ? current : null;
+        }
+
         @SideOnly(Side.CLIENT)
-        public void draw(ModularGuiContext context, WidgetThemeEntry<?> theme) {
-            super.draw(context, theme);
-            if (visiblePage == null) return;
-            PreparationRecipeBadge.draw(visiblePage.recipes);
+        void take(int index, int mode, int button, int limit) {
+            if (mode < 0 || mode == 3 || mode > 4 || !PreparationClient.available()) return;
+            PreparationLayout.Cell cell = material(index);
+            ItemStack stack = cell == null ? null : source(cell);
+            if (stack == null || cell.amount == 0) return;
+            int amount = Math.min(limit, Math.min(stack.stackSize, cell.amount));
+            List<BookmarkItem> recipeDefinition = ingredients;
+            request(cell.source, stack, amount, mode, button, count -> credit(recipeDefinition, cell, count));
+        }
+
+        @SideOnly(Side.CLIENT)
+        void collect(ItemStack held) {
+            if (held == null || visiblePage == null || !PreparationClient.available()) return;
+            int room = StockMoves.limit(held) - held.stackSize;
+            if (room <= 0) return;
+            Map<Integer, List<PreparationLayout.Cell>> bySource = new LinkedHashMap<>();
+            for (PreparationLayout.Cell cell : visiblePage) {
+                if (cell != null && cell.amount > 0 && StockMoves.sameItem(held, source(cell))) {
+                    bySource.computeIfAbsent(cell.source, key -> new ArrayList<>()).add(cell);
+                }
+            }
+            List<BookmarkItem> recipeDefinition = ingredients;
+            for (List<PreparationLayout.Cell> cells : bySource.values()) {
+                PreparationLayout.Cell first = cells.get(0);
+                ItemStack stack = source(first);
+                int displayed = cells.stream().mapToInt(cell -> cell.amount).sum();
+                int amount = Math.min(room, Math.min(displayed, stack.stackSize));
+                if (request(first.source, stack, amount, 6, 0, count -> {
+                    for (PreparationLayout.Cell cell : cells) {
+                        int used = Math.min(cell.amount, count);
+                        credit(recipeDefinition, cell, used);
+                        count -= used;
+                        if (count == 0) break;
+                    }
+                })) {
+                    room -= amount;
+                    if (room == 0) break;
+                }
+            }
+        }
+
+        @SideOnly(Side.CLIENT)
+        private boolean request(int source, ItemStack stack, int amount, int mode, int button, IntConsumer complete) {
+            if (pending[source]) return false;
+            pending[source] = PreparationClient.takeStock(container.windowId, source, stack, amount, mode, button,
+                    count -> {
+                        pending[source] = false;
+                        if (count > 0) complete.accept(count);
+                    });
+            return pending[source];
+        }
+
+        @SideOnly(Side.CLIENT)
+        private void credit(List<BookmarkItem> recipeDefinition, PreparationLayout.Cell cell, int count) {
+            if (count <= 0) return;
+            cell.amount -= count;
+            PreparationClient.noteTaken(recipeDefinition, cell.recipe, cell.stack, count);
         }
     }
 }

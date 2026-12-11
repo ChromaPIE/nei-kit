@@ -16,7 +16,7 @@ Open **Mods → NEI Kit → Config** or run `/neikit` in a world. Changes apply 
 
 Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 vanilla chests to unlock 27 slots each. Ctrl-click the chest button to cycle between preparation first, inventory first, and inventory only.
 
-Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials for the active tree are grouped by recipe, with the crafting environment shown on each row's output icon. Green and yellow slots indicate whether the area and your inventory together cover the required quantity.
+Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials run across the grid in recipe order, with a crafting environment badge on each stack. Shared ingredients are split by recipe. Hover over a material to see its recipe output above the item tooltip. Green and yellow slots indicate whether the area and your inventory together cover the required quantity.
 
 Click **Take** to bring the active tree's currently craftable materials into your inventory. Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to also drop the overflow. Use the NEI workbench recipe's transfer button to fill the crafting grid from both inventories, or use `Shift+C` to craft. Closing the area returns the grid contents to your inventory and drops any overflow.
 
@@ -59,6 +59,8 @@ Use **Recipe tabs** in the config screen to pin categories to the left in your c
 ## Build and license
 
 Run `./gradlew build` with JDK 25 and a Java 8 toolchain. On Windows, use `gradlew.bat build`. The mod JAR is in `build/libs/`. [MIT license](LICENSE)
+
+Run `./gradlew -PtestInstance runObfClient` to launch the release build with the test mods in `run/test-instance/`.
 
 ## AI Usage Disclosure
 

@@ -1,0 +1,120 @@
+def instanceDirectory = layout.projectDirectory.dir('run/test-instance')
+
+repositories {
+    maven {
+        url = 'https://cursemaven.com'
+        content { includeModule 'curse.maven', 'industrial-craft-242638' }
+    }
+    maven {
+        url = 'https://mvn.falsepattern.com/releases'
+        content {
+            includeModule 'com.falsepattern', 'chunkapi-mc1.7.10'
+            includeModule 'com.falsepattern', 'endlessids-mc1.7.10'
+            includeModule 'com.falsepattern', 'falsepatternlib-mc1.7.10'
+        }
+    }
+    maven {
+        url = 'https://libraries.minecraft.net'
+        content { includeModule 'com.mojang', 'brigadier' }
+    }
+    maven {
+        url = 'https://maven.wagyourtail.xyz/releases'
+        content { includeModule 'xyz.wagyourtail.jvmdowngrader', 'jvmdowngrader-java-api' }
+    }
+    ivy {
+        name = 'StorageReleases'
+        url = 'https://github.com'
+        patternLayout {
+            artifact '[organisation]/[module]/releases/download/[revision]/[artifact]-[revision].[ext]'
+        }
+        metadataSources { artifact() }
+        content {
+            includeModule 'liansishen', 'TomsStorageNH'
+            includeModule 'LITW-Refined', 'EZStorage'
+        }
+    }
+    ivy {
+        name = 'EZStorageAutocraftingReleases'
+        url = 'https://github.com'
+        patternLayout {
+            artifact '[organisation]/[module]/releases/download/v[revision]/[artifact]-[revision].[ext]'
+        }
+        metadataSources { artifact() }
+        content { includeModule 'DomenicWalther', 'EZStorage-NEI-Autocrafting' }
+    }
+}
+
+configurations {
+    localTestMods {
+        canBeConsumed = false
+        canBeResolved = false
+    }
+    localTestLibraries {
+        canBeConsumed = false
+    }
+    obfuscatedRuntimeClasspath.extendsFrom localTestMods
+}
+
+dependencies {
+    // Use release jars so the game exercises the same mappings as a modpack.
+    def gtnh = 'com.github.GTNewHorizons:'
+    [
+        "${gtnh}NotEnoughItems:2.8.176-GTNH",
+        "${gtnh}CodeChickenCore:1.4.24",
+        "${gtnh}GTNHLib:0.11.58",
+        "${gtnh}GTNHExtLib:1.0.6",
+        "${gtnh}ModularUI2:2.3.92-1.7.10",
+        "${gtnh}MouseTweaks:2.6.0-GTNH",
+        "${gtnh}Backhand:1.8.18",
+        "${gtnh}GT5-Unofficial:5.09.54.277",
+        "${gtnh}StructureLib:1.4.47",
+        "${gtnh}ModularUI:1.3.4",
+        "${gtnh}Postea:1.2.9",
+        "${gtnh}Applied-Energistics-2-Unofficial:rv3-beta-1104-GTNH",
+        "${gtnh}waila:1.19.34",
+        "${gtnh}TinkersConstruct:1.14.124-GTNH",
+        "${gtnh}Mantle:0.5.4",
+        'io.github.legacymoddingmc:unimixins:0.3.1',
+        'curse.maven:industrial-craft-242638:6833054',
+        'com.falsepattern:chunkapi-mc1.7.10:0.8.4',
+        'com.falsepattern:endlessids-mc1.7.10:1.7.4',
+        'com.falsepattern:falsepatternlib-mc1.7.10:1.12.2'
+    ].each { localTestMods(it) }
+
+    localTestMods('liansishen:TomsStorageNH:0.2.6') {
+        artifact { name = 'tomsstorage'; type = 'jar' }
+    }
+    localTestMods('LITW-Refined:EZStorage:1.8.5') {
+        artifact { name = 'ezstorage'; type = 'jar' }
+    }
+    localTestMods('DomenicWalther:EZStorage-NEI-Autocrafting:0.3.5') {
+        artifact { name = 'ezstorageneibookmarks'; type = 'jar' }
+    }
+
+    // GregTech's core plugin can initialize GTNHLib before its dependency loader runs.
+    [
+        'it.unimi.dsi:fastutil:8.5.18',
+        'org.joml:joml:1.10.8',
+        'com.mojang:brigadier:1.0.18',
+        'com.github.GTNewHorizons:DataFixerUpper-J8:10.0.21-2:preshadow',
+        'xyz.wagyourtail.jvmdowngrader:jvmdowngrader-java-api:2.0.1:downgraded-8',
+        'org.ow2.asm:asm:9.8',
+        'org.ow2.asm:asm-analysis:9.8',
+        'org.ow2.asm:asm-commons:9.8',
+        'org.ow2.asm:asm-tree:9.8',
+        'org.ow2.asm:asm-util:9.8'
+    ].each { localTestLibraries(it) }
+}
+
+tasks.named('prepareObfModsFolder') {
+    into instanceDirectory.dir('mods')
+}
+
+tasks.named('runObfClient') {
+    workingDir = instanceDirectory.asFile
+    maxHeapSize = '4G'
+    classpath configurations.localTestLibraries
+    doFirst {
+        classpath = files(classpath.files.findAll { !it.name.startsWith('asm-debug-all-') })
+    }
+}

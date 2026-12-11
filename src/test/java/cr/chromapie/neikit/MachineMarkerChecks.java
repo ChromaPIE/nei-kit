@@ -43,6 +43,7 @@ import codechicken.nei.recipe.chain.RecipeChainMath;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.ReflectionHelper;
+import cr.chromapie.neikit.preparation.PreparationLayoutChecks;
 import io.netty.buffer.ByteBuf;
 
 public final class MachineMarkerChecks {
@@ -108,6 +109,7 @@ public final class MachineMarkerChecks {
         checkCraftableMaterialPull();
         checkStagedReadiness();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
+        PreparationLayoutChecks.run();
     }
 
     public static final class NeiTestAccess implements IClassTransformer {

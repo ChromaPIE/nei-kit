@@ -95,6 +95,7 @@ neikit.preparation.fill=填满
 neikit.preparation.fill.tooltip=将材料填充至物品栏
 neikit.preparation.empty=清空
 neikit.preparation.empty.tooltip=清空备料区。溢出物品栏的物品将被丢出
+neikit.preparation.material_for=%s的制作材料
 neikit.preparation.added=已将 %s 件物品移入备料区。
 neikit.preparation.added.one=已将 1 件物品移入备料区。
 neikit.preparation.request_too_large=部分物品数据过大，无法转移。

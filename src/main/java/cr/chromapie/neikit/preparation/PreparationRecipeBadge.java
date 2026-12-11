@@ -1,6 +1,5 @@
 package cr.chromapie.neikit.preparation;
 
-import net.minecraft.client.gui.Gui;
 import net.minecraft.item.ItemStack;
 
 import org.lwjgl.opengl.GL11;
@@ -21,28 +20,20 @@ final class PreparationRecipeBadge {
 
     private PreparationRecipeBadge() {}
 
-    static void draw(RecipeId[] recipes) {
+    static void draw(RecipeId recipe) {
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         try {
-            for (int row = 0; row < recipes.length; row++) {
-                RecipeId recipe = recipes[row];
-                if (recipe == null) continue;
-                int y = row * 18;
-                Gui.drawRect(0, y, 18, y + 18, 0xFF70778A);
-                ItemStack result = recipe.getResult();
-                if (result != null) drawItem(1, y + 1, result);
-                drawEnvironment(GuiRecipeTab.getHandlerInfo(recipe.getHandlerName(), null), y);
-            }
+            drawEnvironment(GuiRecipeTab.getHandlerInfo(recipe.getHandlerName(), null));
         } finally {
             GL11.glPopAttrib();
         }
     }
 
-    private static void drawEnvironment(HandlerInfo info, int y) {
+    private static void drawEnvironment(HandlerInfo info) {
         GL11.glPushMatrix();
         try {
-            GL11.glTranslatef(8, y, 40);
-            GL11.glScalef(0.6F, 0.6F, 1);
+            GL11.glTranslatef(9, 0, 150);
+            GL11.glScalef(0.5F, 0.5F, 1);
             GL11.glColor4f(1, 1, 1, 1);
             if (info == null || !info.hasImageOrItem()) {
                 CRAFTING.draw(0, 0);

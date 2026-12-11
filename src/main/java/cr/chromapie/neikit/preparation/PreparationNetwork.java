@@ -10,8 +10,8 @@ import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.PacketBuffer;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
 
-import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizon.gtnhlib.network.base.IPacket;
 import com.gtnewhorizon.gtnhlib.network.base.NetworkChannel;
 import cpw.mods.fml.relauncher.Side;
@@ -19,7 +19,7 @@ import cpw.mods.fml.relauncher.SideOnly;
 import io.netty.buffer.Unpooled;
 
 public final class PreparationNetwork {
-    static final String NAME = "neikit:prep";
+    static final String NAME = "neikit:prep2";
     private static final int STOCK_BATCH = 16;
     private static final int CLIENT_PAYLOAD_LIMIT = 32766;
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
@@ -33,6 +33,7 @@ public final class PreparationNetwork {
         CHANNEL.toClient(new Stock());
         CHANNEL.toClient(new WorkbenchResult());
         CHANNEL.toServer(new Take());
+        CHANNEL.toClient(new TakeResult());
     }
 
     static boolean send(IPacket packet) {
@@ -144,30 +145,39 @@ public final class PreparationNetwork {
 
     public static final class Take implements IPacket {
         private int window;
-        private int slot;
+        private int requestId;
+        private int source;
         private ItemStack expected;
-        private int count;
+        private int amount;
+        private int mode;
+        private int button;
 
         public Take() {}
 
-        Take(int window, int slot, ItemStack expected, int count) {
+        Take(int window, int requestId, int source, ItemStack expected, int amount, int mode, int button) {
             this.window = window;
-            this.slot = slot;
+            this.requestId = requestId;
+            this.source = source;
             this.expected = expected;
-            this.count = Math.min(count, StockMoves.limit(expected));
+            this.amount = amount;
+            this.mode = mode;
+            this.button = button;
         }
 
         @Override
         public void encode(PacketBuffer buf) throws IOException {
-            buf.writeByte(window).writeShort(slot).writeByte(count);
+            buf.writeByte(window).writeInt(requestId).writeShort(source).writeByte(amount).writeByte(mode).writeByte(button);
             buf.writeItemStackToBuffer(expected);
         }
 
         @Override
         public void decode(PacketBuffer buf) throws IOException {
             window = buf.readUnsignedByte();
-            slot = buf.readUnsignedShort();
-            count = buf.readUnsignedByte();
+            requestId = buf.readInt();
+            source = buf.readUnsignedShort();
+            amount = buf.readUnsignedByte();
+            mode = buf.readUnsignedByte();
+            button = buf.readUnsignedByte();
             expected = buf.readItemStackFromBuffer();
         }
 
@@ -175,16 +185,53 @@ public final class PreparationNetwork {
         public IPacket executeServer(NetHandlerPlayServer handler) {
             EntityPlayerMP player = handler.playerEntity;
             Container open = player.openContainer;
-            if (!(open instanceof PreparationContainer) || window != open.windowId || count == 0
-                    || slot >= open.inventorySlots.size() || !player.isEntityAlive()
-                    || !open.isPlayerNotUsingContainer(player) || player.inventory.getItemStack() != null) return null;
-            PreparationContainer container = (PreparationContainer) open;
-            ModularSlot source = container.stagedSlot(container.getSlot(slot));
-            if (source != null && source.func_111238_b() && StockMoves.sameItem(source.getStack(), expected)
-                    && container.stock.transferSlotToPlayer(player, source.getSlotIndex(), count, false) > 0) {
-                container.detectAndSendChanges();
-                container.stock.sync(player);
+            int taken = 0;
+            if (open instanceof PreparationContainer && window == open.windowId && source < PreparationStock.SIZE
+                    && player.isEntityAlive() && open.canInteractWith(player) && open.isPlayerNotUsingContainer(player)) {
+                PreparationContainer container = (PreparationContainer) open;
+                taken = container.stock.takeSlice(player, source, expected, amount, mode, button);
             }
+            CHANNEL.sendTo(new TakeResult(window, requestId, taken), player);
+            if (taken > 0) {
+                open.detectAndSendChanges();
+                if (mode == 0 || mode == 6) {
+                    player.playerNetServerHandler.sendPacket(new S2FPacketSetSlot(-1, -1, player.inventory.getItemStack()));
+                }
+                ((PreparationContainer) open).stock.sync(player);
+            }
+            return null;
+        }
+    }
+
+    public static final class TakeResult implements IPacket {
+        private int window;
+        private int requestId;
+        private int count;
+
+        public TakeResult() {}
+
+        private TakeResult(int window, int requestId, int count) {
+            this.window = window;
+            this.requestId = requestId;
+            this.count = count;
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) {
+            buf.writeByte(window).writeInt(requestId).writeByte(count);
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) {
+            window = buf.readUnsignedByte();
+            requestId = buf.readInt();
+            count = buf.readUnsignedByte();
+        }
+
+        @Override
+        @SideOnly(Side.CLIENT)
+        public IPacket executeClient(NetHandlerPlayClient handler) {
+            PreparationClient.taken(handler, window, requestId, count);
             return null;
         }
     }
