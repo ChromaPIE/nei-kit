@@ -49,8 +49,8 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         this.result = result;
         heading.clearText();
         heading.add(new ItemDrawable(StockMoves.copyWithCount(result, 1)).asIcon().size(12).marginRight(3));
-        heading.add(IKey.lang("neikit.preparation.material_for",
-                EnumChatFormatting.getTextWithoutFormattingCodes(result.getDisplayName())));
+        String name = EnumChatFormatting.getTextWithoutFormattingCodes(result.getDisplayName());
+        heading.add(IKey.lang("neikit.preparation.material_for", EnumChatFormatting.AQUA + name + EnumChatFormatting.WHITE));
     }
 
     @Override
