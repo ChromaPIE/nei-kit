@@ -12,6 +12,7 @@ import net.minecraft.util.EnumChatFormatting;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 
+import com.cleanroommc.modularui.api.drawable.IDrawable;
 import com.cleanroommc.modularui.api.drawable.IKey;
 import com.cleanroommc.modularui.api.drawable.ITextLine;
 import com.cleanroommc.modularui.api.widget.IWidget;
@@ -26,10 +27,14 @@ import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import cr.chromapie.neikit.RecipeMachines;
+import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 
 @SideOnly(Side.CLIENT)
 public final class PreparationMaterialTooltip extends RichTooltip {
     private static final String KEY = "neikit.preparation.";
+    private static final int SKY_BLUE = 0xFF87CEEB;
+    // Give text-only rows the same vertical centering as rows with an inline icon.
+    private static final IDrawable ROW_SPACER = IDrawable.EMPTY.asIcon().size(1, PreparationIcons.ICON_SIZE);
     private static final int SCREEN_PADDING = 7;
     private static final int BOX_SPACING = 9;
     private static final int FRAME_PADDING = 4;
@@ -38,7 +43,7 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     private List<ITextLine> headingLines;
     private PreparationReadiness.Step step;
     private long missingMaterial;
-    private long missingTotal;
+    private MaterialStatus materialStatus;
     private Rectangle headingArea;
 
     PreparationMaterialTooltip(ItemSlot slot) {
@@ -47,25 +52,43 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         tooltipBuilder(tooltip -> slot.buildTooltip(slot.getSlot().getStack(), tooltip));
     }
 
-    void material(PreparationReadiness.Step step, long missing) {
-        if (this.step == step && missingMaterial == missing && missingTotal == step.missingTotal) return;
+    void material(PreparationReadiness.Step step, String variant) {
+        long missing = step.missing(variant);
+        MaterialStatus status = step.materialStatus(variant);
+        if (this.step == step && missingMaterial == missing && materialStatus == status) return;
         this.step = step;
         missingMaterial = missing;
-        missingTotal = step.missingTotal;
+        materialStatus = status;
         String handler = step.recipe.getHandlerName();
         heading.clearText();
-        heading.addLine(status(missingMaterial));
-        heading.addLine(IKey.lang(KEY + "materials", status(missingTotal)));
-        heading.add(PreparationIcons.environment(handler)).space();
-        heading.add(IKey.str(RecipeMachines.title(handler)).color(PreparationIcons.SKY_BLUE).shadow(false).asTextIcon());
+        heading.add(ingredientStatus(missing)).addLine(ROW_SPACER);
+        heading.add(producerStatus(status)).addLine(ROW_SPACER);
+        heading.add(PreparationIcons.environment(handler)).space().add(skyBlueName(RecipeMachines.title(handler)));
         heading.addLine(IKey.lang(KEY + "recipe_material"));
-        heading.add(IKey.lang(KEY + "used_for")).space().add(PreparationIcons.item(step.result, true));
+        heading.add(IKey.lang(KEY + "used_for")).space().add(PreparationIcons.item(step.result)).space();
+        heading.add(skyBlueName(EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName())));
     }
 
-    private static IKey status(long missing) {
-        if (missing == 0) return IKey.lang(KEY + "ready").style(EnumChatFormatting.GREEN);
-        return IKey.lang(KEY + "missing", IKey.lang(KEY + "not_ready").style(EnumChatFormatting.YELLOW),
-                IKey.str(Long.toString(missing)).style(EnumChatFormatting.YELLOW));
+    private static IKey ingredientStatus(long missing) {
+        if (missing == 0) return readiness(true);
+        IKey count = IKey.str(Long.toString(missing)).style(EnumChatFormatting.YELLOW);
+        return IKey.lang(KEY + "missing", readiness(false), count);
+    }
+
+    private static IKey producerStatus(MaterialStatus status) {
+        if (status == MaterialStatus.BASE) {
+            return IKey.lang(KEY + "base_material").style(EnumChatFormatting.WHITE, EnumChatFormatting.BOLD);
+        }
+        return IKey.lang(KEY + "materials", readiness(status == MaterialStatus.READY));
+    }
+
+    private static IKey readiness(boolean ready) {
+        return ready ? IKey.lang(KEY + "ready").style(EnumChatFormatting.GREEN)
+                : IKey.lang(KEY + "not_ready").style(EnumChatFormatting.YELLOW);
+    }
+
+    private static IDrawable skyBlueName(String text) {
+        return IKey.str(text).color(SKY_BLUE).shadow(false).asTextIcon();
     }
 
     @Override

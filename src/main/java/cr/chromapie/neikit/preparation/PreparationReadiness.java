@@ -52,8 +52,6 @@ final class PreparationReadiness {
             definitionRevision = treeRevision;
             List<BookmarkItem> chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
             demand = new Demand(chain, active.collapsedRecipes);
-            demand.initialItems.clear();
-            demand.refresh();
             List<BookmarkItem> updated = new ArrayList<>();
             for (BookmarkItem item : demand.recipeIngredients) {
                 if (item.getMultiplier() > 0) updated.add(item.copy());
@@ -130,11 +128,14 @@ final class PreparationReadiness {
         return CraftableMaterialPull.select(grid.createRecipeChainMath(groupId), player, staged);
     }
 
+    enum MaterialStatus { BASE, READY, MISSING }
+
     static final class Step {
         final RecipeId recipe;
         final ItemStack result;
+        private final Map<String, Step> producers = new HashMap<>();
         private final Map<String, Long> shortages = new HashMap<>();
-        long missingTotal;
+        private boolean shortOfMaterials;
 
         Step(RecipeId recipe, ItemStack output) {
             this.recipe = recipe;
@@ -144,12 +145,12 @@ final class PreparationReadiness {
 
         void reset() {
             shortages.clear();
-            missingTotal = 0;
+            shortOfMaterials = false;
         }
 
         void record(BookmarkItem input, long amount) {
             long count = input.getStackSize(amount);
-            missingTotal += count;
+            if (count > 0) shortOfMaterials = true;
             for (String variant : input.permutations.keySet()) {
                 shortages.merge(variant, count, Long::sum);
             }
@@ -157,6 +158,12 @@ final class PreparationReadiness {
 
         long missing(String variant) {
             return shortages.getOrDefault(variant, 0L);
+        }
+
+        MaterialStatus materialStatus(String variant) {
+            Step producer = producers.get(variant);
+            if (producer == null) return MaterialStatus.BASE;
+            return producer.shortOfMaterials ? MaterialStatus.MISSING : MaterialStatus.READY;
         }
 
         int color(String variant) {
@@ -177,6 +184,17 @@ final class PreparationReadiness {
                     steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack));
                 }
             }
+            // Keep the tree's producer links even when stock covers an entire intermediate step.
+            initialItems.clear();
+            refresh();
+            preferredItems.forEach((input, output) -> {
+                Step consumer = steps.get(input.recipeId);
+                if (consumer == null) return;
+                Step producer = steps.get(output.recipeId);
+                for (String variant : output.permutations.keySet()) {
+                    if (input.permutations.containsKey(variant)) consumer.producers.put(variant, producer);
+                }
+            });
         }
 
         void count(ItemStackAmount combined) {

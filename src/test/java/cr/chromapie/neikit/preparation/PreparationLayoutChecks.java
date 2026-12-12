@@ -14,9 +14,9 @@ import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
-import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
+import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Step;
 
 public final class PreparationLayoutChecks {
@@ -108,7 +108,7 @@ public final class PreparationLayoutChecks {
                 ingredient(last, iron, 5), ingredient(last, bucket, 1), ingredient(last, coal, 4));
         Demand demand = new Demand(chain, Collections.emptySet());
         ItemStack[] staged = { StockMoves.copyWithCount(iron, 6), coal };
-        Cell[] page = PreparationLayout.build(staged, 27, demand.refresh().recipeIngredients, Collections.emptyList()).get(0);
+        Cell[] page = PreparationLayout.build(staged, 27, demand.recipeIngredients, Collections.emptyList()).get(0);
         ItemStackAmount combined = ItemStackAmount.of(Arrays.asList(staged));
         demand.count(combined);
         Step component = demand.steps.get(page[0].recipe);
@@ -117,15 +117,25 @@ public final class PreparationLayoutChecks {
                 "Shared iron is counted once in NEI's processing order and reported per step");
         check(component.color(page[0].variant) != target.color(page[1].variant),
                 "Two shares of the same physical stack can have different readiness colors");
-        check(target.missing(page[2].variant) == 3 && target.missingTotal == 4,
+        String bucketId = variant(bucket);
+        check(target.missing(page[2].variant) == 3 && target.missing(bucketId) == 1,
                 "The target is short three coal and one uncrafted bucket, excluding the bucket's raw inputs");
+        check(target.materialStatus(page[1].variant) == MaterialStatus.BASE
+                        && target.materialStatus(bucketId) == MaterialStatus.MISSING,
+                "Raw iron and a bucket with missing inputs have distinct statuses within the same step");
+        combined.add(StockMoves.copyWithCount(iron, 2));
+        demand.count(combined);
+        check(target.missing(bucketId) == 1 && target.materialStatus(bucketId) == MaterialStatus.READY
+                        && target.missing(page[2].variant) == 3,
+                "The bucket's inputs are ready even though the bucket and the target's coal are missing");
         combined.add(bucket);
         combined.add(StockMoves.copyWithCount(coal, 3));
         demand.count(combined);
-        check(target.missingTotal == 0 && component.missingTotal == 0 && component.color(page[0].variant) == 0,
-                "Inventory changes clear stale shortages and remove demand for already owned intermediates");
+        check(target.missing(bucketId) == 0 && target.materialStatus(bucketId) == MaterialStatus.READY
+                        && target.missing(page[2].variant) == 0 && component.color(page[0].variant) == 0,
+                "An owned intermediate keeps its recipe link when its inputs are no longer needed");
         demand.count(ItemStackAmount.of(Arrays.asList(staged)));
-        check(target.missingTotal == 4 && component.missingTotal == 2,
+        check(target.materialStatus(bucketId) == MaterialStatus.MISSING && component.missing(page[0].variant) == 2,
                 "Consuming inventory restores shortages without accumulating the previous calculation");
     }
 
@@ -137,13 +147,19 @@ public final class PreparationLayoutChecks {
         Map<String, ItemStack> fuels = new HashMap<>(BookmarkItem.Builder.generatePermutations(coal));
         fuels.putAll(BookmarkItem.Builder.generatePermutations(charcoal));
         BookmarkItem fuel = BookmarkItem.builder(ingredient(recipe, coal, 6)).permutations(fuels).build();
-        Demand demand = new Demand(Arrays.asList(result(recipe, torch), fuel), Collections.emptySet());
+        ItemStack log = new ItemStack(Blocks.log);
+        RecipeId kiln = recipe(charcoal, log);
+        Demand demand = new Demand(Arrays.asList(result(recipe, torch), fuel, result(kiln, charcoal),
+                ingredient(kiln, log, 1)), Collections.emptySet());
         ItemStack[] staged = { coal, charcoal };
         demand.count(ItemStackAmount.of(Arrays.asList(staged)));
         Step step = demand.steps.get(recipe);
         Cell[] page = PreparationLayout.build(staged, 27, demand.recipeIngredients, Collections.emptyList()).get(0);
-        check(step.missing(page[0].variant) == 4 && step.missing(page[1].variant) == 4 && step.missingTotal == 4,
-                "Alternative ingredients share one shortage in the step total");
+        check(step.missing(page[0].variant) == 4 && step.missing(page[1].variant) == 4,
+                "Alternative ingredients share the same shortage");
+        check(step.materialStatus(page[0].variant) == MaterialStatus.BASE
+                        && step.materialStatus(page[1].variant) == MaterialStatus.MISSING,
+                "Only charcoal has a production recipe in this tree, even though coal can replace it");
     }
 
     private static void checkSharedIntermediate() {
@@ -158,8 +174,15 @@ public final class PreparationLayoutChecks {
                 result(first, cart), ingredient(first, bucket, 1), result(second, hopper), ingredient(second, bucket, 1),
                 ingredient(second, cart, 1)), Collections.emptySet());
         demand.count(ItemStackAmount.of(Collections.singletonList(iron)));
-        check(demand.steps.get(common).missingTotal == 5,
-                "Two paths to the same intermediate add their shortages before displaying a total");
+        check(demand.steps.get(common).missing(variant(iron)) == 5,
+                "Two paths to the same intermediate share the available iron");
+        check(demand.steps.get(first).materialStatus(variant(bucket)) == MaterialStatus.MISSING
+                        && demand.steps.get(second).materialStatus(variant(bucket)) == MaterialStatus.MISSING,
+                "Both consumers report the same producer's readiness");
+        demand.count(ItemStackAmount.of(Collections.singletonList(StockMoves.copyWithCount(iron, 6))));
+        check(demand.steps.get(second).materialStatus(variant(bucket)) == MaterialStatus.READY
+                        && demand.steps.get(second).materialStatus(variant(cart)) == MaterialStatus.MISSING,
+                "A step reports the readiness of its direct inputs even when deeper inputs are ready");
     }
 
     private static void checkFluidContainers() {
@@ -170,8 +193,8 @@ public final class PreparationLayoutChecks {
         Demand demand = new Demand(Arrays.asList(result(recipe, output), input), Collections.emptySet());
         demand.count(ItemStackAmount.of(Collections.singletonList(water)));
         Step step = demand.steps.get(recipe);
-        check(input.fluidCellAmount == 1000 && step.missingTotal == 2 && step.missing(input.permutations.keySet()
-                .iterator().next()) == 2, "Missing water buckets are counted as containers instead of millibuckets");
+        check(input.fluidCellAmount == 1000 && step.missing(variant(water)) == 2,
+                "Missing water buckets are counted as containers instead of millibuckets");
     }
 
     private static void checkFinalRecipeMaterials() {
@@ -183,16 +206,25 @@ public final class PreparationLayoutChecks {
         RecipeId last = recipe(result, component, tool);
         List<BookmarkItem> chain = Arrays.asList(result(first, component), ingredient(first, iron, 3),
                 result(last, result), ingredient(last, component, 1), ingredient(last, tool, 0));
-        List<BookmarkItem> ingredients = RecipeChainMath.of(chain, Collections.emptySet()).refresh().recipeIngredients;
+        Demand demand = new Demand(chain, Collections.emptySet());
         ItemStack[] stored = { component, tool };
         List<PreparationLayout.Credit> taken = Collections.singletonList(new PreparationLayout.Credit(last, component));
-        Cell[] page = PreparationLayout.build(stored, 27, ingredients, taken).get(0);
+        Cell[] page = PreparationLayout.build(stored, 27, demand.recipeIngredients, taken).get(0);
         check(last.equals(page[0].recipe), "Restaged components keep the target recipe after its share was withdrawn");
         check(last.equals(page[1].recipe), "Nonconsumed inputs belong to the final recipe");
+        demand.count(ItemStackAmount.of(Arrays.asList(stored)));
+        Step target = demand.steps.get(last);
+        check(target.materialStatus(page[0].variant) == MaterialStatus.READY
+                        && target.materialStatus(page[1].variant) == MaterialStatus.BASE,
+                "Only the restaged component has a recipe when both it and a nonconsumed tool are on hand");
     }
 
     private static RecipeId recipe(ItemStack result, ItemStack... inputs) {
         return RecipeId.of(result, "crafting", Arrays.asList(inputs));
+    }
+
+    private static String variant(ItemStack stack) {
+        return BookmarkItem.Builder.generatePermutations(stack).keySet().iterator().next();
     }
 
     private static BookmarkItem ingredient(RecipeId recipe, ItemStack stack, int count) {

@@ -229,7 +229,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             PreparationReadiness.Step step = step(material);
             if (step == null) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
-            materialTooltip.material(step, step.missing(material.variant));
+            materialTooltip.material(step, material.variant);
             return materialTooltip;
         }
     }
