@@ -22,6 +22,7 @@ import com.cleanroommc.modularui.drawable.text.TextRenderer;
 import com.cleanroommc.modularui.screen.RichTooltip;
 import com.cleanroommc.modularui.screen.viewport.GuiContext;
 import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
+import com.cleanroommc.modularui.utils.Alignment;
 import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 
 import cpw.mods.fml.relauncher.Side;
@@ -33,8 +34,8 @@ import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 public final class PreparationMaterialTooltip extends RichTooltip {
     private static final String KEY = "neikit.preparation.";
     private static final int SKY_BLUE = 0xFF87CEEB;
-    // Give text-only rows the same vertical centering as rows with an inline icon.
-    private static final IDrawable ROW_SPACER = IDrawable.EMPTY.asIcon().size(1, PreparationIcons.ICON_SIZE);
+    // The inline gap also gives text-only rows the same height as rows with icons.
+    private static final IDrawable INLINE_GAP = IDrawable.EMPTY.asIcon().size(1, PreparationIcons.ICON_SIZE);
     private static final int SCREEN_PADDING = 7;
     private static final int BOX_SPACING = 9;
     private static final int FRAME_PADDING = 4;
@@ -61,11 +62,11 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         materialStatus = status;
         String handler = step.recipe.getHandlerName();
         heading.clearText();
-        heading.add(ingredientStatus(missing)).addLine(ROW_SPACER);
-        heading.add(producerStatus(status)).addLine(ROW_SPACER);
-        heading.add(PreparationIcons.environment(handler)).space().add(skyBlueName(RecipeMachines.title(handler)));
+        heading.add(ingredientStatus(missing)).addLine(INLINE_GAP);
+        heading.add(producerStatus(status)).addLine(INLINE_GAP);
+        heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
         heading.addLine(IKey.lang(KEY + "recipe_material"));
-        heading.add(IKey.lang(KEY + "used_for")).space().add(PreparationIcons.item(step.result)).space();
+        heading.add(IKey.lang(KEY + "used_for")).add(INLINE_GAP).add(PreparationIcons.item(step.result)).add(INLINE_GAP);
         heading.add(skyBlueName(EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName())));
     }
 
@@ -88,7 +89,8 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     }
 
     private static IDrawable skyBlueName(String text) {
-        return IKey.str(text).color(SKY_BLUE).shadow(false).asTextIcon();
+        // ComposedLine already centers the text icon against the surrounding text.
+        return IKey.str(text).color(SKY_BLUE).shadow(false).alignment(Alignment.TopLeft).asTextIcon();
     }
 
     @Override
