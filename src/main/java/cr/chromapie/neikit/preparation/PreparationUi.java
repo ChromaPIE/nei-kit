@@ -201,13 +201,20 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             int color = PreparationClient.readinessColor(source);
             if (color != 0) GuiDraw.drawRect(1, 1, 16, 16, color);
             super.draw(context, theme);
-            if (source != null && material.recipe != null && getSlot().getStack() != null) {
+            PreparationReadiness.Step step = step(material);
+            if (step != null) {
                 PreparationLayout.Cell previous = cell == 0 ? null : grid.material(cell - 1);
                 if (previous == null || !material.recipe.equals(previous.recipe)) {
                     GuiDraw.drawRect(0, 1, 1, 16, 0xFFDFD6E8);
                 }
-                PreparationRecipeBadge.draw(material.recipe);
+                PreparationRecipeBadge.draw(step.result);
             }
+        }
+
+        @SideOnly(Side.CLIENT)
+        private PreparationReadiness.Step step(PreparationLayout.Cell material) {
+            if (material == null || material.recipe == null || getSlot().getStack() == null) return null;
+            return PreparationClient.step(material.recipe);
         }
 
         @Override
@@ -219,11 +226,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
 
         @SideOnly(Side.CLIENT)
         PreparationMaterialTooltip materialTooltip() {
-            PreparationLayout.Cell material = grid.material(cell);
-            ItemStack result = material == null || material.recipe == null ? null : material.recipe.getResult();
-            if (result == null || getSlot().getStack() == null) return null;
+            PreparationReadiness.Step step = step(grid.material(cell));
+            if (step == null) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
-            materialTooltip.result(result);
+            materialTooltip.result(step.result);
             return materialTooltip;
         }
     }

@@ -3,6 +3,7 @@ package cr.chromapie.neikit.preparation;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -53,7 +54,7 @@ final class PreparationReadiness {
         if (newTree) {
             definitionRevision = treeRevision;
             List<BookmarkItem> chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
-            demand = new Demand(chain, active);
+            demand = new Demand(chain, active.collapsedRecipes);
             demand.initialItems.clear();
             demand.refresh();
             List<BookmarkItem> updated = new ArrayList<>();
@@ -106,6 +107,10 @@ final class PreparationReadiness {
         return colors.getOrDefault(stack, 0);
     }
 
+    Step step(RecipeId recipe) {
+        return demand == null ? null : demand.steps.get(recipe);
+    }
+
     List<BookmarkItem> ingredients(PreparationStock stock) {
         return container != null && container.stock == stock ? ingredients : Collections.emptyList();
     }
@@ -143,12 +148,29 @@ final class PreparationReadiness {
         return CraftableMaterialPull.select(grid.createRecipeChainMath(groupId), player, staged);
     }
 
-    private static final class Demand extends RecipeChainMath {
+    static final class Step {
+        final RecipeId recipe;
+        final ItemStack result;
+
+        Step(RecipeId recipe, ItemStack output) {
+            this.recipe = recipe;
+            ItemStack primary = recipe.getResult();
+            result = StockMoves.copyWithCount(primary == null ? output : primary, 1);
+        }
+    }
+
+    static final class Demand extends RecipeChainMath {
+        final Map<RecipeId, Step> steps = new HashMap<>();
         final Set<String> needed = new HashSet<>();
         final Set<String> incomplete = new HashSet<>();
 
-        Demand(List<BookmarkItem> chain, BookmarkGroup group) {
-            super(chain, group.collapsedRecipes);
+        Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes) {
+            super(chain, collapsedRecipes);
+            for (BookmarkItem output : recipeResults) {
+                if (!output.emptyFactor()) {
+                    steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack));
+                }
+            }
         }
 
         void count(ItemStackAmount combined) {

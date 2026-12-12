@@ -66,7 +66,24 @@ public final class PreparationLayoutChecks {
         check(pages.get(0)[0].amount == 4 && pages.get(0)[1].amount == 7,
                 "Both recipe shares are still visible after the transfer");
         checkFinalRecipeMaterials();
-        System.out.println("11 preparation layout checks passed");
+        checkStepOutputs();
+        System.out.println("13 preparation layout checks passed");
+    }
+
+    private static void checkStepOutputs() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack bucket = new ItemStack(Items.bucket);
+        ItemStack cart = new ItemStack(Items.minecart);
+        RecipeId first = recipe(bucket, iron);
+        RecipeId last = recipe(null, bucket);
+        List<BookmarkItem> chain = Arrays.asList(result(first, iron), result(first, bucket), ingredient(first, iron, 3),
+                result(last, cart), ingredient(last, bucket, 1));
+        PreparationReadiness.Demand demand = new PreparationReadiness.Demand(chain, Collections.emptySet());
+        ItemStack icon = demand.steps.get(first).result;
+        check(StockMoves.sameItem(icon, bucket) && icon.stackSize == 1 && first.getResult().stackSize == 0,
+                "The badge uses one primary output and preserves NEI's recipe identity");
+        check(StockMoves.sameItem(demand.steps.get(last).result, cart),
+                "A recipe without an output in its ID uses the tree's result");
     }
 
     private static void checkFinalRecipeMaterials() {

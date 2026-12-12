@@ -184,6 +184,10 @@ public final class PreparationClient {
         return READINESS.color(stack);
     }
 
+    static PreparationReadiness.Step step(RecipeId recipe) {
+        return READINESS.step(recipe);
+    }
+
     static List<BookmarkItem> recipeIngredients(PreparationStock stock) {
         return READINESS.ingredients(stock);
     }
