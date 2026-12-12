@@ -25,7 +25,7 @@ import codechicken.nei.recipe.HandlerInfo;
 import codechicken.nei.recipe.ICraftingHandler;
 import codechicken.nei.recipe.RecipeCatalysts;
 
-final class RecipeMachines {
+public final class RecipeMachines {
     private final Map<String, Category> categories = new HashMap<>();
     private final Map<String, Set<Category>> aliases = new HashMap<>();
     private int version = -1;
@@ -85,7 +85,7 @@ final class RecipeMachines {
         return ids;
     }
 
-    static String title(String id) {
+    public static String title(String id) {
         // GregTech uses a translation key as the handler ID and caches its NEI title.
         String title = I18n.format(id);
         return EnumChatFormatting.getTextWithoutFormattingCodes(title.equals(id) ? GuiRecipeTab.getHandlerTitle(id) : title);

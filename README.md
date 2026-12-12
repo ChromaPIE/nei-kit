@@ -16,7 +16,9 @@ Open **Mods → NEI Kit → Config** or run `/neikit` in a world. Changes apply 
 
 Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 vanilla chests to unlock 27 slots each. Ctrl-click the chest button to cycle between preparation first, inventory first, and inventory only.
 
-Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials run across the grid in recipe order. Shared ingredients are split by recipe, and each stack shows its step's output in the upper right. Hover over a material to see its recipe output above the item tooltip. Green and yellow slots indicate whether the area and your inventory together cover the required quantity.
+Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials run across the grid in recipe order. Shared ingredients are split by recipe, and each stack shows its step's output in the upper right.
+
+Green slots indicate that the Preparation Area and your inventory together hold enough of that ingredient for the step. Yellow indicates a shortage. Hover over a stack to see how many items are missing for that ingredient and for the whole step, along with the recipe category and output.
 
 Click **Take** to bring the active tree's currently craftable materials into your inventory. Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to also drop the overflow. Use the NEI workbench recipe's transfer button to fill the crafting grid from both inventories, or use `Shift+C` to craft. Closing the area returns the grid contents to your inventory and drops any overflow.
 

@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +24,6 @@ import cr.chromapie.neikit.CraftableMaterialPull;
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
     private static final int SHORT = 0xD4C3A24D;
-    private final Map<ItemStack, Integer> colors = new IdentityHashMap<>();
     private ItemStack[] previousPlayer = new ItemStack[0];
     private PreparationContainer container;
     private BookmarkGrid grid;
@@ -40,7 +38,6 @@ final class PreparationReadiness {
     void update(PreparationContainer current, BookmarkGrid grid, int groupId, long treeRevision) {
         BookmarkGroup active = grid == null ? null : grid.getGroup(groupId);
         if (active == null || active.crafting == null) {
-            colors.clear();
             container = null;
             this.grid = null;
             group = null;
@@ -72,10 +69,7 @@ final class PreparationReadiness {
         }
         boolean newContainer = current != container;
         container = current;
-        if (current == null) {
-            colors.clear();
-            return;
-        }
+        if (current == null) return;
         ItemStack[] player = current.getPlayer().inventory.mainInventory;
         boolean changed = newTree || newContainer || inventoryRevision != current.stock.revision;
         if (previousPlayer.length != player.length) {
@@ -90,21 +84,9 @@ final class PreparationReadiness {
         }
         if (!changed) return;
         inventoryRevision = current.stock.revision;
-        ItemStack[] staged = current.stock.slots();
         ItemStackAmount combined = ItemStackAmount.of(Arrays.asList(player));
-        combined.addAll(Arrays.asList(staged));
+        combined.addAll(Arrays.asList(current.stock.slots()));
         demand.count(combined);
-        colors.clear();
-        for (ItemStack stack : staged) {
-            if (stack == null) continue;
-            Set<String> alternatives = BookmarkItem.of(-1, stack).permutations.keySet();
-            if (!Collections.disjoint(alternatives, demand.incomplete)) colors.put(stack, SHORT);
-            else if (!Collections.disjoint(alternatives, demand.needed)) colors.put(stack, SUFFICIENT);
-        }
-    }
-
-    int color(ItemStack stack) {
-        return colors.getOrDefault(stack, 0);
     }
 
     Step step(RecipeId recipe) {
@@ -151,18 +133,42 @@ final class PreparationReadiness {
     static final class Step {
         final RecipeId recipe;
         final ItemStack result;
+        private final Map<String, Long> shortages = new HashMap<>();
+        long missingTotal;
 
         Step(RecipeId recipe, ItemStack output) {
             this.recipe = recipe;
             ItemStack primary = recipe.getResult();
             result = StockMoves.copyWithCount(primary == null ? output : primary, 1);
         }
+
+        void reset() {
+            shortages.clear();
+            missingTotal = 0;
+        }
+
+        void record(BookmarkItem input, long amount) {
+            long count = input.getStackSize(amount);
+            missingTotal += count;
+            for (String variant : input.permutations.keySet()) {
+                shortages.merge(variant, count, Long::sum);
+            }
+        }
+
+        long missing(String variant) {
+            return shortages.getOrDefault(variant, 0L);
+        }
+
+        int color(String variant) {
+            Long missing = shortages.get(variant);
+            if (missing == null) return 0;
+            return missing > 0 ? SHORT : SUFFICIENT;
+        }
     }
 
     static final class Demand extends RecipeChainMath {
         final Map<RecipeId, Step> steps = new HashMap<>();
-        final Set<String> needed = new HashSet<>();
-        final Set<String> incomplete = new HashSet<>();
+        private final Map<BookmarkItem, Long> outstandingByInput = new IdentityHashMap<>();
 
         Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes) {
             super(chain, collapsedRecipes);
@@ -174,13 +180,14 @@ final class PreparationReadiness {
         }
 
         void count(ItemStackAmount combined) {
-            needed.clear();
-            incomplete.clear();
+            outstandingByInput.clear();
             initialItems.clear();
             for (ItemStack stack : combined.values()) {
                 if (stack != null) initialItems.add(BookmarkItem.of(-1, stack));
             }
             refresh();
+            for (Step step : steps.values()) step.reset();
+            outstandingByInput.forEach((input, amount) -> steps.get(input.recipeId).record(input, amount));
         }
 
         @Override
@@ -202,8 +209,7 @@ final class PreparationReadiness {
         protected void calculationStepTrigger(BookmarkItem input, BookmarkItem producer, long requested,
                 long containers, long inventory, long outstanding, long produced) {
             if (input.type != BookmarkItemType.INGREDIENT || requested <= 0) return;
-            needed.addAll(input.permutations.keySet());
-            if (outstanding > 0) incomplete.addAll(input.permutations.keySet());
+            outstandingByInput.merge(input, producer == null ? produced : outstanding, Long::sum);
         }
     }
 }

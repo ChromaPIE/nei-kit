@@ -180,10 +180,6 @@ public final class PreparationClient {
         READINESS.update(current, grid, groupId, treeRevision);
     }
 
-    static int readinessColor(ItemStack stack) {
-        return READINESS.color(stack);
-    }
-
     static PreparationReadiness.Step step(RecipeId recipe) {
         return READINESS.step(recipe);
     }

@@ -2,19 +2,26 @@ package cr.chromapie.neikit.preparation;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
 
+import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
+import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
+import cr.chromapie.neikit.preparation.PreparationReadiness.Step;
 
 public final class PreparationLayoutChecks {
+    private static int checks;
+
     private PreparationLayoutChecks() {}
 
     public static void run() {
@@ -67,7 +74,11 @@ public final class PreparationLayoutChecks {
                 "Both recipe shares are still visible after the transfer");
         checkFinalRecipeMaterials();
         checkStepOutputs();
-        System.out.println("13 preparation layout checks passed");
+        checkStepShortages();
+        checkAlternatives();
+        checkSharedIntermediate();
+        checkFluidContainers();
+        System.out.println(checks + " preparation checks passed");
     }
 
     private static void checkStepOutputs() {
@@ -76,14 +87,91 @@ public final class PreparationLayoutChecks {
         ItemStack cart = new ItemStack(Items.minecart);
         RecipeId first = recipe(bucket, iron);
         RecipeId last = recipe(null, bucket);
-        List<BookmarkItem> chain = Arrays.asList(result(first, iron), result(first, bucket), ingredient(first, iron, 3),
-                result(last, cart), ingredient(last, bucket, 1));
-        PreparationReadiness.Demand demand = new PreparationReadiness.Demand(chain, Collections.emptySet());
+        List<BookmarkItem> chain = Arrays.asList(result(first, new ItemStack(Items.gold_nugget)), result(first, bucket),
+                ingredient(first, iron, 3), result(last, cart), ingredient(last, bucket, 1));
+        Demand demand = new Demand(chain, Collections.emptySet());
         ItemStack icon = demand.steps.get(first).result;
         check(StockMoves.sameItem(icon, bucket) && icon.stackSize == 1 && first.getResult().stackSize == 0,
                 "The badge uses one primary output and preserves NEI's recipe identity");
         check(StockMoves.sameItem(demand.steps.get(last).result, cart),
                 "A recipe without an output in its ID uses the tree's result");
+    }
+
+    private static void checkStepShortages() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack coal = new ItemStack(Items.coal);
+        ItemStack bucket = new ItemStack(Items.bucket);
+        ItemStack cart = new ItemStack(Items.minecart);
+        RecipeId first = recipe(bucket, iron);
+        RecipeId last = recipe(cart, iron, bucket, coal);
+        List<BookmarkItem> chain = Arrays.asList(result(first, bucket), ingredient(first, iron, 3), result(last, cart),
+                ingredient(last, iron, 5), ingredient(last, bucket, 1), ingredient(last, coal, 4));
+        Demand demand = new Demand(chain, Collections.emptySet());
+        ItemStack[] staged = { StockMoves.copyWithCount(iron, 6), coal };
+        Cell[] page = PreparationLayout.build(staged, 27, demand.refresh().recipeIngredients, Collections.emptyList()).get(0);
+        ItemStackAmount combined = ItemStackAmount.of(Arrays.asList(staged));
+        demand.count(combined);
+        Step component = demand.steps.get(page[0].recipe);
+        Step target = demand.steps.get(page[1].recipe);
+        check(component.missing(page[0].variant) == 2 && target.missing(page[1].variant) == 0,
+                "Shared iron is counted once in NEI's processing order and reported per step");
+        check(component.color(page[0].variant) != target.color(page[1].variant),
+                "Two shares of the same physical stack can have different readiness colors");
+        check(target.missing(page[2].variant) == 3 && target.missingTotal == 4,
+                "The target is short three coal and one uncrafted bucket, excluding the bucket's raw inputs");
+        combined.add(bucket);
+        combined.add(StockMoves.copyWithCount(coal, 3));
+        demand.count(combined);
+        check(target.missingTotal == 0 && component.missingTotal == 0 && component.color(page[0].variant) == 0,
+                "Inventory changes clear stale shortages and remove demand for already owned intermediates");
+        demand.count(ItemStackAmount.of(Arrays.asList(staged)));
+        check(target.missingTotal == 4 && component.missingTotal == 2,
+                "Consuming inventory restores shortages without accumulating the previous calculation");
+    }
+
+    private static void checkAlternatives() {
+        ItemStack coal = new ItemStack(Items.coal);
+        ItemStack charcoal = new ItemStack(Items.coal, 1, 1);
+        ItemStack torch = new ItemStack(Blocks.torch);
+        RecipeId recipe = recipe(torch, coal);
+        Map<String, ItemStack> fuels = new HashMap<>(BookmarkItem.Builder.generatePermutations(coal));
+        fuels.putAll(BookmarkItem.Builder.generatePermutations(charcoal));
+        BookmarkItem fuel = BookmarkItem.builder(ingredient(recipe, coal, 6)).permutations(fuels).build();
+        Demand demand = new Demand(Arrays.asList(result(recipe, torch), fuel), Collections.emptySet());
+        ItemStack[] staged = { coal, charcoal };
+        demand.count(ItemStackAmount.of(Arrays.asList(staged)));
+        Step step = demand.steps.get(recipe);
+        Cell[] page = PreparationLayout.build(staged, 27, demand.recipeIngredients, Collections.emptyList()).get(0);
+        check(step.missing(page[0].variant) == 4 && step.missing(page[1].variant) == 4 && step.missingTotal == 4,
+                "Alternative ingredients share one shortage in the step total");
+    }
+
+    private static void checkSharedIntermediate() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack bucket = new ItemStack(Items.bucket);
+        ItemStack cart = new ItemStack(Items.minecart);
+        ItemStack hopper = new ItemStack(Blocks.hopper);
+        RecipeId common = recipe(bucket, iron);
+        RecipeId first = recipe(cart, bucket);
+        RecipeId second = recipe(hopper, bucket, cart);
+        Demand demand = new Demand(Arrays.asList(result(common, bucket), ingredient(common, iron, 3),
+                result(first, cart), ingredient(first, bucket, 1), result(second, hopper), ingredient(second, bucket, 1),
+                ingredient(second, cart, 1)), Collections.emptySet());
+        demand.count(ItemStackAmount.of(Collections.singletonList(iron)));
+        check(demand.steps.get(common).missingTotal == 5,
+                "Two paths to the same intermediate add their shortages before displaying a total");
+    }
+
+    private static void checkFluidContainers() {
+        ItemStack water = new ItemStack(Items.water_bucket);
+        ItemStack output = new ItemStack(Blocks.ice);
+        RecipeId recipe = recipe(output, water);
+        BookmarkItem input = ingredient(recipe, water, 3);
+        Demand demand = new Demand(Arrays.asList(result(recipe, output), input), Collections.emptySet());
+        demand.count(ItemStackAmount.of(Collections.singletonList(water)));
+        Step step = demand.steps.get(recipe);
+        check(input.fluidCellAmount == 1000 && step.missingTotal == 2 && step.missing(input.permutations.keySet()
+                .iterator().next()) == 2, "Missing water buckets are counted as containers instead of millibuckets");
     }
 
     private static void checkFinalRecipeMaterials() {
@@ -119,5 +207,6 @@ public final class PreparationLayoutChecks {
 
     private static void check(boolean passed, String description) {
         if (!passed) throw new AssertionError(description);
+        checks++;
     }
 }

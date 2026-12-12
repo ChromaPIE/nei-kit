@@ -16,7 +16,6 @@ import com.cleanroommc.modularui.api.drawable.IKey;
 import com.cleanroommc.modularui.api.drawable.ITextLine;
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.drawable.GuiDraw;
-import com.cleanroommc.modularui.drawable.ItemDrawable;
 import com.cleanroommc.modularui.drawable.text.RichText;
 import com.cleanroommc.modularui.drawable.text.TextRenderer;
 import com.cleanroommc.modularui.screen.RichTooltip;
@@ -26,16 +25,20 @@ import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
+import cr.chromapie.neikit.RecipeMachines;
 
 @SideOnly(Side.CLIENT)
 public final class PreparationMaterialTooltip extends RichTooltip {
+    private static final String KEY = "neikit.preparation.";
     private static final int SCREEN_PADDING = 7;
     private static final int BOX_SPACING = 9;
     private static final int FRAME_PADDING = 4;
     private final RichTooltip heading = new RichTooltip();
     private final TextRenderer headingMeasure = new TextRenderer();
     private List<ITextLine> headingLines;
-    private ItemStack result;
+    private PreparationReadiness.Step step;
+    private long missingMaterial;
+    private long missingTotal;
     private Rectangle headingArea;
 
     PreparationMaterialTooltip(ItemSlot slot) {
@@ -44,13 +47,25 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         tooltipBuilder(tooltip -> slot.buildTooltip(slot.getSlot().getStack(), tooltip));
     }
 
-    void result(ItemStack result) {
-        if (this.result == result) return;
-        this.result = result;
+    void material(PreparationReadiness.Step step, long missing) {
+        if (this.step == step && missingMaterial == missing && missingTotal == step.missingTotal) return;
+        this.step = step;
+        missingMaterial = missing;
+        missingTotal = step.missingTotal;
+        String handler = step.recipe.getHandlerName();
         heading.clearText();
-        heading.add(new ItemDrawable(result).asIcon().size(12).marginRight(3));
-        String name = EnumChatFormatting.getTextWithoutFormattingCodes(result.getDisplayName());
-        heading.add(IKey.lang("neikit.preparation.material_for", EnumChatFormatting.AQUA + name + EnumChatFormatting.WHITE));
+        heading.addLine(status(missingMaterial));
+        heading.addLine(IKey.lang(KEY + "materials", status(missingTotal)));
+        heading.add(PreparationIcons.environment(handler)).space();
+        heading.add(IKey.str(RecipeMachines.title(handler)).color(PreparationIcons.SKY_BLUE).shadow(false).asTextIcon());
+        heading.addLine(IKey.lang(KEY + "recipe_material"));
+        heading.add(IKey.lang(KEY + "used_for")).space().add(PreparationIcons.item(step.result, true));
+    }
+
+    private static IKey status(long missing) {
+        if (missing == 0) return IKey.lang(KEY + "ready").style(EnumChatFormatting.GREEN);
+        return IKey.lang(KEY + "missing", IKey.lang(KEY + "not_ready").style(EnumChatFormatting.YELLOW),
+                IKey.str(Long.toString(missing)).style(EnumChatFormatting.YELLOW));
     }
 
     @Override
