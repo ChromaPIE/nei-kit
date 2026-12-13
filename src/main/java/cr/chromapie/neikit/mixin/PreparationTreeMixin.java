@@ -12,7 +12,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 
-import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.ItemPanels;
 import codechicken.nei.KeyManager;
@@ -43,12 +42,12 @@ abstract class PreparationTreeMixin {
         if (!HotkeyEvent.matches(binding) || !KeyManager.isKeyDown(binding)
                 || ItemPanels.bookmarkPanel.getHoveredGroupId(true) != -1) return;
         GuiContainer source = getFirstScreen();
-        if (!PreparationClient.canPull(source) || !grid.isCraftingMode(groupId)) return;
-        if (NEIClientUtils.controlKey() && !NEIClientUtils.shiftKey() && !NEIClientUtils.altKey()) {
-            CraftableMaterialPull.pull(ItemPanels.bookmarkPanel, grid.createRecipeChainMath(groupId), groupId, source,
-                    BookmarkContainerInfo.getBookmarkContainerHandler(source));
+        if (!grid.isCraftingMode(groupId)) return;
+        if (NEIClientUtils.controlKey() && !NEIClientUtils.shiftKey() && !NEIClientUtils.altKey()
+                && CraftableMaterialPull.supports(source)) {
+            CraftableMaterialPull.pull(grid, groupId, source);
             ci.setReturnValue(true);
-        } else {
+        } else if (PreparationClient.canPull(source)) {
             ci.setReturnValue(ItemPanels.bookmarkPanel.pullBookmarkItems(grid.createRecipeChainMath(groupId),
                     NEIClientUtils.shiftKey()));
         }

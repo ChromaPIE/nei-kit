@@ -41,6 +41,9 @@ final class MachineTracker {
     private final List<RecipeMachines.Category> matchingCategories = new ArrayList<>();
     private Set<Block> plainBlocks = Collections.emptySet();
     private Set<String> hiddenCategories = Collections.emptySet();
+    private Set<String> fluidHandlers = Collections.emptySet();
+    MachineFluids fluids = MachineFluids.EMPTY;
+    boolean awaitingFluids;
     private List<Marker> markers = Collections.emptyList();
     private List<InputMarker> inputMarkers = Collections.emptyList();
     private List<Marker> candidates = Collections.emptyList();
@@ -73,13 +76,23 @@ final class MachineTracker {
         ticksUntilScan = 0;
     }
 
-    void tick(Minecraft mc, Plan current) {
-        boolean active = Settings.machineMarkers && current.state == Plan.State.ACTIVE && mc.theWorld != null && mc.thePlayer != null;
+    void tick(Minecraft mc, Plan current, Set<String> preparation, Set<String> pull) {
+        if (!Settings.machineMarkers) current = Plan.NO_TREE;
+        Set<String> handlers = preparation;
+        if (!preparation.containsAll(pull)) {
+            handlers = new HashSet<>(preparation);
+            handlers.addAll(pull);
+        }
+        boolean active = (current.state == Plan.State.ACTIVE || !handlers.isEmpty()) && mc.theWorld != null && mc.thePlayer != null;
         boolean updated = probe.begin(mc, active ? mc.theWorld : null);
-        if (!active) {
+        awaitingFluids = false;
+        if (!probe.available()) handlers = Collections.emptySet();
+        if (handlers.isEmpty()) fluids = MachineFluids.EMPTY;
+        if (!active || current.state != Plan.State.ACTIVE && handlers.isEmpty()) {
             if (world != null) {
                 world = null;
                 plan = null;
+                fluidHandlers = Collections.emptySet();
                 byCategory.clear();
                 byBlock.clear();
                 combinedSteps.clear();
@@ -96,9 +109,11 @@ final class MachineTracker {
         }
         int newRevision = catalog.refresh();
         boolean catalogChanged = catalogRevision != newRevision;
-        boolean stepsChanged = plan != current || catalogChanged;
+        boolean handlersChanged = !handlers.equals(fluidHandlers);
+        fluidHandlers = handlers;
         Set<String> hidden = Settings.manualAssign ? Collections.emptySet() : Settings.hiddenCategories;
-        boolean indexChanged = hiddenCategories != hidden || catalogChanged;
+        boolean indexChanged = hiddenCategories != hidden || catalogChanged || handlersChanged;
+        boolean stepsChanged = plan != current || indexChanged;
         if (stepsChanged) {
             Set<String> previousCategories = new HashSet<>(byCategory.keySet());
             byCategory.clear();
@@ -108,14 +123,17 @@ final class MachineTracker {
             List<Plan.Step> allSteps = new ArrayList<>(current.steps);
             allSteps.addAll(current.blocked);
             for (Plan.Step step : allSteps) {
-                if (catalog.get(step.handlerId) != null) {
+                if (!hidden.contains(step.handlerId) && catalog.get(step.handlerId) != null) {
                     byCategory.computeIfAbsent(step.handlerId, id -> new ArrayList<>()).add(step);
                 }
+            }
+            for (String handler : fluidHandlers) {
+                if (catalog.get(handler) != null) byCategory.putIfAbsent(handler, Collections.emptyList());
             }
             indexChanged |= !previousCategories.equals(byCategory.keySet());
         }
         if (indexChanged) {
-            indexBlocks(hidden);
+            indexBlocks();
         }
         boolean changed = world != mc.theWorld || manual != Settings.manualAssign || radius != Settings.machineRadius
                 || stepsChanged || indexChanged || probeAvailable != probe.available();
@@ -136,6 +154,7 @@ final class MachineTracker {
             markers = Collections.emptyList();
             inputMarkers = Collections.emptyList();
             candidates = Collections.emptyList();
+            fluids = MachineFluids.EMPTY;
             return;
         }
 
@@ -167,9 +186,27 @@ final class MachineTracker {
                 }
             }
         }
-        probe.poll(candidates);
+        awaitingFluids = probe.poll(candidates, pull);
         if (scan || updated) {
             resolveMarkers();
+        }
+        boolean forPull = !pull.isEmpty() && !awaitingFluids;
+        if (!fluidHandlers.isEmpty() && (scan || updated || forPull)) collectFluids(player, forPull);
+    }
+
+    private void collectFluids(EntityPlayer player, boolean forPull) {
+        Map<String, List<MachineSnapshot>> byHandler = new HashMap<>();
+        for (Marker candidate : candidates) {
+            if (candidate.fluidHandlers.isEmpty() || candidate.tile == null || candidate.tile.isInvalid()) continue;
+            MachineSnapshot snapshot = probe.snapshot(candidate.pos, candidate.tile, forPull);
+            if (snapshot == null || !snapshot.formed || !resolved.get(candidate.pos).shape
+                    .inRange(player.posX, player.posY, player.posZ, radius * radius)) continue;
+            for (String handler : candidate.fluidHandlers) {
+                byHandler.computeIfAbsent(handler, key -> new ArrayList<>()).add(snapshot);
+            }
+        }
+        if (!byHandler.equals(fluids.machines)) {
+            fluids = byHandler.isEmpty() ? MachineFluids.EMPTY : new MachineFluids(byHandler);
         }
     }
 
@@ -250,13 +287,10 @@ final class MachineTracker {
         return new Marker(source.pos, source.tile, source.allSteps, visible, statuses, snapshot, shape, inputs);
     }
 
-    private void indexBlocks(Set<String> hidden) {
+    private void indexBlocks() {
         byBlock.clear();
         Set<Block> candidates = new HashSet<>();
         for (String id : byCategory.keySet()) {
-            if (hidden.contains(id)) {
-                continue;
-            }
             RecipeMachines.Category category = catalog.get(id);
             for (Block block : category.blocks) {
                 byBlock.computeIfAbsent(block, key -> new ArrayList<>()).add(category);
@@ -284,7 +318,7 @@ final class MachineTracker {
                 Block block = world.getBlock(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
                 RecipeMachines.Category category = catalog.get(id);
                 if (category.blocks.contains(block) && category.matches(block, pick(player, block, pos))) {
-                    found.add(new Marker(pos, tile, steps));
+                    found.add(candidate(pos, tile, steps, Collections.singletonList(category)));
                 }
             }
         });
@@ -341,7 +375,7 @@ final class MachineTracker {
         if (candidates.size() == 1) {
             RecipeMachines.Category category = candidates.get(0);
             if (category.matches(block, stack)) {
-                found.add(new Marker(pos, tile, byCategory.get(category.id)));
+                found.add(candidate(pos, tile, byCategory.get(category.id), candidates));
             }
             return;
         }
@@ -352,8 +386,19 @@ final class MachineTracker {
             }
         }
         if (!matchingCategories.isEmpty()) {
-            found.add(new Marker(pos, tile, stepsForMatches()));
+            found.add(candidate(pos, tile, stepsForMatches(), matchingCategories));
         }
+    }
+
+    private Marker candidate(ChunkPosition pos, TileEntity tile, List<Plan.Step> steps, List<RecipeMachines.Category> categories) {
+        Marker marker = new Marker(pos, tile, steps);
+        for (RecipeMachines.Category category : categories) {
+            if (fluidHandlers.contains(category.id)) {
+                if (marker.fluidHandlers.isEmpty()) marker.fluidHandlers = new ArrayList<>();
+                marker.fluidHandlers.add(category.id);
+            }
+        }
+        return marker;
     }
 
     private List<Plan.Step> stepsForMatches() {
@@ -364,7 +409,7 @@ final class MachineTracker {
         if (steps == null) {
             Set<String> ids = new HashSet<>();
             for (RecipeMachines.Category category : matchingCategories) {
-                ids.add(category.id);
+                if (!byCategory.get(category.id).isEmpty()) ids.add(category.id);
             }
             steps = new ArrayList<>();
             for (Plan.Step step : plan.steps) {
@@ -394,6 +439,7 @@ final class MachineTracker {
     }
 
     static final class Marker {
+        List<String> fluidHandlers = Collections.emptyList();
         final ChunkPosition pos;
         final TileEntity tile;
         final List<Plan.Step> allSteps;

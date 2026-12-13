@@ -20,6 +20,7 @@ import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.Slot;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.launchwrapper.IClassTransformer;
 import net.minecraft.launchwrapper.Launch;
@@ -28,6 +29,7 @@ import net.minecraft.world.ChunkPosition;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.ItemFluidContainer;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -38,8 +40,9 @@ import org.objectweb.asm.Opcodes;
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
-import codechicken.nei.recipe.chain.RecipeChainMath;
+import codechicken.nei.recipe.StackInfo;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.ReflectionHelper;
@@ -107,6 +110,7 @@ public final class MachineMarkerChecks {
         checkSilhouettes();
         checkCraftingCompletion();
         checkCraftableMaterialPull();
+        checkFluidPull();
         checkStagedReadiness();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
         PreparationLayoutChecks.run();
@@ -256,8 +260,127 @@ public final class MachineMarkerChecks {
     }
 
     private static ItemStackAmount pulled(List<BookmarkItem> chain, List<ItemStack> player, ItemStack... storage) {
-        return CraftableMaterialPull.select(RecipeChainMath.of(chain, Collections.emptySet()),
-                ItemStackAmount.of(player), ItemStackAmount.of(Arrays.asList(storage)));
+        return CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()),
+                ItemStackAmount.of(player), ItemStackAmount.of(Arrays.asList(storage)), MachineFluids.EMPTY);
+    }
+
+    private static void checkFluidPull() {
+        new ItemFluidDisplay();
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack gold = new ItemStack(Items.gold_ingot);
+        ItemStack bucket = new ItemStack(Items.water_bucket);
+        ItemStack water = ItemFluidDisplay.createStack(FluidRegistry.WATER, 750);
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 4, iron, gold, water);
+        MaterialChain recipe = new MaterialChain(chain, Collections.emptySet());
+        ItemStackAmount held = new ItemStackAmount();
+        held.put(iron, 4);
+        ItemStackAmount source = new ItemStackAmount();
+        source.put(gold, 4);
+        MachineSnapshot half = machine(port(LEFT, -1, false, stock(FluidRegistry.WATER, 1500)));
+        MachineFluids fluids = mixer(half);
+        check(CraftableMaterialPull.select(recipe, held, source, MachineFluids.EMPTY).isEmpty(),
+                "No batch is possible without water");
+        ItemStackAmount result = CraftableMaterialPull.select(recipe, held, source, fluids);
+        check(result.size() == 1 && result.getOrDefault(gold, 0) == 2,
+                "Machine fluid enables two batches with one item held and the other in storage");
+        check(CraftableMaterialPull.select(recipe, held, source, MachineFluids.EMPTY).isEmpty(),
+                "Removing the tank immediately invalidates the previous craft");
+        source.put(bucket, 4);
+        result = CraftableMaterialPull.select(recipe, held, source, fluids);
+        check(result.size() == 2 && result.getOrDefault(gold, 0) == 4 && result.getOrDefault(bucket, 0) == 2,
+                "Only whole containers needed to cover the remaining 1500 mB are pulled");
+        held.add(bucket);
+        result = CraftableMaterialPull.select(recipe, held, source, fluids);
+        check(result.getOrDefault(bucket, 0) == 1, "A held bucket covers 1000 mB of the residual demand");
+        held.put(gold, 4);
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(machine(port(LEFT, -1, false,
+                stock(FluidRegistry.WATER, 3000))))).isEmpty(), "A fully stocked recipe pulls nothing extra");
+        held.remove(gold);
+        held.remove(bucket);
+        source.remove(bucket);
+        MachineSnapshot other = machine(port(RIGHT, -1, false, stock(FluidRegistry.WATER, 1500)));
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(half, other)).getOrDefault(gold, 0) == 2,
+                "Tanks on separate machines are not pooled");
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(machine(port(LEFT, 1, false,
+                stock(FluidRegistry.WATER, 500)), port(RIGHT, 2, false, stock(FluidRegistry.WATER, 500))))).isEmpty(),
+                "Different hatch colors cannot supply one batch");
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(machine(port(LEFT, -1, true,
+                stock(FluidRegistry.WATER, 500)), port(RIGHT, -1, true, stock(FluidRegistry.WATER, 500))))).isEmpty(),
+                "Two network views do not duplicate the same fluid");
+        chain.clear();
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, bucket);
+        check(CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source, fluids).isEmpty(),
+                "Tank contents cannot substitute for a recipe that consumes a physical bucket");
+        chain.clear();
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, water);
+        addPullRecipe(chain, "mixer", new ItemStack(Items.stick), 1, iron, gold, water);
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
+                mixer(machine(port(LEFT, -1, false, stock(FluidRegistry.WATER, 750)))));
+        check(result.getOrDefault(gold, 0) == 1, "Two steps cannot spend the same tank twice");
+        ItemFluidContainer canister = new ItemFluidContainer(0, 8000);
+        canister.setMaxStackSize(1);
+        Item.itemRegistry.addObject(23100, "neikit:test_canister", canister);
+        ItemStack can = new ItemStack(canister);
+        canister.fill(can, stock(FluidRegistry.WATER, 1900), true);
+        source.put(can, 1);
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
+                MachineFluids.EMPTY);
+        check(result.getOrDefault(gold, 0) == 2 && result.getOrDefault(can, 0) == 1,
+                "Two complete recipes share one partially filled canister and request it once");
+        source.remove(can);
+        source.put(bucket, 1);
+        check(CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
+                MachineFluids.EMPTY).getOrDefault(gold, 0) == 1, "A fixed-volume bucket is consumed as a unit");
+        chain.clear();
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, bucket);
+        source.remove(bucket);
+        source.put(can, 1);
+        check(CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
+                MachineFluids.EMPTY).isEmpty(), "A canister of water is not a water bucket");
+        chain.clear();
+        ItemStack lava = ItemFluidDisplay.createStack(FluidRegistry.LAVA, 500);
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, iron, water, lava);
+        recipe = new MaterialChain(chain, Collections.emptySet());
+        MachineSnapshot lavaTank = machine(port(RIGHT, -1, false, stock(FluidRegistry.LAVA, 500)));
+        result = CraftableMaterialPull.select(recipe, held, source, mixer(half, lavaTank));
+        check(result.getOrDefault(gold, 0) == 1 && result.getOrDefault(can, 0) == 1,
+                "Prefer the machine supplying the missing fluid even when another stores more of the carried fluid");
+        source.remove(can);
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(half, lavaTank)).isEmpty(),
+                "A second machine cannot supply the other fluid for the same batch");
+        MachineSnapshot dual = machine(directDualPort(LEFT, Collections.emptyList(),
+                Arrays.asList(stock(FluidRegistry.WATER, 750), stock(FluidRegistry.LAVA, 500))));
+        check(CraftableMaterialPull.select(recipe, held, source, mixer(dual)).getOrDefault(gold, 0) == 1,
+                "One direct dual port can supply both fluids");
+        check(CraftableMaterialPull.select(recipe, held, source,
+                new MachineFluids(Collections.singletonMap("other", Collections.singletonList(dual)))).isEmpty(),
+                "A nearby machine of an unrelated category gives no credit");
+        chain.clear();
+        ItemStack lavaBucket = new ItemStack(Items.lava_bucket);
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, bucket,
+                ItemFluidDisplay.createStack(FluidRegistry.WATER, 400), lava);
+        source.add(bucket);
+        source.add(lavaBucket);
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
+                mixer(lavaTank, half));
+        check(result.getOrDefault(bucket, 0) == 1 && result.getOrDefault(lavaBucket, 0) == 1
+                        && result.getOrDefault(gold, 0) == 1,
+                "Reserve the required bucket before choosing a machine to supply the remaining tank inputs");
+        source.remove(bucket);
+        source.remove(lavaBucket);
+        chain.clear();
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, gold, iron, water);
+        addPullRecipe(chain, "pump", water, 1, new ItemStack(Items.emerald));
+        source.add(new ItemStack(Items.emerald));
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source, fluids);
+        check(result.size() == 1 && result.getOrDefault(gold, 0) == 1,
+                "Fluid already in a mixer removes the need to pull inputs for its upstream fluid producer");
+        PreparationLayoutChecks.checkFluidShares(can, fluids);
+    }
+
+    private static MachineFluids mixer(MachineSnapshot... machines) {
+        return new MachineFluids(Collections.singletonMap("mixer", Arrays.asList(machines)));
     }
 
     private static void checkStagedReadiness() {
@@ -308,10 +431,11 @@ public final class MachineMarkerChecks {
             ItemStack... inputs) {
         RecipeId recipe = RecipeId.of(output, handler, Arrays.asList(inputs));
         chain.add(BookmarkItem.builder(0, output).recipeId(recipe).type(BookmarkItemType.RESULT)
-                .factor(output.stackSize).multiplier(count).permutations(BookmarkItem.Builder.generatePermutations(output)).build());
+                .factor(StackInfo.getAmount(output)).multiplier(count)
+                .permutations(BookmarkItem.Builder.generatePermutations(output)).build());
         for (ItemStack input : inputs) {
             chain.add(BookmarkItem.builder(0, input).recipeId(recipe).type(BookmarkItemType.INGREDIENT)
-                    .factor(input.stackSize).permutations(BookmarkItem.Builder.generatePermutations(input)).build());
+                    .factor(StackInfo.getAmount(input)).permutations(BookmarkItem.Builder.generatePermutations(input)).build());
         }
     }
 

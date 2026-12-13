@@ -39,6 +39,7 @@ import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import codechicken.nei.NEIClientConfig;
 import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
@@ -229,7 +230,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             PreparationReadiness.Step step = step(material);
             if (step == null) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
-            materialTooltip.material(step, material.variant);
+            materialTooltip.material(step, material.variant, material.fluidUse);
             return materialTooltip;
         }
     }
@@ -242,7 +243,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         private List<PreparationLayout.Cell[]> pages = Collections.emptyList();
         private List<BookmarkItem> ingredients;
         private PreparationLayout.Cell[] visiblePage;
-        private long stockVersion = -1;
+        private Map<Integer, Map<RecipeId, Long>> fluidUses;
         private long revision = -1;
         private int page;
 
@@ -278,15 +279,17 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             super.onUpdate();
             PreparationScreen screen = (PreparationScreen) getScreen().getScreenWrapper().getGuiScreen();
             screen.storage = this;
-            stockVersion = PreparationClient.syncStock(stock, stockVersion);
             List<BookmarkItem> activeIngredients = PreparationClient.recipeIngredients(stock);
+            Map<Integer, Map<RecipeId, Long>> activeFluids = PreparationClient.fluidUses();
             // Keep the same physical slots under the pointer throughout a click or shift-drag.
             boolean canRepack = !Mouse.isButtonDown(0) && !Mouse.isButtonDown(1);
-            if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients)) {
+            if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients
+                    || fluidUses != activeFluids)) {
                 ingredients = activeIngredients;
+                fluidUses = activeFluids;
                 revision = stock.revision;
                 pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients,
-                        PreparationClient.takenIngredients());
+                        PreparationClient.takenIngredients(), fluidUses);
                 page = Math.min(page, pages.size() - 1);
             }
             showPage(pages.get(page));
@@ -375,8 +378,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @SideOnly(Side.CLIENT)
         private void credit(List<BookmarkItem> recipeDefinition, PreparationLayout.Cell cell, int count) {
             if (count <= 0) return;
-            cell.amount -= count;
-            PreparationClient.noteTaken(recipeDefinition, cell.recipe, cell.stack, count);
+            PreparationLayout.taken(pages, cell, count);
+            if (cell.fluidUse == 0 || cell.stack.getMaxStackSize() > 1) {
+                PreparationClient.noteTaken(recipeDefinition, cell.recipe, cell.stack, count);
+            }
         }
     }
 }

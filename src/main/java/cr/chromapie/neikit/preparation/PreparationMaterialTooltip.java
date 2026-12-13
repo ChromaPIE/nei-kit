@@ -44,6 +44,7 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     private List<ITextLine> headingLines;
     private PreparationReadiness.Step step;
     private long missingMaterial;
+    private long fluidUse;
     private MaterialStatus materialStatus;
     private Rectangle headingArea;
 
@@ -53,27 +54,32 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         tooltipBuilder(tooltip -> slot.buildTooltip(slot.getSlot().getStack(), tooltip));
     }
 
-    void material(PreparationReadiness.Step step, String variant) {
+    void material(PreparationReadiness.Step step, String variant, long fluidUse) {
         long missing = step.missing(variant);
         MaterialStatus status = step.materialStatus(variant);
-        if (this.step == step && missingMaterial == missing && materialStatus == status) return;
+        if (this.step == step && missingMaterial == missing && materialStatus == status && this.fluidUse == fluidUse) return;
         this.step = step;
         missingMaterial = missing;
+        this.fluidUse = fluidUse;
         materialStatus = status;
         String handler = step.recipe.getHandlerName();
         heading.clearText();
-        heading.add(ingredientStatus(missing)).addLine(INLINE_GAP);
+        heading.add(ingredientStatus(missing, fluidUse > 0)).addLine(INLINE_GAP);
         heading.add(producerStatus(status)).addLine(INLINE_GAP);
         heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
         heading.addLine(IKey.lang(KEY + "recipe_material"));
         heading.add(IKey.lang(KEY + "used_for")).add(INLINE_GAP).add(PreparationIcons.item(step.result)).add(INLINE_GAP);
         heading.add(skyBlueName(EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName())));
+        if (fluidUse > 0) {
+            IKey amount = IKey.str(fluidUse + "mB").style(EnumChatFormatting.AQUA);
+            heading.newLine().add(IKey.lang(KEY + "fluid_use", amount)).add(INLINE_GAP);
+        }
     }
 
-    private static IKey ingredientStatus(long missing) {
+    private static IKey ingredientStatus(long missing, boolean fluid) {
         if (missing == 0) return readiness(true);
-        IKey count = IKey.str(Long.toString(missing)).style(EnumChatFormatting.YELLOW);
-        return IKey.lang(KEY + "missing", readiness(false), count);
+        IKey count = IKey.str(fluid ? missing + "mB" : Long.toString(missing)).style(EnumChatFormatting.YELLOW);
+        return IKey.lang(KEY + (fluid ? "missing_fluid" : "missing"), readiness(false), count);
     }
 
     private static IKey producerStatus(MaterialStatus status) {

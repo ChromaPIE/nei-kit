@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,8 +19,10 @@ import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
-import codechicken.nei.recipe.chain.RecipeChainMath;
+import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.CraftableMaterialPull;
+import cr.chromapie.neikit.MachineFluids;
+import cr.chromapie.neikit.MaterialChain;
 
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
@@ -34,8 +37,9 @@ final class PreparationReadiness {
     private final List<PreparationLayout.Credit> taken = new ArrayList<>();
     private long inventoryRevision;
     private long definitionRevision;
+    private MachineFluids previousFluids;
 
-    void update(PreparationContainer current, BookmarkGrid grid, int groupId, long treeRevision) {
+    void update(PreparationContainer current, BookmarkGrid grid, int groupId, long treeRevision, MachineFluids fluids) {
         BookmarkGroup active = grid == null ? null : grid.getGroup(groupId);
         if (active == null || active.crafting == null) {
             container = null;
@@ -69,7 +73,7 @@ final class PreparationReadiness {
         container = current;
         if (current == null) return;
         ItemStack[] player = current.getPlayer().inventory.mainInventory;
-        boolean changed = newTree || newContainer || inventoryRevision != current.stock.revision;
+        boolean changed = newTree || newContainer || inventoryRevision != current.stock.revision || previousFluids != fluids;
         if (previousPlayer.length != player.length) {
             previousPlayer = Arrays.copyOf(previousPlayer, player.length);
             changed = true;
@@ -82,9 +86,8 @@ final class PreparationReadiness {
         }
         if (!changed) return;
         inventoryRevision = current.stock.revision;
-        ItemStackAmount combined = ItemStackAmount.of(Arrays.asList(player));
-        combined.addAll(Arrays.asList(current.stock.slots()));
-        demand.count(combined);
+        previousFluids = fluids;
+        demand.count(ItemStackAmount.of(Arrays.asList(player)), Arrays.asList(current.stock.slots()), fluids, taken);
     }
 
     Step step(RecipeId recipe) {
@@ -97,6 +100,10 @@ final class PreparationReadiness {
 
     List<PreparationLayout.Credit> taken() {
         return taken;
+    }
+
+    Map<Integer, Map<RecipeId, Long>> fluidUses() {
+        return demand == null ? Collections.emptyMap() : demand.fluidUses;
     }
 
     private boolean sameIngredients(List<BookmarkItem> updated) {
@@ -121,11 +128,14 @@ final class PreparationReadiness {
         taken.add(new PreparationLayout.Credit(recipe, StockMoves.copyWithCount(stack, count)));
     }
 
-    ItemStackAmount craftableMaterials(PreparationContainer current, ItemStackAmount player, ItemStackAmount staged) {
-        if (container != current || grid == null || grid.getGroup(groupId) != group || group.crafting == null) {
-            return new ItemStackAmount();
+    Set<String> fluidHandlers() {
+        return container == null ? Collections.emptySet() : demand.fluidHandlers();
+    }
+
+    void takeCraftable(PreparationContainer current, PreparationScreen screen) {
+        if (container == current && grid != null && grid.getGroup(groupId) == group && group.crafting != null) {
+            CraftableMaterialPull.pull(grid, groupId, screen);
         }
-        return CraftableMaterialPull.select(grid.createRecipeChainMath(groupId), player, staged);
     }
 
     enum MaterialStatus { BASE, READY, MISSING }
@@ -152,7 +162,7 @@ final class PreparationReadiness {
             long count = input.getStackSize(amount);
             if (count > 0) shortOfMaterials = true;
             for (String variant : input.permutations.keySet()) {
-                shortages.merge(variant, count, Long::sum);
+                shortages.merge(PreparationLayout.materialKey(input, variant), count, Long::sum);
             }
         }
 
@@ -173,8 +183,11 @@ final class PreparationReadiness {
         }
     }
 
-    static final class Demand extends RecipeChainMath {
+    static final class Demand extends MaterialChain {
         final Map<RecipeId, Step> steps = new HashMap<>();
+        Map<Integer, Map<RecipeId, Long>> fluidUses = Collections.emptyMap();
+        private final Map<Integer, Map<RecipeId, Long>> usage = new HashMap<>();
+        private final List<PreparationLayout.Credit> fluidCredits = new ArrayList<>();
         private final Map<BookmarkItem, Long> outstandingByInput = new IdentityHashMap<>();
 
         Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes) {
@@ -192,35 +205,62 @@ final class PreparationReadiness {
                 if (consumer == null) return;
                 Step producer = steps.get(output.recipeId);
                 for (String variant : output.permutations.keySet()) {
-                    if (input.permutations.containsKey(variant)) consumer.producers.put(variant, producer);
+                    if (input.permutations.containsKey(variant) && acceptsContainer(input, output.itemStack)) {
+                        consumer.producers.put(PreparationLayout.materialKey(input, variant), producer);
+                    }
                 }
             });
         }
 
-        void count(ItemStackAmount combined) {
-            outstandingByInput.clear();
-            initialItems.clear();
-            for (ItemStack stack : combined.values()) {
-                if (stack != null) initialItems.add(BookmarkItem.of(-1, stack));
+        void count(ItemStackAmount held, List<ItemStack> staged, MachineFluids fluids, List<PreparationLayout.Credit> taken) {
+            fluidCredits.clear();
+            for (PreparationLayout.Credit credit : taken) {
+                if (held.contains(credit.stack) && credit.stack.getMaxStackSize() > 1 && StackInfo.getFluid(credit.stack) != null) {
+                    fluidCredits.add(credit);
+                }
             }
-            refresh();
+            outstandingByInput.clear();
+            usage.clear();
+            countStock(held, staged, fluids);
+            if (!usage.equals(fluidUses)) fluidUses = new HashMap<>(usage);
             for (Step step : steps.values()) step.reset();
             outstandingByInput.forEach((input, amount) -> steps.get(input.recipeId).record(input, amount));
         }
 
         @Override
+        protected void usedFluid(int slot, BookmarkItem input, long amount) {
+            usage.computeIfAbsent(slot, key -> new LinkedHashMap<>()).merge(input.recipeId, amount, Long::sum);
+        }
+
+        @Override
         protected long addRequiredAmount(BookmarkItem item, long amount, long maximum, List<ItemStack> returns) {
+            if (!fluidCredits.isEmpty() && item.groupId == ON_HAND && current.type == BookmarkItemType.INGREDIENT
+                    && StackInfo.isFluidDisplayItem(current.itemStack)) {
+                maximum = availableForStep(item, maximum, amount);
+            }
             long remaining = super.addRequiredAmount(item, amount, maximum, returns);
             if (returns == containerItemsCrafting) returns.clear();
             return remaining;
         }
 
-        @Override
-        protected ContainerItemResult getToolsContainerItems(ItemStack stack, long crafts) {
-            ContainerItemResult result = super.getToolsContainerItems(stack, crafts);
-            // Keep the wear of tools in stock and exclude containers returned by future crafts.
-            result.containerItem = null;
-            return result;
+        private long availableForStep(BookmarkItem item, long maximum, long requested) {
+            long reserved = 0;
+            for (PreparationLayout.Credit credit : fluidCredits) {
+                if (!credit.recipe.equals(current.recipeId) && StockMoves.sameItem(credit.stack, item.itemStack)) {
+                    reserved += (long) credit.stack.stackSize * item.fluidCellAmount;
+                }
+            }
+            if (reserved == 0) return maximum;
+            long staged = 0;
+            for (BookmarkItem other : initialItems) {
+                if (other.groupId < ON_HAND && StockMoves.sameItem(other.itemStack, item.itemStack)) {
+                    staged += other.getAmount() - requiredAmount.getOrDefault(other, 0L);
+                }
+            }
+            long used = requiredAmount.getOrDefault(item, 0L);
+            long needed = item.getStackSize(requested) * item.fluidCellAmount;
+            long minimum = used + Math.max(0, needed - staged);
+            return Math.min(maximum, Math.max(minimum, maximum - reserved));
         }
 
         @Override

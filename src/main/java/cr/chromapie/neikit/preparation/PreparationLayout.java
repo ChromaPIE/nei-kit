@@ -1,6 +1,7 @@
 package cr.chromapie.neikit.preparation;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,6 +11,8 @@ import net.minecraft.item.ItemStack;
 
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.StackInfo;
+import cr.chromapie.neikit.MaterialChain;
 
 final class PreparationLayout {
     static final int COLUMNS = 9;
@@ -17,19 +20,25 @@ final class PreparationLayout {
     private PreparationLayout() {}
 
     static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken) {
+        return build(stock, capacity, ingredients, taken, Collections.emptyMap());
+    }
+
+    static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
+            Map<Integer, Map<RecipeId, Long>> fluidUses) {
         Map<RecipeId, List<Cell>> groups = new LinkedHashMap<>();
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
             if (input.recipeId == null || input.getMultiplier() <= 0) continue;
-            Ingredient ingredient = new Ingredient(input);
             groups.computeIfAbsent(input.recipeId, key -> new ArrayList<>());
+            if (StackInfo.isFluidDisplayItem(input.itemStack)) continue;
+            Ingredient ingredient = new Ingredient(input);
             for (String variant : input.permutations.keySet()) {
                 variants.computeIfAbsent(variant, key -> new ArrayList<>()).add(ingredient);
             }
         }
         for (Credit credit : taken) {
             BookmarkItem stored = BookmarkItem.of(-1, credit.stack);
-            allocate(stored, variants.get(variant(stored)), credit.recipe, null);
+            allocate(stored, credit.stack.stackSize, variants.get(variant(stored)), credit.recipe, null);
         }
 
         List<Cell> loose = new ArrayList<>();
@@ -37,13 +46,25 @@ final class PreparationLayout {
             ItemStack stack = stock[source];
             if (stack == null) continue;
             int amount = stack.stackSize;
-            if (!variants.isEmpty()) {
+            Map<RecipeId, Long> uses = fluidUses.get(source);
+            if (uses != null || !variants.isEmpty()) {
                 BookmarkItem stored = BookmarkItem.of(-1, stack);
                 String variant = variant(stored);
+                if (uses != null) {
+                    for (Map.Entry<RecipeId, Long> use : uses.entrySet()) {
+                        List<Cell> group = groups.get(use.getKey());
+                        if (group == null) continue;
+                        int count = (int) stored.getStackSize(use.getValue());
+                        group.add(new Cell(source, stack, count, use.getKey(), variant, use.getValue()));
+                        amount = Math.max(0, amount - count);
+                    }
+                    if (amount == 0) continue;
+                }
                 Map<RecipeId, Integer> portions = new LinkedHashMap<>();
-                amount = allocate(stored, variants.get(variant), null, portions);
+                amount = allocate(stored, amount, variants.get(variant), null, portions);
                 for (Map.Entry<RecipeId, Integer> portion : portions.entrySet()) {
-                    groups.get(portion.getKey()).add(new Cell(source, stack, portion.getValue(), portion.getKey(), variant));
+                    groups.get(portion.getKey()).add(new Cell(source, stack, portion.getValue(), portion.getKey(),
+                            materialKey(stored, variant)));
                 }
             }
             if (amount > 0) loose.add(new Cell(source, stack, amount, null, null));
@@ -63,27 +84,44 @@ final class PreparationLayout {
         return pages;
     }
 
+    static void taken(List<Cell[]> pages, Cell cell, int count) {
+        cell.amount -= count;
+        if (cell.fluidUse == 0 || cell.stack.stackSize != 1) return;
+        for (Cell[] page : pages) {
+            for (Cell other : page) {
+                if (other != null && other.source == cell.source) other.amount = 0;
+            }
+        }
+    }
+
     private static String variant(BookmarkItem stored) {
         return stored.permutations.keySet().iterator().next();
     }
 
-    private static int allocate(BookmarkItem stored, List<Ingredient> matching, RecipeId onlyRecipe,
+    static String materialKey(BookmarkItem input, String variant) {
+        ItemStack stack = input.permutations.get(variant);
+        return StackInfo.isFluidContainer(stack) ? StackInfo.getItemStackGUID(stack) : variant;
+    }
+
+    private static int allocate(BookmarkItem stored, int amount, List<Ingredient> matching, RecipeId onlyRecipe,
             Map<RecipeId, Integer> portions) {
-        int amount = stored.itemStack.stackSize;
         if (matching == null) return amount;
         int units = stored.fluidCellAmount;
-        RecipeId matchingRecipe = matching.get(0).recipe;
+        RecipeId matchingRecipe = null;
         boolean shared = false;
         for (Ingredient input : matching) {
-            if (!matchingRecipe.equals(input.recipe)) shared = true;
-            if (input.remaining <= 0 || onlyRecipe != null && !onlyRecipe.equals(input.recipe)) continue;
+            if (!MaterialChain.acceptsContainer(input.item, stored.itemStack)) continue;
+            RecipeId recipe = input.item.recipeId;
+            if (matchingRecipe == null) matchingRecipe = recipe;
+            else if (!matchingRecipe.equals(recipe)) shared = true;
+            if (input.remaining <= 0 || onlyRecipe != null && !onlyRecipe.equals(recipe)) continue;
             int used = (int) Math.min(amount, 1 + (input.remaining - 1) / units);
-            if (portions != null) portions.merge(input.recipe, used, Integer::sum);
+            if (portions != null) portions.merge(recipe, used, Integer::sum);
             input.remaining -= (long) used * units;
             amount -= used;
             if (amount == 0) return 0;
         }
-        if (portions != null && !shared) {
+        if (portions != null && matchingRecipe != null && !shared) {
             portions.merge(matchingRecipe, amount, Integer::sum);
             return 0;
         }
@@ -97,13 +135,19 @@ final class PreparationLayout {
         int amount;
         final RecipeId recipe;
         final String variant;
+        final long fluidUse;
 
         Cell(int source, ItemStack stack, int amount, RecipeId recipe, String variant) {
+            this(source, stack, amount, recipe, variant, 0);
+        }
+
+        Cell(int source, ItemStack stack, int amount, RecipeId recipe, String variant, long fluidUse) {
             this.source = source;
             this.stack = stack;
             this.amount = amount;
             this.recipe = recipe;
             this.variant = variant;
+            this.fluidUse = fluidUse;
         }
     }
 
@@ -118,11 +162,11 @@ final class PreparationLayout {
     }
 
     private static final class Ingredient {
-        final RecipeId recipe;
+        final BookmarkItem item;
         long remaining;
 
         Ingredient(BookmarkItem input) {
-            recipe = input.recipeId;
+            item = input;
             remaining = input.emptyFactor() ? input.fluidCellAmount : input.getAmount();
         }
     }

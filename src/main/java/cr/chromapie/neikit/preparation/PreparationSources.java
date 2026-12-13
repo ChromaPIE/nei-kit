@@ -77,19 +77,23 @@ final class PreparationSources {
         stock.sync(player);
     }
 
-    private static Source source(EntityPlayerMP player, Container container) {
+    static Predicate<Slot> storageSlots(Container container) {
         if (isChest(container) || Loader.isModLoaded("appliedenergistics2") && Ae2.isSkyChest(container)) {
-            return (stack, count) -> takeFromSlots(player, container, slot -> !(slot.inventory instanceof InventoryPlayer),
-                    stack, count);
-        }
-        if (Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container)) {
-            return (stack, count) -> Ae2.take(container, stack, count);
+            return slot -> !(slot.inventory instanceof InventoryPlayer);
         }
         if (container.getClass().getName().startsWith("tconstruct.") && TinkersAccess.INSTANCE != null
                 && TinkersAccess.INSTANCE.container.isInstance(container)) {
             IInventory attached = TinkersAccess.INSTANCE.attached(container);
-            return attached == null ? null
-                    : (stack, count) -> takeFromSlots(player, container, slot -> slot.inventory == attached, stack, count);
+            return slot -> attached != null && slot.inventory == attached;
+        }
+        return null;
+    }
+
+    private static Source source(EntityPlayerMP player, Container container) {
+        Predicate<Slot> slots = storageSlots(container);
+        if (slots != null) return (stack, count) -> takeFromSlots(player, container, slots, stack, count);
+        if (Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container)) {
+            return (stack, count) -> Ae2.take(container, stack, count);
         }
         if (container.getClass().getName().startsWith("com.zerofall.ezstorage.") && EZAccess.INSTANCE != null
                 && EZAccess.INSTANCE.container.isInstance(container)) {

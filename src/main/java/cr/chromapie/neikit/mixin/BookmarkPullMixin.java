@@ -12,12 +12,10 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import cr.chromapie.neikit.preparation.HotkeyEvent;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
-import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.BookmarkPanel;
 import codechicken.nei.ItemPanels;
 import codechicken.nei.KeyManager;
 import codechicken.nei.NEIClientUtils;
-import codechicken.nei.api.IBookmarkContainerHandler;
 import codechicken.nei.api.ShortcutInputHandler;
 import cr.chromapie.neikit.CraftableMaterialPull;
 import org.spongepowered.asm.mixin.Mixin;
@@ -46,9 +44,8 @@ abstract class BookmarkPullMixin {
         int groupId = panel.getHoveredGroupId(true);
         GuiContainer gui = NEIClientUtils.getGuiContainer();
         if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
-        IBookmarkContainerHandler handler = BookmarkContainerInfo.getBookmarkContainerHandler(gui);
-        if (handler != null && panel.getGrid().isCraftingMode(groupId)) {
-            CraftableMaterialPull.pull(panel, groupId, gui, handler);
+        if (CraftableMaterialPull.supports(gui) && panel.getGrid().isCraftingMode(groupId)) {
+            CraftableMaterialPull.pull(panel.getGrid(), groupId, gui);
             ci.setReturnValue(true);
         }
     }
@@ -62,7 +59,7 @@ abstract class BookmarkPullMixin {
         GuiContainer gui = NEIClientUtils.getGuiContainer();
         if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
         if (groupId != -1 && panel.getGrid().isCraftingMode(groupId) && key != null
-                && BookmarkContainerInfo.getBookmarkContainerHandler(gui) != null) {
+                && CraftableMaterialPull.supports(gui)) {
             // NEI caches its own tooltip map across frames.
             Map<String, String> hotkeys = new LinkedHashMap<>(ci.getReturnValue());
             hotkeys.put(key, I18n.format("neikit.bookmark.pull_craftable"));

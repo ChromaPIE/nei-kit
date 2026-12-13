@@ -24,6 +24,7 @@ final class PreparationContainer extends ModularContainer {
     final IInventory stagedView = new InventoryBasic("neikit.preparation.view", false, PreparationStock.PAGE_SIZE);
     final InvWrapper stagedInventory;
     final PreparationStock stock;
+    long stockVersion = -1;
     final ModularSlot resultSlot = new ModularSlot(new InvWrapper(result), 0).canPut(false).canDragInto(false);
     private final SlotCrafting craftPickup;
     private boolean assembling;

@@ -1,9 +1,11 @@
 package cr.chromapie.neikit;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import net.minecraft.client.Minecraft;
@@ -27,6 +29,8 @@ public final class MachineProbeClient {
     private int nextSend;
     private int tick;
     private int freshness = FRESH_TICKS;
+    private Set<String> activePull;
+    private int pullStarted;
 
     MachineProbeClient(MachineProbeNetwork network) {
         this.network = network;
@@ -61,7 +65,6 @@ public final class MachineProbeClient {
         if (next != world) {
             world = next;
             entries.clear();
-            nextSend = tick;
         }
         boolean changed = false;
         MachineProbeNetwork.Reply reply;
@@ -84,6 +87,7 @@ public final class MachineProbeClient {
                 }
                 changed |= previous != incoming;
                 entry.snapshot = incoming;
+                entry.answered = entry.sent;
                 entry.received = tick;
             }
         }
@@ -95,14 +99,24 @@ public final class MachineProbeClient {
     }
 
     MachineSnapshot snapshot(ChunkPosition pos, TileEntity tile) {
-        Entry entry = entries.get(pos);
-        return entry != null && entry.tile == tile && tick - entry.received <= freshness ? entry.snapshot : null;
+        return snapshot(pos, tile, false);
     }
 
-    void poll(List<MachineTracker.Marker> candidates) {
+    MachineSnapshot snapshot(ChunkPosition pos, TileEntity tile, boolean forPull) {
+        Entry entry = entries.get(pos);
+        if (entry == null || entry.tile != tile || tick - entry.received > freshness) return null;
+        return forPull && entry.priority ? null : entry.snapshot;
+    }
+
+    boolean poll(List<MachineTracker.Marker> candidates, Set<String> pull) {
         if (world == null) {
-            return;
+            return false;
         }
+        if (activePull != pull) {
+            activePull = pull;
+            pullStarted = tick;
+        }
+        boolean awaiting = false;
         for (MachineTracker.Marker candidate : candidates) {
             if (candidate.tile != null) {
                 Entry entry = entries.get(candidate.pos);
@@ -111,23 +125,30 @@ public final class MachineProbeClient {
                     entries.put(candidate.pos, entry);
                 }
                 entry.seen = tick;
+                entry.priority = !pull.isEmpty() && entry.answered < pullStarted
+                        && !Collections.disjoint(candidate.fluidHandlers, pull);
+                awaiting |= entry.priority;
             }
         }
         entries.values().removeIf(entry -> tick - entry.seen > 20);
         int batches = (entries.size() + MachineProbeNetwork.BATCH - 1) / MachineProbeNetwork.BATCH;
         freshness = Math.max(FRESH_TICKS, (batches + 1) * MachineProbeNetwork.INTERVAL);
+        awaiting &= tick - pullStarted < freshness;
         if (tick < nextSend) {
-            return;
+            return awaiting;
         }
         List<Map.Entry<ChunkPosition, Entry>> eligible = new ArrayList<>();
         for (Map.Entry<ChunkPosition, Entry> candidate : entries.entrySet()) {
             Entry entry = candidate.getValue();
             int delay = entry.snapshot == null && entry.received >= entry.sent ? FRESH_TICKS : MachineProbeNetwork.INTERVAL * 2;
-            if (entry.seen == tick && tick - entry.sent >= delay) {
+            if (entry.seen == tick && (entry.priority && entry.sent < pullStarted || tick - entry.sent >= delay)) {
                 eligible.add(candidate);
             }
         }
-        eligible.sort((a, b) -> Integer.compare(a.getValue().sent, b.getValue().sent));
+        eligible.sort((a, b) -> {
+            int priority = Boolean.compare(b.getValue().priority, a.getValue().priority);
+            return priority != 0 ? priority : Integer.compare(a.getValue().sent, b.getValue().sent);
+        });
         if (!eligible.isEmpty()) {
             nextSend = tick + MachineProbeNetwork.INTERVAL;
             int nextSequence = ++sequence;
@@ -142,6 +163,7 @@ public final class MachineProbeClient {
             }
             network.channel.sendToServer(new MachineProbeNetwork.Request(world.provider.dimensionId, nextSequence, probes));
         }
+        return awaiting;
     }
 
     private static final class Entry {
@@ -149,7 +171,9 @@ public final class MachineProbeClient {
         int sequence;
         int seen;
         int sent = -100;
+        int answered = -101;
         int received = -101;
+        boolean priority;
         MachineSnapshot snapshot;
 
         Entry(TileEntity tile) {

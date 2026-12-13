@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
@@ -155,16 +157,18 @@ public final class ClientTracker {
         recipeTabs.tick(language.getLanguageCode());
         refreshOpenTree(mc);
         refreshPlan(mc, language.getLanguageCode());
+        Set<String> preparationHandlers = Collections.emptySet();
         if (Preparation.enabled) {
             GuiContainer container = mc.currentScreen instanceof GuiContainer ? (GuiContainer) mc.currentScreen : null;
             if (container instanceof IGuiContainerOverlay) {
                 container = ((IGuiContainerOverlay) container).getFirstScreen();
             }
-            PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
-                    selection == null ? -1 : selection.groupId);
+            preparationHandlers = PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
+                    selection == null ? -1 : selection.groupId, machines.fluids);
         }
         lan.publish(plan, language);
-        machines.tick(mc, plan);
+        machines.tick(mc, plan, preparationHandlers, CraftableMaterialPull.fluidHandlers());
+        CraftableMaterialPull.finish(machines.fluids, machines.awaitingFluids);
     }
 
     private void refreshOpenTree(Minecraft mc) {

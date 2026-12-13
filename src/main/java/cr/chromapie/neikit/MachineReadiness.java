@@ -163,7 +163,7 @@ final class MachineReadiness {
         }
     }
 
-    private static List<List<MachineSnapshot.Port>> groups(MachineSnapshot machine) {
+    static List<List<MachineSnapshot.Port>> groups(MachineSnapshot machine) {
         List<List<MachineSnapshot.Port>> groups = new ArrayList<>();
         List<MachineSnapshot.Port> standard = new ArrayList<>();
         Set<Integer> colors = new LinkedHashSet<>();
@@ -396,7 +396,7 @@ final class MachineReadiness {
         supplies.add(stock);
     }
 
-    private static final class Supply {
+    static final class Supply {
         final ItemStack item;
         final FluidStack fluid;
         long remaining;
@@ -415,7 +415,7 @@ final class MachineReadiness {
         }
     }
 
-    private static final class Allocation {
+    static final class Allocation {
         final List<Supply> supplies;
         final long[][] assigned;
         final boolean[][] matches;

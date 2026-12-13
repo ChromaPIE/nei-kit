@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -12,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import net.minecraft.client.Minecraft;
@@ -41,6 +43,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
 import cpw.mods.fml.relauncher.Side;
+import cr.chromapie.neikit.MachineFluids;
 
 public final class PreparationClient {
     private static final ItemStack[] EMPTY = new ItemStack[0];
@@ -104,7 +107,7 @@ public final class PreparationClient {
         return version;
     }
 
-    static long syncStock(PreparationStock target, long previousVersion) {
+    private static long syncStock(PreparationStock target, long previousVersion) {
         long current = version;
         if (current != previousVersion) {
             ItemStack[] items = stock;
@@ -127,15 +130,8 @@ public final class PreparationClient {
     static void takeCraftable(PreparationContainer container) {
         if (!available() || container.getPlayer().openContainer != container) return;
         if (container.getPlayer().inventory.getItemStack() != null) return;
-        ItemStackAmount player = ItemStackAmount.of(Arrays.asList(container.getPlayer().inventory.mainInventory));
-        ItemStackAmount staged = new ItemStackAmount();
-        addStock(staged);
-        ItemStackAmount requested = READINESS.craftableMaterials(container, player, staged);
-        if (requested.isEmpty()) return;
-        List<ItemStack> items = new ArrayList<>(requested.values());
-        if (!PreparationNetwork.Pull.sendItems(container.windowId, PullPriority.PLAYER_ONLY, items)) {
-            oversizedRequest(Minecraft.getMinecraft());
-        }
+        GuiScreen screen = Minecraft.getMinecraft().currentScreen;
+        if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen);
     }
 
     public static ItemStackAmount inventoryFor(GuiContainer gui, ItemStackAmount original) {
@@ -175,9 +171,11 @@ public final class PreparationClient {
         treeRevision++;
     }
 
-    public static void updateReadiness(GuiContainer screen, BookmarkGrid grid, int groupId) {
+    public static Set<String> updateReadiness(GuiContainer screen, BookmarkGrid grid, int groupId, MachineFluids fluids) {
         PreparationContainer current = screen instanceof PreparationScreen ? (PreparationContainer) screen.inventorySlots : null;
-        READINESS.update(current, grid, groupId, treeRevision);
+        if (current != null) current.stockVersion = syncStock(current.stock, current.stockVersion);
+        READINESS.update(current, grid, groupId, treeRevision, fluids);
+        return READINESS.fluidHandlers();
     }
 
     static PreparationReadiness.Step step(RecipeId recipe) {
@@ -190,6 +188,10 @@ public final class PreparationClient {
 
     static List<PreparationLayout.Credit> takenIngredients() {
         return READINESS.taken();
+    }
+
+    static Map<Integer, Map<RecipeId, Long>> fluidUses() {
+        return READINESS.fluidUses();
     }
 
     static void noteTaken(List<BookmarkItem> recipeDefinition, RecipeId recipe, ItemStack item, int count) {
@@ -219,21 +221,37 @@ public final class PreparationClient {
         return handler != null && PreparationSources.supports(gui.inventorySlots, handler.getClass().getName());
     }
 
+    public static boolean readStorageSlots(GuiContainer gui, ItemStackAmount destination) {
+        Predicate<Slot> storage = PreparationSources.storageSlots(gui.inventorySlots);
+        if (storage == null) return false;
+        for (Object entry : gui.inventorySlots.inventorySlots) {
+            Slot slot = (Slot) entry;
+            if (storage.test(slot) && slot.getHasStack() && slot.canTakeStack(gui.mc.thePlayer)) {
+                destination.add(slot.getStack());
+            }
+        }
+        return true;
+    }
+
     public static GuiContainer sourceGui(GuiContainer gui) {
         if (gui instanceof IGuiContainerOverlay) {
             GuiContainer first = ((IGuiContainerOverlay) gui).getFirstScreen();
-            if (first != gui && canPull(first)) return first;
+            if (first != gui && (first instanceof PreparationScreen || canPull(first))) return first;
         }
         return gui;
     }
 
     public static boolean pull(GuiContainer gui, ItemStackAmount requested) {
-        if (!canPull(gui)) return false;
+        boolean taking = gui instanceof PreparationScreen;
+        if (taking) {
+            if (!available() || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
+        } else if (!canPull(gui)) return false;
         List<ItemStack> items = new ArrayList<>();
         for (ItemStack request : requested.values()) {
             if (request != null && request.stackSize > 0) items.add(request);
         }
-        if (!PreparationNetwork.Pull.sendItems(gui.inventorySlots.windowId, priority.get(), items)) {
+        PullPriority destination = taking ? PullPriority.PLAYER_ONLY : priority.get();
+        if (!PreparationNetwork.Pull.sendItems(gui.inventorySlots.windowId, destination, items)) {
             oversizedRequest(gui.mc);
         }
         return !items.isEmpty();
@@ -323,7 +341,7 @@ public final class PreparationClient {
             incoming = null;
             version++;
             TAKES.clear();
-            READINESS.update(null, null, -1, treeRevision);
+            READINESS.update(null, null, -1, treeRevision, MachineFluids.EMPTY);
             if (connection != null) PreparationNetwork.send(PreparationNetwork.Subscribe.INSTANCE);
         }
     }
