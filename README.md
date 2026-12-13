@@ -18,9 +18,13 @@ Click the chest above NEI's wrench to open the Preparation Area. Add up to 32 va
 
 Use `V`, `Shift+V`, or `Ctrl+V` on a bookmark crafting chain to pull all, missing, or currently craftable materials. The chat reports how many items reached the area. Materials run across the grid in recipe order. Shared ingredients are split by recipe, and each stack shows its step's output in the upper right.
 
-Green slots indicate that the Preparation Area and your inventory together hold enough of that ingredient for the step. Yellow indicates a shortage. Hover over a stack to see how many more are needed, along with the step's recipe category and output. If the tree includes a recipe for the ingredient, the second line shows whether its inputs are ready. Otherwise, it reads “Base material”.
+`Ctrl+V` checks your inventory, the Preparation Area, and the open compatible storage container. It pulls only the items needed for complete batches. In the Preparation Area, `Ctrl+V` and **Take** move staged materials into your inventory. Both actions count fluid already in the inputs of a compatible machine within range.
 
-Click **Take** to bring the active tree's currently craftable materials into your inventory. Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to also drop the overflow. Use the NEI workbench recipe's transfer button to fill the crafting grid from both inventories, or use `Shift+C` to craft. Closing the area returns the grid contents to your inventory and drops any overflow.
+Green slots indicate that the ingredient is ready for the step. Yellow indicates a shortage. Hover over a stack to see how many more are needed, along with the step's recipe category and output. If the tree includes a recipe for the ingredient, the second line shows whether its inputs are ready. Otherwise, it reads “Base material”.
+
+Fluid use and shortages appear in mB. When several steps share a partially drainable container, each shows its own usage. Taking the container from any step removes all its entries. Fixed-volume cells split into whole units by recipe.
+
+Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to also drop the overflow. Use the NEI workbench recipe's transfer button to fill the crafting grid from both inventories, or use `Shift+C` to craft. Closing the area returns the grid contents to your inventory and drops any overflow.
 
 The Preparation Area uses ModularUI2 and requires NEI Kit on both sides in multiplayer.
 
