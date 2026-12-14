@@ -2,7 +2,12 @@
 
 [简体中文](README.zh-CN.md)
 
-NEI Kit extends GTNH's NotEnoughItems with a Preparation Area, a crafting HUD, in-world machine markers, a live LAN tracker, and recipe tab controls.
+NEI Kit adds features to GTNH's version of NotEnoughItems.
+
+- Follow your crafting tree live on the HUD or on another device on your local network.
+- Find the machines you need for each crafting step with in-world markers.
+- Send crafting materials to an expandable Preparation Area in one action. Take them out at any time or use them directly for crafting.
+- Hide or reorder NEI recipe tabs in the config.
 
 ![NEI Kit in a GTNH workshop and the same crafting plan on a phone](docs/images/overview.png)
 
@@ -10,33 +15,40 @@ NEI Kit extends GTNH's NotEnoughItems with a Preparation Area, a crafting HUD, i
 
 Put the JAR in your client's `mods` folder. NEI Kit targets GTNH 2.9.2 on Minecraft 1.7.10 with NEI 2.8.176-GTNH and UniMixins 0.3.1 or newer. [Download 1.3.0](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.0)
 
-The Preparation Area needs ModularUI2. In multiplayer, install NEI Kit and ModularUI2 on both sides to use it. A matching NEI Kit build on the server also enables machine inventory checks, multiblock outlines, and input hints.
+The Preparation Area requires ModularUI2. To use it in multiplayer, install both NEI Kit and ModularUI2 on the client and server. A matching NEI Kit build on the server also enables machine inventory checks, multiblock outlines, and input hints.
 
 Open **Mods → NEI Kit → Config** or run `/neikit` for settings. Use `/neikit help` for commands.
 
 ## Pull materials and craft
 
-Hover over a bookmark crafting chain in a supported container. Use `V` for all materials, `Shift+V` for missing materials, or `Ctrl+V` for steps you can craft with the stock already available. If a chest holds diamonds and logs and you still need to make planks and sticks for a diamond pickaxe, `Ctrl+V` pulls only the logs.
+In a supported container, hover over a bookmarked crafting chain and press `Ctrl+V` to pull only the materials for steps you can craft now. This saves inventory space for the steps you can do first, even on large crafting jobs.
 
-Click the chest above NEI's wrench to open the Preparation Area. Vanilla chests unlock 27 storage slots each, up to 32 chests. Ctrl-click the button to choose where pulled items go first. The chat reports how many went into the area.
+Click the chest button above NEI's settings wrench to open the Preparation Area. Ctrl-click the button to choose whether materials pulled from crafting chains go to the area or your inventory first.
 
-With a crafting tree active, materials are grouped by recipe and each stack shows the output it is for. Green means the ingredient is ready for that step. Yellow means more is needed. Hover over a stack to see the shortage and what the ingredient makes.
+With a crafting tree active, the Preparation Area groups materials by recipe. An icon on each stack shows what it is used to craft.
 
 ![The Preparation Area in game, with recipe icons, color-coded material slots, and a shortage tooltip](docs/images/preparation-area.png)
 
-Click **Take** or press `Ctrl+V` to move staged materials for ready steps into your inventory. Both actions count fluid already in nearby compatible machines. Shift-click **Fill** to fill your inventory, or Ctrl+Shift-click **Empty** to drop anything that will not fit. Use `Shift+C` at the built-in workbench to craft from both inventories.
+Click **Take** or press `Ctrl+V` to move materials for ready steps from the Preparation Area into your inventory. Shift-click **Fill** to fill your inventory. Ctrl+Shift-click **Empty** to clear the area and drop anything that will not fit.
 
 ## Track a crafting tree
 
-Open an NEI bookmark group's crafting tree and enable **Inventory Snapshot**. The HUD shows the remaining steps in dependency order. Purple marks steps that are ready once you take their materials from the Preparation Area. When the rest of the tree can be made at a crafting table, steps ready from your inventory turn blue. Once you obtain the requested outputs, the HUD and world markers stay clear until you reopen or edit the tree.
+Open an NEI bookmark group's crafting tree and enable **Inventory Snapshot**. The HUD shows the remaining steps in the order you need to do them.
 
-Nearby compatible machines are marked through walls. Each category is shown once below its recipes, and each craft count shows that step's readiness color. GregTech circuit configurations appear as icons beside the count. With server support, markers count items and fluids already in machine inputs. Aim at a multiblock to see where to add missing materials.
+- **Green** means the materials are ready and you can craft the recipe now.
+- **Yellow** means some materials are missing.
+- **Purple** means the materials are ready, with some or all of them in the Preparation Area.
+- **Blue** marks steps you can craft from your inventory when all remaining steps can be done at a crafting table.
+
+Once you obtain the requested outputs, the HUD and world markers stay clear until you reopen or edit the tree.
+
+Markers and optional outlines show nearby compatible machines through walls. Each craft count takes the color of that step's material status. With server support, the markers count items and fluids already in machine inputs.
 
 ![GregTech assembly line outlined through a glass wall, with item and fluid inputs marked](docs/images/multiblock-outline.png)
 
-Adjust the HUD and machine markers independently in the config screen. Use `/neikit handler` commands to hide categories or assign machines by hand. Hold Shift over a recipe tab to find its category ID.
+Adjust the HUD and machine markers independently in the config screen. Use `/neikit handler` commands to hide categories or assign machines manually.
 
-Enable **Share crafting plan** and open the link from chat on any device on the same network. The page updates live and follows the game's language.
+Enable **Share crafting plan** and open the link from chat on a device on the same local network to follow the plan live.
 
 ## Recipe tabs
 
