@@ -34,6 +34,18 @@ public final class PreparationLayoutChecks {
     public static void run() {
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
+        ItemStack[] inventory = new ItemStack[37];
+        Arrays.fill(inventory, 0, 36, coal);
+        check(StockMoves.playerRoom(inventory, iron, 64) == 0
+                && !StockMoves.storeInPlayer(inventory, iron, 64) && inventory[36] == null,
+                "An empty Backhand offhand cannot receive overflow");
+        inventory[36] = iron;
+        inventory[35] = null;
+        check(StockMoves.playerRoom(inventory, iron, 64) == 64
+                && StockMoves.storeInPlayer(inventory, iron, 64)
+                && StockMoves.sameItem(inventory[35], iron) && inventory[36] == iron && iron.stackSize == 1,
+                "The last backpack slot receives items even when the offhand holds a matching stack");
+
         RecipeId first = recipe(new ItemStack(Items.bucket), iron);
         RecipeId second = recipe(new ItemStack(Items.minecart), iron, coal);
         List<BookmarkItem> ingredients = Arrays.asList(ingredient(first, iron, 4), ingredient(second, iron, 7),

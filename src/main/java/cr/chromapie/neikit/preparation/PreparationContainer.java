@@ -1,7 +1,5 @@
 package cr.chromapie.neikit.preparation;
 
-import java.util.Arrays;
-
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.InventoryBasic;
@@ -251,8 +249,7 @@ final class PreparationContainer extends ModularContainer {
         }
 
         boolean fitsOutput() {
-            int empty = (int) Arrays.stream(player).filter(stack -> stack == null).count();
-            return StockMoves.room(player, empty, output, getPlayer().inventory.getInventoryStackLimit())
+            return StockMoves.playerRoom(player, output, getPlayer().inventory.getInventoryStackLimit())
                     >= output.stackSize;
         }
     }

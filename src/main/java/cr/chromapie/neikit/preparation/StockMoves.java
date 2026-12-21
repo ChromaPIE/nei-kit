@@ -6,6 +6,9 @@ import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.item.ItemStack;
 
 final class StockMoves {
+    // Backhand appends the offhand after the hotbar and three inventory rows.
+    private static final int PLAYER_STORAGE_SLOTS = 36;
+
     private StockMoves() {}
 
     static boolean sameItem(ItemStack a, ItemStack b) {
@@ -16,29 +19,31 @@ final class StockMoves {
         return Math.min(64, stack.getMaxStackSize());
     }
 
-    static int room(ItemStack[] slots, int emptySlots, ItemStack stack, int limit) {
-        int count = emptySlots * Math.min(limit, limit(stack));
-        for (ItemStack current : slots) {
-            if (sameItem(stack, current)) {
-                count += Math.max(0, Math.min(limit, limit(current)) - current.stackSize);
+    static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
+        int count = 0;
+        int limit = Math.min(inventoryLimit, limit(stack));
+        int end = Math.min(slots.length, PLAYER_STORAGE_SLOTS);
+        for (int i = 0; i < end; i++) {
+            ItemStack current = slots[i];
+            if (current == null) {
+                count += limit;
+            } else if (sameItem(stack, current)) {
+                count += Math.max(0, limit - current.stackSize);
             }
         }
         return count;
     }
 
     static int playerRoom(InventoryPlayer inventory, ItemStack stack) {
-        int empty = 0;
-        for (ItemStack current : inventory.mainInventory) {
-            if (current == null) empty++;
-        }
-        return room(inventory.mainInventory, empty, stack, inventory.getInventoryStackLimit());
+        return playerRoom(inventory.mainInventory, stack, inventory.getInventoryStackLimit());
     }
 
     /** Inserts into a snapshot without mutating any of the stack objects shared with the real inventory. */
     static boolean storeInPlayer(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
         int remaining = stack.stackSize;
         int limit = Math.min(inventoryLimit, limit(stack));
-        for (int i = 0; i < slots.length && remaining > 0; i++) {
+        int end = Math.min(slots.length, PLAYER_STORAGE_SLOTS);
+        for (int i = 0; i < end && remaining > 0; i++) {
             ItemStack current = slots[i];
             if (sameItem(stack, current) && current.stackSize < limit) {
                 int count = Math.min(remaining, limit - current.stackSize);
@@ -46,7 +51,7 @@ final class StockMoves {
                 remaining -= count;
             }
         }
-        for (int i = 0; i < slots.length && remaining > 0; i++) {
+        for (int i = 0; i < end && remaining > 0; i++) {
             if (slots[i] == null) {
                 int count = Math.min(remaining, limit);
                 slots[i] = copyWithCount(stack, count);
