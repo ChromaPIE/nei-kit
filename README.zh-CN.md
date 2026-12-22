@@ -10,6 +10,8 @@ GTNH 版 NotEnoughItems 特性增强模组
 
 ![GTNH 实机中的 NEI Kit 与手机上同步的合成计划](docs/images/overview.png)
 
+### 聊天，玩服，交流新特性，欢迎加入【CHROOM - ON GTNH】：https://qm.qq.com/q/UAhkeZgGw8
+
 ## 安装
 
 将 JAR 放入客户端的 `mods` 文件夹。适用于 GTNH 2.9.3（Minecraft 1.7.10、NEI 2.8.178-GTNH和 UniMixins 0.3.1 或更高版本）。[下载 1.3.2](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.2)
