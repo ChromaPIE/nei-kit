@@ -29,7 +29,7 @@ abstract class PreparationTreeMixin {
     @Shadow public abstract GuiContainer getFirstScreen();
 
     @WrapOperation(method = "rebuildTree", at = @At(value = "INVOKE", target =
-            "Lcodechicken/nei/recipe/AutoCraftingManager;getInventoryItems(Lnet/minecraft/client/gui/inventory/GuiContainer;)Lcodechicken/nei/ItemStackAmount;"))
+            "Lcodechicken/nei/ItemStackAmount;of(Lnet/minecraft/client/gui/inventory/GuiContainer;)Lcodechicken/nei/ItemStackAmount;"))
     private ItemStackAmount neikit$includeStockInSnapshot(GuiContainer gui, Operation<ItemStackAmount> original) {
         ItemStackAmount snapshot = original.call(gui);
         if (!PreparationClient.isPreparationScreen(gui)) PreparationClient.addStock(snapshot);

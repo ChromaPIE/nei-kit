@@ -12,7 +12,7 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 
 @Mod(modid = NeiKit.MOD_ID, name = "NEI Kit", version = Tags.VERSION,
         acceptedMinecraftVersions = "[1.7.10]", acceptableRemoteVersions = "*",
-        dependencies = "required-after:NotEnoughItems@[2.8.176-GTNH];required-after:unimixins@[0.3.1,);after:modularui2",
+        dependencies = "required-after:NotEnoughItems@[2.8.178-GTNH];required-after:unimixins@[0.3.1,);after:modularui2",
         guiFactory = "cr.chromapie.neikit.ConfigGuiFactory")
 public final class NeiKit {
     public static final String MOD_ID = "neikit";

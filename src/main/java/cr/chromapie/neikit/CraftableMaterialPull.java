@@ -161,14 +161,13 @@ public final class CraftableMaterialPull {
         }
 
         PhysicalStock stock = new PhysicalStock(chain);
-        boolean paused = StackInfo.isPausedItemDamageSound();
         StackInfo.pauseItemDamageSound(true);
         try {
             for (RecipeId recipe : order) {
                 stock.reserve(recipe, pending.get(recipe));
             }
         } finally {
-            StackInfo.pauseItemDamageSound(paused);
+            StackInfo.pauseItemDamageSound(false);
         }
         for (BookmarkItem item : chain.initialItems) {
             long amount = stock.reserved.amounts.getOrDefault(item, 0L);

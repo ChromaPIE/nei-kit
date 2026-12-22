@@ -25,6 +25,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             if (loadedMods.contains("modularui2")) {
                 mixins.add("PreparationBookmarkMixin");
                 mixins.add("PreparationCraftingMixin");
+                mixins.add("PreparationInventoryMixin");
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
                 mixins.add("PreparationGridMixin");

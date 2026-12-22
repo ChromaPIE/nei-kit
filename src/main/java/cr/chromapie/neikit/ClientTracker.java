@@ -41,7 +41,7 @@ public final class ClientTracker {
     private static final String SNAPSHOT_KEY = "craftingTree.useInventorySnapshot";
     private static final int REFRESH_TICKS = 5;
 
-    // These two NEI 2.8.176 fields identify the group opened by the native crafting-tree GUI.
+    // These two NEI fields identify the group opened by the native crafting-tree GUI.
     private static final Field TREE_GRID = ReflectionHelper.findField(GuiCraftingTree.class, "grid");
     private static final Field TREE_GROUP = ReflectionHelper.findField(GuiCraftingTree.class, "groupId");
 

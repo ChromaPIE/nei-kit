@@ -1,11 +1,8 @@
 package cr.chromapie.neikit.mixin;
 
-import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.IntStream;
 
-import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -15,68 +12,43 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import codechicken.nei.recipe.GuiRecipe;
 import codechicken.nei.recipe.GuiRecipeTabs;
 import codechicken.nei.recipe.IRecipeHandler;
 import cr.chromapie.neikit.RecipeTabRules;
 
 @Mixin(value = GuiRecipeTabs.class, priority = 900, remap = false)
 public abstract class RecipeTabsMixin {
-    @Shadow @Final private Rectangle area;
     @Shadow private List<? extends IRecipeHandler> currenthandlers;
-    @Shadow private int categoriesPerPage;
-    @Shadow private int numHandlers;
-    @Shadow private int pageCount;
-    @Shadow private int pageNumber;
     @Shadow private int recipetype;
 
-    @Shadow public abstract void update(GuiRecipe<?> gui);
-    @Shadow public abstract void refreshPage();
-    @Shadow private void updateArrows(int tabHeight) {}
+    @Shadow public abstract void update(List<? extends IRecipeHandler> handlers, int recipetype);
 
-    @Unique private GuiRecipe<?> neikit$screen;
+    @Unique private List<? extends IRecipeHandler> neikit$handlers;
+    @Unique private int neikit$selected;
     @Unique private RecipeTabRules neikit$rules;
     @Unique private int[] neikit$sourceIndices;
 
-    @Inject(method = "update", at = @At("HEAD"))
-    private void neikit$beginUpdate(GuiRecipe<?> gui, CallbackInfo ci) {
-        neikit$sourceIndices = null;
-    }
-
-    @Inject(method = "update", at = @At("TAIL"), order = 2000)
-    private void neikit$prepareTabs(GuiRecipe<?> gui, CallbackInfo ci) {
-        neikit$screen = gui;
+    @Inject(method = "update", at = @At(value = "INVOKE", target = "Lcodechicken/nei/recipe/GuiRecipeTabs;rebuild()V"),
+            order = 2000)
+    private void neikit$prepareTabs(List<? extends IRecipeHandler> handlers, int type, CallbackInfo ci) {
+        // Keep the unfiltered list so a settings change can restore hidden tabs.
+        neikit$handlers = currenthandlers;
+        neikit$selected = recipetype;
         neikit$rules = RecipeTabRules.current();
-        if (neikit$rules.isEmpty() || numHandlers == 0 || categoriesPerPage == 0) {
-            return;
-        }
+        neikit$sourceIndices = null;
+        if (neikit$rules.isEmpty()) return;
 
-        // The component's handlers include NEI's query results and earlier tab filters.
-        int sourceCount = Math.min(numHandlers, currenthandlers.size());
-        int[] indices = neikit$rules.tabIndices(currenthandlers.subList(0, sourceCount));
-        if (indices.length == sourceCount && IntStream.range(0, sourceCount).allMatch(index -> indices[index] == index)) {
-            return;
-        }
-
-        int selected = recipetype;
+        int[] indices = neikit$rules.tabIndices(currenthandlers);
         recipetype = -1;
         List<IRecipeHandler> visible = new ArrayList<>(indices.length);
         for (int index : indices) {
-            if (index == selected) {
+            if (index == neikit$selected) {
                 recipetype = visible.size();
             }
             visible.add(currenthandlers.get(index));
         }
         neikit$sourceIndices = indices;
         currenthandlers = visible;
-        numHandlers = visible.size();
-        pageCount = Math.max(1, (numHandlers + categoriesPerPage - 1) / categoriesPerPage);
-        pageNumber = Math.max(0, recipetype) / categoriesPerPage;
-        if (numHandlers == 0) {
-            area.width = 0;
-        }
-        refreshPage();
-        updateArrows(GuiRecipeTabs.getTabHeight());
     }
 
     @Inject(method = { "draw", "handleTooltip" }, at = @At("HEAD"))
@@ -89,15 +61,20 @@ public abstract class RecipeTabsMixin {
         neikit$applyChangedSettings();
     }
 
+    @Inject(method = "mouseScrolled", at = @At("HEAD"), cancellable = true, order = 1100)
+    private void neikit$skipEmptyTabs(CallbackInfoReturnable<Boolean> cir) {
+        if (currenthandlers.isEmpty()) cir.setReturnValue(false);
+    }
+
     @Unique
     private void neikit$applyChangedSettings() {
-        if (neikit$screen != null && neikit$rules != RecipeTabRules.current()) {
-            update(neikit$screen);
+        if (neikit$handlers != null && neikit$rules != RecipeTabRules.current()) {
+            update(neikit$handlers, neikit$selected);
         }
     }
 
     // The constructor stores this index for clicks. NEI draws selection using the visible slot separately.
-    @ModifyArg(method = "refreshPage", at = @At(value = "INVOKE", target = "Lcodechicken/nei/recipe/GuiRecipeTabs$3;<init>"
+    @ModifyArg(method = "refreshPage", at = @At(value = "INVOKE", target = "Lcodechicken/nei/recipe/GuiRecipeTabs$1;<init>"
             + "(Lcodechicken/nei/recipe/GuiRecipeTabs;Lcodechicken/nei/recipe/IRecipeHandler;III)V"), index = 4, order = 900)
     private int neikit$clickSourceIndex(int visibleIndex) {
         return neikit$sourceIndices == null ? visibleIndex : neikit$sourceIndices[visibleIndex];
