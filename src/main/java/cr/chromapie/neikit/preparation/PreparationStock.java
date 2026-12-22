@@ -9,8 +9,10 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.IRecipe;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.util.ChatComponentTranslation;
@@ -18,6 +20,7 @@ import net.minecraft.world.World;
 import net.minecraftforge.common.IExtendedEntityProperties;
 import net.minecraftforge.common.util.Constants.NBT;
 import net.minecraftforge.event.entity.EntityEvent;
+import net.minecraftforge.oredict.OreDictionary;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -220,6 +223,43 @@ final class PreparationStock implements IExtendedEntityProperties {
         sentRevision = -1;
         resetSync = true;
         sync(player);
+    }
+
+    boolean subscribed() {
+        return subscribed;
+    }
+
+    ItemStack takeIngredient(InventoryCrafting grid, int index, ItemStack template, IRecipe recipe,
+            ItemStack output, World world) {
+        if (used() == 0) return null;
+        for (int i = 0; i < SIZE; i++) {
+            if (StockMoves.sameItem(items.getStackInSlot(i), template)) return items.decrStackSize(i, 1);
+        }
+
+        // Check alternatives against the server's recipe, including output metadata and NBT.
+        int[] ores = OreDictionary.getOreIDs(template);
+        ItemStack original = grid.getStackInSlot(index);
+        try {
+            for (int i = 0; i < SIZE; i++) {
+                ItemStack item = items.getStackInSlot(i);
+                if (item == null || item.getItem() != template.getItem() && !sharesOre(item, ores)) continue;
+                grid.setInventorySlotContents(index, StockMoves.copyWithCount(item, 1));
+                if (recipe.matches(grid, world) && ItemStack.areItemStacksEqual(output, recipe.getCraftingResult(grid))) {
+                    return items.decrStackSize(i, 1);
+                }
+            }
+            return null;
+        } finally {
+            grid.setInventorySlotContents(index, original);
+        }
+    }
+
+    private static boolean sharesOre(ItemStack item, int[] ores) {
+        if (ores.length == 0) return false;
+        for (int id : OreDictionary.getOreIDs(item)) {
+            for (int ore : ores) if (id == ore) return true;
+        }
+        return false;
     }
 
     void sync(EntityPlayerMP player) {

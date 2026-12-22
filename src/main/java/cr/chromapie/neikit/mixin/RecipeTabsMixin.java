@@ -20,6 +20,7 @@ import cr.chromapie.neikit.RecipeTabRules;
 public abstract class RecipeTabsMixin {
     @Shadow private List<? extends IRecipeHandler> currenthandlers;
     @Shadow private int recipetype;
+    @Shadow private int pageNumber;
 
     @Shadow public abstract void update(List<? extends IRecipeHandler> handlers, int recipetype);
 
@@ -56,14 +57,21 @@ public abstract class RecipeTabsMixin {
         neikit$applyChangedSettings();
     }
 
-    @Inject(method = { "mouseClicked", "mouseScrolled" }, at = @At("HEAD"))
+    @Inject(method = "mouseClicked", at = @At("HEAD"))
     private void neikit$refreshBeforeInput(CallbackInfoReturnable<Boolean> cir) {
         neikit$applyChangedSettings();
     }
 
-    @Inject(method = "mouseScrolled", at = @At("HEAD"), cancellable = true, order = 1100)
+    @Inject(method = "mouseScrolled", at = @At("HEAD"), cancellable = true)
     private void neikit$skipEmptyTabs(CallbackInfoReturnable<Boolean> cir) {
+        neikit$applyChangedSettings();
         if (currenthandlers.isEmpty()) cir.setReturnValue(false);
+    }
+
+    // A hidden selection uses -1. With one tab per page NEI would start at page -1.
+    @Inject(method = "refreshPage", at = @At("HEAD"))
+    private void neikit$clampHiddenSelection(CallbackInfo ci) {
+        if (pageNumber < 0) pageNumber = 0;
     }
 
     @Unique

@@ -46,13 +46,13 @@ import cpw.mods.fml.relauncher.Side;
 import cr.chromapie.neikit.MachineFluids;
 
 public final class PreparationClient {
-    private static final ItemStack[] EMPTY = new ItemStack[0];
+    private static final PreparationInventory EMPTY = new PreparationInventory(new ItemStack[0]);
     private static final AtomicInteger CRAFT_IDS = new AtomicInteger();
     private static final Map<Integer, CompletableFuture<Integer>> CRAFTS = new ConcurrentHashMap<>();
     private static final Map<Integer, PendingTake> TAKES = new HashMap<>();
     private static int takeId;
     private static volatile NetworkManager remote;
-    private static volatile ItemStack[] stock = EMPTY;
+    private static volatile PreparationInventory stock = EMPTY;
     private static volatile long version;
     private static ItemStack[] incoming;
     private static NetworkManager subscribed;
@@ -110,7 +110,7 @@ public final class PreparationClient {
     private static long syncStock(PreparationStock target, long previousVersion) {
         long current = version;
         if (current != previousVersion) {
-            ItemStack[] items = stock;
+            ItemStack[] items = stock.slots;
             for (int i = 0; i < PreparationStock.SIZE; i++) {
                 ItemStack stack = i < items.length ? items[i] : null;
                 if (!ItemStack.areItemStacksEqual(stack, target.items.getStackInSlot(i))) {
@@ -122,9 +122,24 @@ public final class PreparationClient {
     }
 
     public static void addStock(ItemStackAmount destination) {
-        for (ItemStack item : stock) {
-            if (item != null) destination.add(item);
+        stock.addTo(destination);
+    }
+
+    static PreparationInventory stock() {
+        return stock;
+    }
+
+    public static ItemStackAmount planningInventory(GuiContainer gui, ItemStackAmount inventory) {
+        // The workbench and supported ME terminals already expose staged items to the crafting executor.
+        return stock.plan(inventory, isPreparationScreen(gui) || TerminalStock.supports(gui));
+    }
+
+    public static GuiContainer inventoryScreen(GuiContainer gui) {
+        if (gui instanceof IGuiContainerOverlay) {
+            GuiContainer first = ((IGuiContainerOverlay) gui).getFirstScreen();
+            if (first != null) return first;
         }
+        return gui;
     }
 
     static void takeCraftable(PreparationContainer container) {
@@ -134,8 +149,7 @@ public final class PreparationClient {
         if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen);
     }
 
-    public static ItemStackAmount inventoryFor(GuiContainer gui, ItemStackAmount original) {
-        if (!(gui instanceof PreparationScreen)) return original;
+    public static ItemStackAmount workbenchInventory(GuiContainer gui) {
         // The real slots include the expansion chest and the result preview.
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
         ItemStackAmount available = ItemStackAmount.of(Arrays.asList(gui.mc.thePlayer.inventory.mainInventory));
@@ -260,10 +274,10 @@ public final class PreparationClient {
     static void receiveStock(NetHandlerPlayClient handler, PreparationNetwork.Stock reply) {
         if (!connected(handler)) return;
         if (reply.reset) incoming = new ItemStack[PreparationStock.SIZE];
-        if (incoming == null) incoming = Arrays.copyOf(stock, PreparationStock.SIZE);
+        if (incoming == null) incoming = Arrays.copyOf(stock.slots, PreparationStock.SIZE);
         for (PreparationNetwork.SlotUpdate change : reply.slots) incoming[change.index] = change.stack;
         if (reply.last) {
-            stock = reply.capacity == 0 ? EMPTY : incoming;
+            stock = reply.capacity == 0 ? EMPTY : new PreparationInventory(incoming);
             incoming = null;
             version++;
         }

@@ -42,16 +42,16 @@ final class PreparationCrafting extends DefaultOverlayHandler {
 
     @Override
     public int transferRecipe(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
-        ItemStack[] layout = layout(gui, handler, index);
+        int count = multiplier == 0 ? 64 : Math.min(64, multiplier);
+        ItemStack[] layout = layout(gui, handler, index, count);
         PositionedStack result = handler.getResultStack(index);
         if (layout == null || result == null || result.item == null) return 0;
-        int count = multiplier == 0 ? 64 : Math.min(64, multiplier);
         return PreparationClient.fill(gui, layout, result.item.copy(), count) ? count : 0;
     }
 
     @Override
     public boolean craft(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
-        ItemStack[] layout = layout(gui, handler, index);
+        ItemStack[] layout = layout(gui, handler, index, 1);
         PositionedStack result = handler.getResultStack(index);
         return layout != null && result != null && result.item != null
                 && PreparationClient.craft(gui, layout, result.item.copy(), Math.min(64, multiplier));
@@ -77,7 +77,7 @@ final class PreparationCrafting extends DefaultOverlayHandler {
         return slots;
     }
 
-    private ItemStack[] layout(GuiContainer gui, IRecipeHandler handler, int index) {
+    private ItemStack[] layout(GuiContainer gui, IRecipeHandler handler, int index, int batches) {
         List<PositionedStack> ingredients = handler.getIngredientStacks(index);
         int[] slots = gridSlots(ingredients);
         if (slots == null) return null;
@@ -86,10 +86,14 @@ final class PreparationCrafting extends DefaultOverlayHandler {
         List<IngredientDistribution> assigned = assignIngredients(ingredients, available);
         ItemStack[] grid = new ItemStack[9];
         for (int i = 0; i < ingredients.size(); i++) {
-            ItemStack selected = assigned.get(i).permutation;
+            IngredientDistribution assignment = assigned.get(i);
+            ItemStack selected = assignment.permutation;
             if (selected == null || selected.stackSize <= 0) return null;
+            batches = Math.min(batches, assignment.distrib.invAmount / assignment.distrib.distributed);
+            batches = Math.min(batches, StockMoves.limit(selected) / selected.stackSize);
             grid[slots[i]] = selected.copy();
         }
+        PreparationClient.stock().preferStaged(ingredients, slots, grid, Math.max(1, batches));
         return grid;
     }
 

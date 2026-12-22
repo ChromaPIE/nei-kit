@@ -5,6 +5,8 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.item.ItemStack;
 
+import codechicken.nei.NEIServerUtils;
+
 final class StockMoves {
     // Backhand appends the offhand after the hotbar and three inventory rows.
     private static final int PLAYER_STORAGE_SLOTS = 36;
@@ -13,6 +15,13 @@ final class StockMoves {
 
     static boolean sameItem(ItemStack a, ItemStack b) {
         return a != null && b != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    // AE2 prefetches before crafting and sends unused refills to ME storage.
+    static boolean needsRefill(ItemStack current) {
+        if (current == null) return true;
+        return current.stackSize == 1 && (!current.getItem().hasContainerItem(current)
+                || current.getItem().doesContainerItemLeaveCraftingGrid(current));
     }
 
     static int limit(ItemStack stack) {
@@ -65,6 +74,33 @@ final class StockMoves {
         ItemStack copy = stack.copy();
         copy.stackSize = count;
         return copy;
+    }
+
+    static ItemStack reserveIngredient(ItemStack[] staged, ItemStack[] grid, ItemStack[] player, ItemStack want,
+            int amount, boolean stagingFirst) {
+        if (stagingFirst) {
+            ItemStack selected = take(staged, want, null, amount);
+            selected = take(grid, want, selected, amount);
+            return take(player, want, selected, amount);
+        }
+        // A full bag may need to free a slot for the old grid or the crafted output.
+        ItemStack selected = take(grid, want, null, amount);
+        selected = take(player, want, selected, amount);
+        return take(staged, want, selected, amount);
+    }
+
+    private static ItemStack take(ItemStack[] source, ItemStack want, ItemStack selected, int amount) {
+        for (int i = 0; i < source.length && (selected == null || selected.stackSize < amount); i++) {
+            ItemStack current = source[i];
+            if (current == null || current.stackSize <= 0 || (selected == null
+                    ? !NEIServerUtils.areStacksSameTypeCraftingWithNBT(want, current)
+                    : !sameItem(selected, current))) continue;
+            int count = Math.min(current.stackSize, amount - (selected == null ? 0 : selected.stackSize));
+            if (selected == null) selected = copyWithCount(current, count);
+            else selected.stackSize += count;
+            source[i] = count == current.stackSize ? null : copyWithCount(current, current.stackSize - count);
+        }
+        return selected;
     }
 
     static void putInPlayer(InventoryPlayer inventory, ItemStack remainder) {

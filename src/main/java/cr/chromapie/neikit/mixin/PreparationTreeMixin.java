@@ -31,9 +31,7 @@ abstract class PreparationTreeMixin {
     @WrapOperation(method = "rebuildTree", at = @At(value = "INVOKE", target =
             "Lcodechicken/nei/ItemStackAmount;of(Lnet/minecraft/client/gui/inventory/GuiContainer;)Lcodechicken/nei/ItemStackAmount;"))
     private ItemStackAmount neikit$includeStockInSnapshot(GuiContainer gui, Operation<ItemStackAmount> original) {
-        ItemStackAmount snapshot = original.call(gui);
-        if (!PreparationClient.isPreparationScreen(gui)) PreparationClient.addStock(snapshot);
-        return snapshot;
+        return PreparationClient.planningInventory(gui, original.call(gui));
     }
 
     @Inject(method = "onHotkeyPressed", at = @At("HEAD"), cancellable = true)

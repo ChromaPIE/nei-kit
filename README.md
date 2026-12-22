@@ -13,7 +13,7 @@ NEI Kit adds features to GTNH's version of NotEnoughItems.
 
 ## Install
 
-Put the JAR in your client's `mods` folder. NEI Kit targets GTNH 2.9.3 on Minecraft 1.7.10 with NEI 2.8.178-GTNH and UniMixins 0.3.1 or newer. [Download 1.3.2](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.2)
+Put the JAR in your client's `mods` folder. NEI Kit targets GTNH 2.9.3 on Minecraft 1.7.10 and requires NEI 2.8.178 or newer and UniMixins 0.3.1 or newer. [Download 1.3.3](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.3)
 
 The Preparation Area requires ModularUI2 (2.3.99-1.7.10 in GTNH 2.9.3). To use it in multiplayer, install both NEI Kit and ModularUI2 on the client and server. A matching NEI Kit build on the server also enables machine inventory checks, multiblock outlines, and input hints.
 

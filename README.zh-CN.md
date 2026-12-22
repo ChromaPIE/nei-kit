@@ -14,7 +14,7 @@ GTNH 版 NotEnoughItems 特性增强模组
 
 ## 安装
 
-将 JAR 放入客户端的 `mods` 文件夹。适用于 GTNH 2.9.3（Minecraft 1.7.10、NEI 2.8.178-GTNH和 UniMixins 0.3.1 或更高版本）。[下载 1.3.2](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.2)
+将 JAR 放入客户端的 `mods` 文件夹。适用于 GTNH 2.9.3（Minecraft 1.7.10），需要 NEI 2.8.178 或更高版本及 UniMixins 0.3.1 或更高版本。[下载 1.3.3](https://github.com/ChromaPIE/nei-kit/releases/tag/v1.3.3)
 
 备料区特性需额外安装 ModularUI2（GTNH 2.9.3 使用 2.3.99-1.7.10），且联机时双端均需安装 NEI Kit 和 ModularUI2。服务端安装同版本的 NEI Kit 后，还可读取机器库存、显示多方块轮廓和入料提示。
 

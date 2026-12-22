@@ -6,20 +6,31 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.ShapedRecipes;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.ItemFluidContainer;
+import net.minecraftforge.oredict.OreDictionary;
 
 import codechicken.nei.ItemStackAmount;
+import codechicken.nei.PositionedStack;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.item.ItemFluidDisplay;
+import codechicken.nei.recipe.GuiOverlayButton.ItemOverlayState;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.chain.RecipeChainMath;
+import cpw.mods.fml.relauncher.FMLRelaunchLog;
+import cpw.mods.fml.relauncher.ReflectionHelper;
+import cpw.mods.fml.relauncher.Side;
 import cr.chromapie.neikit.MachineFluids;
 import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
@@ -91,6 +102,9 @@ public final class PreparationLayoutChecks {
                 "Splitting one physical stack after a transfer does not create an empty seventeenth page");
         check(pages.get(0)[0].amount == 4 && pages.get(0)[1].amount == 7,
                 "Both recipe shares are still visible after the transfer");
+        checkChainInventory();
+        checkRepeatedIngredients();
+        checkTerminalIngredients();
         checkFinalRecipeMaterials();
         checkStepOutputs();
         checkStepShortages();
@@ -98,6 +112,131 @@ public final class PreparationLayoutChecks {
         checkSharedIntermediate();
         checkFluidContainers();
         System.out.println(checks + " preparation checks passed");
+    }
+
+    private static void checkChainInventory() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack[] slots = new ItemStack[PreparationStock.SIZE];
+        slots[0] = StockMoves.copyWithCount(iron, 2);
+        slots[slots.length - 1] = StockMoves.copyWithCount(iron, 3);
+        PreparationInventory staged = new PreparationInventory(slots);
+        ItemStackAmount bag = ItemStackAmount.of(Collections.singletonList(iron));
+        ItemStackAmount planned = staged.plan(ItemStackAmount.of(bag), false);
+        check(planned.get(iron) == 6 && bag.get(iron) == 1, "The bag preview counts every staged page");
+        check(staged.plan(planned, true).get(iron) == 6, "A workbench snapshot already includes preparation stock");
+
+        List<ItemStack> network = Collections.singletonList(StockMoves.copyWithCount(iron, 7));
+        ItemStackAmount cache = ItemStackAmount.of(network);
+        ItemStackAmount visible = ItemStackAmount.of(bag);
+        visible.addAll(staged.terminalItems(network, () -> {
+            throw new AssertionError("An active terminal supplied its ME items already");
+        }));
+        ItemStackAmount covered = ItemStackAmount.of(bag);
+        covered.addAll(staged.terminalItems(Collections.emptyList(), () -> cache));
+        check(visible.equals(covered) && staged.plan(covered, true).get(iron) == 13,
+                "A tree over the terminal sees the same bag, preparation and ME counts as the terminal");
+        check(cache.get(iron) == 7 && network.get(0).stackSize == 7, "The ME cache stays independent of staged stock");
+        check(ItemStackAmount.of(staged.terminalItems(Collections.emptyList(), () -> null)).get(iron) == 5,
+                "An empty ME network still exposes preparation stock");
+
+        ItemStack bucket = new ItemStack(Items.bucket);
+        RecipeId recipe = recipe(bucket, iron);
+        RecipeChainMath chain = RecipeChainMath.of(Arrays.asList(result(recipe, bucket), ingredient(recipe, iron, 14)),
+                Collections.emptySet());
+        for (ItemStack stack : covered.values()) chain.initialItems.add(BookmarkItem.of(-1, stack));
+        chain.refresh();
+        check(chain.requiredAmount.getOrDefault(chain.recipeIngredients.get(0), 0L) == 1,
+                "NEI reports exactly one missing ingot when a recipe requires fourteen and thirteen are available");
+    }
+
+    private static void checkRepeatedIngredients() {
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        PositionedStack slot = new PositionedStack(iron, 25, 6, false);
+        List<PositionedStack> recipe = Collections.nCopies(4, slot);
+        PreparationInventory staged = new PreparationInventory(new ItemStack[] { iron });
+        List<ItemStack> player = Collections.singletonList(iron);
+        ItemStackAmount network = ItemStackAmount.of(player);
+        List<ItemOverlayState> matches = staged.terminalPresence(recipe, player, network);
+        check(matches.stream().filter(ItemOverlayState::isPresent).count() == 3,
+                "Four identical slots cannot reuse a single ME item after the bag and staged items run out");
+        network.put(iron, 2);
+        check(staged.terminalPresence(recipe, player, network).stream().allMatch(ItemOverlayState::isPresent)
+                && network.get(iron) == 2 && iron.stackSize == 1,
+                "Each source contributes its own quantity without changing the source stacks");
+        network.put(iron, 0);
+        matches = staged.terminalPresence(recipe, player, network);
+        check(matches.stream().filter(ItemOverlayState::isPresent).count() == 2,
+                "Craftable-only ME entries contribute no stored items");
+    }
+
+    private static void checkTerminalIngredients() {
+        // OreDictionary initializes Forge logging outside the usual game launch sequence.
+        ReflectionHelper.setPrivateValue(FMLRelaunchLog.class, null, Side.SERVER, "side");
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        check(StockMoves.needsRefill(null) && StockMoves.needsRefill(new ItemStack(Items.iron_ingot))
+                && !StockMoves.needsRefill(iron), "Only empty or depleted terminal slots request a staged item");
+        Item tool = new Item() {
+            @Override
+            public boolean doesContainerItemLeaveCraftingGrid(ItemStack stack) {
+                return false;
+            }
+        };
+        tool.setContainerItem(tool);
+        check(!StockMoves.needsRefill(new ItemStack(tool)), "A tool remaining in the matrix needs no staged spare");
+        ItemStack[] staged = { iron };
+        ItemStack[] matrix = { iron };
+        ItemStack[] bag = { iron };
+        ItemStack selected = StockMoves.reserveIngredient(staged, matrix, bag, iron, 1, true);
+        check(selected.stackSize == 1 && staged[0].stackSize == 1 && matrix[0] == iron && bag[0] == iron,
+                "The workbench takes staged stock before identical grid and player stacks");
+        selected = StockMoves.reserveIngredient(staged, matrix, bag, iron, 4, true);
+        check(selected.stackSize == 4 && staged[0] == null && matrix[0] == null && bag[0].stackSize == 1
+                && iron.stackSize == 2, "A batch reserves each physical ingredient once without editing live stacks");
+
+        PreparationStock stock = new PreparationStock();
+        InventoryCrafting grid = new InventoryCrafting(new Container() {
+            @Override
+            public boolean canInteractWith(EntityPlayer player) {
+                return true;
+            }
+        }, 3, 3);
+        ItemStack oak = new ItemStack(Blocks.planks);
+        ItemStack spruce = new ItemStack(Blocks.planks, 1, 1);
+        PositionedStack wood = new PositionedStack(new ItemStack[] { oak, spruce }, 25, 6, false);
+        PreparationInventory variants = new PreparationInventory(new ItemStack[] { spruce });
+        ItemStack[] layout = { oak, oak };
+        variants.preferStaged(Arrays.asList(wood, wood), new int[] { 0, 1 }, layout, 1);
+        check(StockMoves.sameItem(layout[0], spruce) && layout[1] == oak && spruce.stackSize == 1,
+                "One staged spruce plank takes priority over more abundant oak in exactly one slot");
+        layout = new ItemStack[] { oak, spruce };
+        variants.preferStaged(Arrays.asList(wood, new PositionedStack(spruce, 25, 24, false)),
+                new int[] { 0, 1 }, layout, 1);
+        check(layout[0] == oak && layout[1] == spruce, "A flexible slot leaves the only required spruce plank reserved");
+        layout = new ItemStack[] { oak };
+        variants.preferStaged(Collections.singletonList(wood), new int[] { 0 }, layout, 8);
+        check(layout[0] == oak, "One spare plank cannot replace a stack needed to fill eight batches");
+        ItemStack sticks = new ItemStack(Items.stick, 4);
+        grid.setInventorySlotContents(0, oak);
+        grid.setInventorySlotContents(3, oak.copy());
+        ItemStack planks = new ItemStack(Blocks.planks, 1, 32767);
+        ShapedRecipes recipe = new ShapedRecipes(1, 2, new ItemStack[] { planks, planks }, sticks);
+        stock.items.setInventorySlotContents(0, spruce.copy());
+        stock.items.setInventorySlotContents(4, oak.copy());
+        ItemStack taken = stock.takeIngredient(grid, 0, oak, recipe, sticks, null);
+        check(StockMoves.sameItem(taken, oak) && stock.used() == 1, "An exact staged item is used before ME extraction");
+        check(stock.takeIngredient(grid, 0, oak, recipe, new ItemStack(Items.coal), null) == null
+                && stock.used() == 1 && grid.getStackInSlot(0) == oak, "A different output rejects the substitution");
+        taken = stock.takeIngredient(grid, 0, oak, recipe, sticks, null);
+        check(taken != null && taken.getItemDamage() == 1 && stock.used() == 0 && grid.getStackInSlot(0) == oak,
+                "A valid staged alternative supplies the next ingredient and preserves the recipe template");
+        check(stock.takeIngredient(grid, 0, oak, recipe, sticks, null) == null,
+                "An exhausted preparation area falls through to the terminal");
+        ItemStack alternate = new ItemStack(Blocks.log);
+        OreDictionary.registerOre("neikitTestWood", oak.copy());
+        OreDictionary.registerOre("neikitTestWood", alternate.copy());
+        stock.items.setInventorySlotContents(1, alternate);
+        check(stock.takeIngredient(grid, 0, oak, recipe, sticks, null) == null && stock.used() == 1,
+                "A shared ore name alone cannot override the server recipe");
     }
 
     private static void checkStepOutputs() {

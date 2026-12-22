@@ -7,6 +7,7 @@ import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.item.ItemStack;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import cr.chromapie.neikit.preparation.HotkeyEvent;
@@ -25,6 +26,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = ShortcutInputHandler.class, remap = false)
 abstract class BookmarkPullMixin {
+    @ModifyExpressionValue(method = "autocraftingIgnoreInventory", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/NEIClientUtils;getGuiContainer()Lnet/minecraft/client/gui/inventory/GuiContainer;"))
+    private static GuiContainer neikit$craftingInventory(GuiContainer gui) {
+        return Preparation.enabled ? PreparationClient.inventoryScreen(gui) : gui;
+    }
+
     @WrapOperation(method = "handleKeyEvent", at = @At(value = "INVOKE", target =
             "Lcodechicken/nei/KeyManager;isKeyDown(Ljava/lang/String;)Z"))
     private static boolean neikit$singleShortcutEvent(String binding, Operation<Boolean> original) {

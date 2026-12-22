@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'cr.chromapie.neikit'
-version = '1.3.2'
+version = '1.3.3'
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(8)
@@ -43,7 +43,7 @@ dependencies {
     compileOnly('com.github.GTNewHorizons:ModularUI2:2.3.99-1.7.10:dev') { transitive = false }
     compileOnly('curse.maven:neverenoughanimation-1062347:7664003-sources-7663978') { transitive = false }
     compileOnly('com.github.GTNewHorizons:lwjgl3ify:3.1.0:api') { transitive = false }
-    compileOnly('com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-999-GTNH:dev') { transitive = false }
+    compileOnly('com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1104-GTNH:dev') { transitive = false }
     compileOnly('com.github.GTNewHorizons:waila:1.19.34:dev') { transitive = false }
     compileOnly 'org.joml:joml:1.10.5'
     implementation('com.github.GTNewHorizons:NotEnoughItems:2.8.178-GTNH:dev') { transitive = false }
@@ -72,7 +72,7 @@ check.dependsOn tasks.named('checkMachineMarkers')
 
 tasks.named('test') {
     exclude '**/MachineMarkerChecks*.class'
-    exclude '**/PreparationLayoutChecks.class'
+    exclude '**/PreparationLayoutChecks*.class'
 }
 
 if (providers.gradleProperty('testInstance').isPresent()) {

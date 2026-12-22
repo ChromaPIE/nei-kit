@@ -18,17 +18,28 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         List<String> mixins = new ArrayList<>();
+        boolean terminals = loadedMods.contains("modularui2") && loadedMods.contains("appliedenergistics2")
+                && loadedMods.contains("ae2thing");
         if (FMLLaunchHandler.side().isClient()) {
             mixins.add("RecipeTabsMixin");
             mixins.add("BookmarkPullMixin");
             mixins.add("HotkeyEventMixin");
             if (loadedMods.contains("modularui2")) {
                 mixins.add("PreparationBookmarkMixin");
+                mixins.add("PreparationChainTooltipMixin");
+                mixins.add("PreparationRecipeTooltipMixin");
+                mixins.add("PreparationTooltipCacheMixin");
                 mixins.add("PreparationCraftingMixin");
                 mixins.add("PreparationInventoryMixin");
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
                 mixins.add("PreparationGridMixin");
+                mixins.add("PreparationSorterMixin");
+                if (terminals) {
+                    mixins.add("TerminalCacheMixin");
+                    mixins.add("TerminalInventoryMixin");
+                    mixins.add("TerminalOverlayMixin");
+                }
                 if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
                     mixins.add("ChromaticTooltipMixin");
                 }
@@ -37,6 +48,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                     mixins.add("MouseTweaksWheelMixin");
                 }
             }
+        }
+        if (terminals) {
+            mixins.add("TerminalExtractionMixin");
         }
         if (loadedMods.contains("gregtech")) {
             mixins.add("GregTechStructureCheckMixin");

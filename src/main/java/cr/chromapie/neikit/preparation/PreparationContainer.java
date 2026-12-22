@@ -138,6 +138,7 @@ final class PreparationContainer extends ModularContainer {
             while (low <= high) {
                 int count = (low + high) / 2;
                 Assembly proposed = assemble(template, count, expected, true);
+                if (proposed == null) proposed = assemble(template, count, expected, false);
                 if (proposed == null) high = count - 1;
                 else {
                     assembly = proposed;
@@ -151,8 +152,7 @@ final class PreparationContainer extends ModularContainer {
         int done = 0;
         while (done < quantity) {
             Assembly assembly = assemble(template, 1, expected, true);
-            if (assembly == null) break;
-            if (!assembly.fitsOutput()) {
+            if (assembly == null || !assembly.fitsOutput()) {
                 assembly = assemble(template, 1, expected, false);
                 if (assembly == null || !assembly.fitsOutput()) break;
             }
@@ -172,11 +172,8 @@ final class PreparationContainer extends ModularContainer {
             if (want == null) continue;
             int amount = want.stackSize * multiplier;
             if (amount <= 0 || amount > StockMoves.limit(want)) return null;
-            ItemStack selected = take(plan.oldGrid, want, null, amount);
-            ItemStack[] first = stagingFirst ? plan.staged : plan.player;
-            ItemStack[] second = stagingFirst ? plan.player : plan.staged;
-            selected = take(first, want, selected, amount);
-            selected = take(second, want, selected, amount);
+            ItemStack selected = StockMoves.reserveIngredient(plan.staged, plan.oldGrid, plan.player,
+                    want, amount, stagingFirst);
             if (selected == null || selected.stackSize != amount) return null;
             plan.grid[index] = selected;
         }
@@ -193,20 +190,6 @@ final class PreparationContainer extends ModularContainer {
     private static boolean matches(ItemStack expected, ItemStack result) {
         return result != null && result.stackSize == expected.stackSize
                 && NEIServerUtils.areStacksSameTypeCraftingWithNBT(expected, result);
-    }
-
-    private static ItemStack take(ItemStack[] source, ItemStack want, ItemStack selected, int amount) {
-        for (int i = 0; i < source.length && (selected == null || selected.stackSize < amount); i++) {
-            ItemStack current = source[i];
-            if (current == null || current.stackSize <= 0 || (selected == null
-                    ? !NEIServerUtils.areStacksSameTypeCraftingWithNBT(want, current)
-                    : !StockMoves.sameItem(selected, current))) continue;
-            int count = Math.min(current.stackSize, amount - (selected == null ? 0 : selected.stackSize));
-            if (selected == null) selected = StockMoves.copyWithCount(current, count);
-            else selected.stackSize += count;
-            source[i] = count == current.stackSize ? null : StockMoves.copyWithCount(current, current.stackSize - count);
-        }
-        return selected;
     }
 
     private void commit(Assembly plan) {
