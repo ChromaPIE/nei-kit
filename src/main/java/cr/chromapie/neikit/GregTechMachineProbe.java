@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import net.minecraft.entity.player.EntityPlayer;
@@ -27,7 +28,9 @@ import appeng.me.GridAccessException;
 import appeng.me.helpers.AENetworkProxy;
 import appeng.util.item.AEItemStack;
 import cr.chromapie.neikit.mixin.GregTechBasicMachineAccess;
+import cr.chromapie.neikit.mixin.GregTechHatchAccess;
 import cr.chromapie.neikit.mixin.GregTechMultiblockAccess;
+import ggfab.mte.MTELinkedInputBus;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.BaseMetaTileEntity;
@@ -37,6 +40,8 @@ import gregtech.api.metatileentity.implementations.MTEEnhancedMultiBlockBase;
 import gregtech.api.metatileentity.implementations.MTEHatch;
 import gregtech.api.metatileentity.implementations.MTEHatchInput;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
+import gregtech.api.metatileentity.implementations.MTEHatchInputBusCompressed;
+import gregtech.api.metatileentity.implementations.MTEHatchInputBusDebug;
 import gregtech.api.metatileentity.implementations.MTEHatchInputDebug;
 import gregtech.api.metatileentity.implementations.MTEHatchMultiInput;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
@@ -44,6 +49,7 @@ import gregtech.common.tileentities.machines.IDualInputHatch;
 import gregtech.common.tileentities.machines.IDualInputHatchWithPattern;
 import gregtech.common.tileentities.machines.IDualInputInventory;
 import gregtech.common.tileentities.machines.IDualInputInventoryWithPattern;
+import gregtech.common.tileentities.machines.IHatchWatcher;
 import gregtech.common.tileentities.machines.MTEHatchInputBusME;
 import gregtech.common.tileentities.machines.MTEHatchInputME;
 import gregtech.common.tileentities.machines.multi.MTEAssemblyLine;
@@ -83,20 +89,47 @@ final class GregTechMachineProbe {
     }
 
     static MachineSnapshot read(TileEntity tile, EntityPlayerMP player, ChunkPosition pos) {
+        return read(tile, player, pos, null);
+    }
+
+    static void window(TileEntity tile, EntityPlayerMP player, Map<ChunkPosition, MachineSnapshot> results) {
+        IGregTechTileEntity base = (IGregTechTileEntity) tile;
+        if (!accessible(base, player)) return;
+        ChunkPosition open = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
+        IMetaTileEntity meta = base.getMetaTileEntity();
+        if (!(meta instanceof MTEHatch)) {
+            MachineSnapshot machine = read(tile, player, open, open);
+            if (machine != null) results.put(open, machine);
+            return;
+        }
+        for (IHatchWatcher watcher : ((GregTechHatchAccess) meta).neikit$watchers()) {
+            if (!(watcher instanceof MTEMultiBlockBase)) continue;
+            MTEMultiBlockBase controller = (MTEMultiBlockBase) watcher;
+            IGregTechTileEntity owner = controller.getBaseMetaTileEntity();
+            if (!(owner instanceof TileEntity) || owner.getMetaTileEntity() != controller || !controller.mMachine
+                    || owner.getWorld() != player.worldObj || ((TileEntity) owner).isInvalid()) continue;
+            ChunkPosition pos = new ChunkPosition(owner.getXCoord(), owner.getYCoord(), owner.getZCoord());
+            if (results.containsKey(pos) || !MachineProbeNetwork.within(player, pos, MachineProbeNetwork.MAX_CONTROLLER_DISTANCE)) continue;
+            MachineSnapshot machine = read((TileEntity) owner, player, pos, open);
+            if (machine != null && machine.ports.stream().anyMatch(port -> port.pos.equals(open))) results.put(pos, machine);
+        }
+    }
+
+    private static MachineSnapshot read(TileEntity tile, EntityPlayerMP player, ChunkPosition pos, ChunkPosition open) {
         IGregTechTileEntity base = (IGregTechTileEntity) tile;
         if (!accessible(base, player)) {
             return null;
         }
         IMetaTileEntity meta = base.getMetaTileEntity();
         if (meta instanceof MTEMultiBlockBase) {
-            return readMulti((MTEMultiBlockBase) meta, player, pos);
+            return readMulti((MTEMultiBlockBase) meta, player, pos, open);
         }
         if (!(meta instanceof MTEBasicMachine) || !MachineProbeNetwork.within(player, pos, MachineProbeNetwork.MAX_DISTANCE)) {
             return null;
         }
         MTEBasicMachine machine = (MTEBasicMachine) meta;
         List<ItemStack> items = new ArrayList<>();
-        addItems(items, ((GregTechBasicMachineAccess) machine).neikit$getAllInputs());
+        if (open == null) addItems(items, ((GregTechBasicMachineAccess) machine).neikit$getAllInputs());
         List<FluidStack> fluids = new ArrayList<>();
         addFluid(fluids, machine.getFillableStack());
         MachineSnapshot.Port port = new MachineSnapshot.Port(pos, MachineSnapshot.BOTH,
@@ -104,10 +137,11 @@ final class GregTechMachineProbe {
         return new MachineSnapshot(true, false, Collections.emptyList(), Collections.singletonList(port));
     }
 
-    private static MachineSnapshot readMulti(MTEMultiBlockBase machine, EntityPlayerMP player, ChunkPosition origin) {
-        GregTechStructure.Structure shape = machine.mMachine ? GregTechStructure.shape(machine, origin)
+    private static MachineSnapshot readMulti(MTEMultiBlockBase machine, EntityPlayerMP player, ChunkPosition origin,
+            ChunkPosition open) {
+        GregTechStructure.Structure shape = open == null && machine.mMachine ? GregTechStructure.shape(machine, origin)
                 : GregTechStructure.Structure.EMPTY;
-        if (!MachineProbeNetwork.within(player, origin, MachineProbeNetwork.MAX_DISTANCE)
+        if (open == null && !MachineProbeNetwork.within(player, origin, MachineProbeNetwork.MAX_DISTANCE)
                 && shape.members.stream().noneMatch(pos -> MachineProbeNetwork.within(player, pos, MachineProbeNetwork.MAX_DISTANCE))) {
             return null;
         }
@@ -118,16 +152,26 @@ final class GregTechMachineProbe {
             for (IDualInputHatch hatch : machine.mDualInputHatches) {
                 ChunkPosition pos = port(hatch, player, added, ports.size());
                 if (pos != null) {
-                    readDualInput(hatch, pos, ports);
+                    readDualInput(hatch, pos, ports, open);
                 }
             }
             Set<ChunkPosition> addedFluids = new HashSet<>(added);
             for (int index = 0; index < machine.mInputBusses.size(); index++) {
                 MTEHatchInputBus bus = machine.mInputBusses.get(index);
+                if (open != null && (bus instanceof MTEHatchInputBusDebug || bus instanceof MTEHatchInputBusCompressed
+                        || bus instanceof MTELinkedInputBus)) continue;
                 ChunkPosition pos = port(bus, player, added, ports.size());
                 if (pos != null) {
                     if (bus instanceof MTEHatchInputBusME) {
                         MTEHatchInputBusME me = (MTEHatchInputBusME) bus;
+                        if (open != null) {
+                            if (ordered) continue;
+                            List<ItemStack> local = new ArrayList<>();
+                            if (!pos.equals(open)) addItem(local, me.getStackInSlot(me.getManualSlot()));
+                            ports.add(new MachineSnapshot.Port(pos, MachineSnapshot.ITEM, bus.getColor(), false,
+                                    local, Collections.emptyList()));
+                            continue;
+                        }
                         List<ItemStack> networkStock = stockingItems(me, ordered);
                         ports.add(new MachineSnapshot.Port(pos, MachineSnapshot.ITEM, bus.getColor(), false, true,
                                 ordered ? index : -1, 0, networkStock, Collections.emptyList()));
@@ -142,8 +186,10 @@ final class GregTechMachineProbe {
                         }
                     } else {
                         List<ItemStack> items = new ArrayList<>();
-                        if (ordered) {
-                                addItem(items, bus.getFirstStack());
+                        if (open != null) {
+                            if (!pos.equals(open)) physicalItems(items, bus, ordered);
+                        } else if (ordered) {
+                            addItem(items, bus.getFirstStack());
                         } else {
                             addItems(items, bus.getRealInventory());
                         }
@@ -154,7 +200,8 @@ final class GregTechMachineProbe {
             }
             for (int index = 0; index < machine.mInputHatches.size(); index++) {
                 MTEHatchInput hatch = machine.mInputHatches.get(index);
-                if (hatch instanceof MTEHatchSolidifier) {
+                if (hatch instanceof MTEHatchSolidifier || open != null
+                        && (hatch instanceof MTEHatchInputME || hatch instanceof MTEHatchInputDebug)) {
                     continue;
                 }
                 IGregTechTileEntity base = hatch == null ? null : hatch.getBaseMetaTileEntity();
@@ -212,7 +259,8 @@ final class GregTechMachineProbe {
                     if (pos != null) {
                         List<ItemStack> items = new ArrayList<>();
                         IGregTechTileEntity base = bus.getBaseMetaTileEntity();
-                        for (int i = 0; i < base.getSizeInventory(); i++) {
+                        for (int i = 0; !pos.equals(open) && i < base.getSizeInventory(); i++) {
+                            if (open != null && i == bus.getCircuitSlot()) continue;
                             addItem(items, base.getStackInSlot(i));
                         }
                         ports.add(new MachineSnapshot.Port(pos, MachineSnapshot.ITEM, bus.getColor(), false, items, Collections.emptyList()));
@@ -228,16 +276,28 @@ final class GregTechMachineProbe {
                 }
             }
             ItemStack controllerInput = machine.getControllerSlot();
-            if (!ordered && ports.size() < MachineProbeNetwork.MAX_PORTS && controllerInput != null
+            if (!ordered && ports.size() < MachineProbeNetwork.MAX_PORTS && (controllerInput != null || origin.equals(open))
                     && ((GregTechMultiblockAccess) machine).neikit$canUseControllerSlotForRecipe()) {
                 ports.add(new MachineSnapshot.Port(origin, 0, -1, false, false, MachineSnapshot.CONTROLLER_SLOT, 0,
-                        Collections.singletonList(controllerInput.copy()), Collections.emptyList()));
+                        origin.equals(open) ? Collections.emptyList() : Collections.singletonList(controllerInput.copy()),
+                        Collections.emptyList()));
             }
         }
         return new MachineSnapshot(machine.mMachine, machine.isInputSeparationEnabled(), ordered, shape.version, shape.members, ports);
     }
 
-    private static void readDualInput(IDualInputHatch hatch, ChunkPosition pos, List<MachineSnapshot.Port> ports) {
+    private static void physicalItems(List<ItemStack> items, MTEHatchInputBus bus, boolean ordered) {
+        ItemStack[] inventory = bus.getRealInventory();
+        for (int slot = 0; slot < inventory.length && items.size() < MachineProbeNetwork.MAX_STACKS; slot++) {
+            if (slot == bus.getCircuitSlot() || !bus.isValidSlot(slot)) continue;
+            addItem(items, inventory[slot]);
+            if (ordered && !items.isEmpty()) break;
+        }
+    }
+
+    private static void readDualInput(IDualInputHatch hatch, ChunkPosition pos, List<MachineSnapshot.Port> ports,
+            ChunkPosition open) {
+        if (open != null && hatch instanceof IDualInputHatchWithPattern) return;
         int kinds = hatch.supportsFluids() ? MachineSnapshot.BOTH : MachineSnapshot.ITEM;
         int tankCount = 0;
         if (kinds == MachineSnapshot.BOTH && !(hatch instanceof IDualInputHatchWithPattern)) {
@@ -255,15 +315,16 @@ final class GregTechMachineProbe {
         while (inventories.hasNext() && ports.size() < MachineProbeNetwork.MAX_PORTS) {
             IDualInputInventory inventory = inventories.next();
             boolean direct = tankCount > 0 && !(inventory instanceof IDualInputInventoryWithPattern);
+            if (open != null && !direct) continue;
             boolean empty = inventory.isEmpty();
             if (empty && !direct) {
                 continue;
             }
             List<ItemStack> items = new ArrayList<>();
             List<FluidStack> fluids = new ArrayList<>();
-            addItems(items, shared);
+            if (open == null) addItems(items, shared);
             if (!empty) {
-                addItems(items, inventory.getItemInputs());
+                if (!pos.equals(open)) addItems(items, inventory.getItemInputs());
                 addFluids(fluids, inventory.getFluidInputs());
             }
             // A directly loadable dual hatch is still an independent recipe input group.

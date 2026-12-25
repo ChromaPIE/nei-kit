@@ -33,6 +33,9 @@ neikit.web.WAITING=待备料
 
 neikit.config.machines=世界机器标记
 neikit.config.machines.enabled=显示世界机器标记
+neikit.config.machines.inputHints=入料提示
+neikit.config.machines.inputHints.tooltip=打开机器界面时，高亮物品栏中已备齐的配方材料。
+neikit.machine.load=需投入 %s
 neikit.config.machines.radius=标记半径（格）
 neikit.config.machines.scale=世界标记缩放倍率
 neikit.config.machines.outline=穿墙显示机器轮廓

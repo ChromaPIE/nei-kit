@@ -28,6 +28,7 @@ import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import codechicken.nei.config.ConfigSet;
+import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.event.NEIConfigsLoadedEvent;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
@@ -83,6 +84,7 @@ public final class ClientTracker {
     }
 
     private void register() {
+        GuiContainerManager.addDrawHandler(InputHints.INSTANCE);
         FMLCommonHandler.instance().bus().register(this);
         FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
@@ -182,6 +184,8 @@ public final class ClientTracker {
         recipeTabs.tick(language.getLanguageCode());
         refreshOpenTree(mc);
         refreshPlan(mc, language.getLanguageCode());
+        InputHints.INSTANCE.update(mc, selection == null || plan.state != Plan.State.ACTIVE
+                ? Plan.NO_TREE : selection.tracker.current(), machines.catalog, machineProbe);
         Set<String> preparationHandlers = Collections.emptySet();
         if (Preparation.enabled) {
             GuiContainer container = mc.currentScreen instanceof GuiContainer ? (GuiContainer) mc.currentScreen : null;
@@ -234,7 +238,7 @@ public final class ClientTracker {
             plan = snapshotEnabled ? Plan.EMPTY : Plan.SNAPSHOT_OFF;
             return;
         }
-        boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers || lan.isOpen());
+        boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers || Settings.inputHints || lan.isOpen());
         boolean scheduled = ticksUntilRefresh-- <= 0;
         scheduled |= tracking && (!language.equals(selection.language) || plan == Plan.SNAPSHOT_OFF);
         if (scheduled) {

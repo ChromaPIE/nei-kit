@@ -36,6 +36,10 @@ final class CraftingPlanTracker {
         return calculated == Plan.COMPLETE;
     }
 
+    Plan current() {
+        return calculated == null ? Plan.NO_TREE : calculated;
+    }
+
     void clearTree() {
         solver = null;
         calculated = null;

@@ -16,6 +16,8 @@ import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
+import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
 
 import codechicken.nei.PositionedStack;
@@ -102,6 +104,12 @@ public final class RecipeMachines {
 
     static ItemStack pick(Block block, World world, EntityPlayer player, MovingObjectPosition hit) {
         return block.getPickBlock(hit, world, hit.blockX, hit.blockY, hit.blockZ, player);
+    }
+
+    static ItemStack pick(Block block, World world, EntityPlayer player, ChunkPosition pos) {
+        MovingObjectPosition hit = new MovingObjectPosition(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ, 1,
+                Vec3.createVectorHelper(pos.chunkPosX + 0.5, pos.chunkPosY + 1.0, pos.chunkPosZ + 0.5));
+        return pick(block, world, player, hit);
     }
 
     static final class Category {

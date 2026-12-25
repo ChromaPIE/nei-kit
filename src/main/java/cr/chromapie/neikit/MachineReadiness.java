@@ -434,9 +434,13 @@ final class MachineReadiness {
         }
 
         long satisfy(int demand, long required) {
+            return satisfy(demand, required, supplies.size());
+        }
+
+        long satisfy(int demand, long required, int supplyLimit) {
             long allocated = 0;
             while (allocated < required) {
-                long moved = move(demand, required - allocated, new boolean[supplies.size()]);
+                long moved = move(demand, required - allocated, new boolean[supplyLimit]);
                 if (moved == 0) {
                     break;
                 }
@@ -447,7 +451,7 @@ final class MachineReadiness {
 
         // Reassign a shared alternative when another slot needs the only compatible stack.
         private long move(int demand, long amount, boolean[] visited) {
-            for (int stock = 0; stock < supplies.size(); stock++) {
+            for (int stock = 0; stock < visited.length; stock++) {
                 if (!matches[demand][stock] || visited[stock]) {
                     continue;
                 }

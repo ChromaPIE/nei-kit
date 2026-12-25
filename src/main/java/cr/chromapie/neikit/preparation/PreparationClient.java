@@ -1,5 +1,6 @@
 package cr.chromapie.neikit.preparation;
 
+import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -25,8 +26,10 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.util.ChatComponentTranslation;
 
+import com.cleanroommc.modularui.api.IMuiScreen;
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.api.widget.IVanillaSlot;
+import com.cleanroommc.modularui.screen.viewport.GuiContext;
 
 import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.ItemStackAmount;
@@ -43,6 +46,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
 import cpw.mods.fml.relauncher.Side;
+import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineFluids;
 
 public final class PreparationClient {
@@ -165,8 +169,16 @@ public final class PreparationClient {
         return gui instanceof PreparationScreen;
     }
 
+    public static boolean isModularScreen(GuiScreen gui) {
+        return gui instanceof IMuiScreen;
+    }
+
+    public static void drawInputs(Rectangle area, List<Hint> hints) {
+        PreparationMaterialTooltip.drawInputs(GuiContext.getDefault(), area, hints);
+    }
+
     public static Slot hoveredSlot(GuiScreen gui) {
-        IWidget widget = ((PreparationScreen) gui).getScreen().getContext().getTopHovered();
+        IWidget widget = ((IMuiScreen) gui).getScreen().getContext().getTopHovered();
         if (!(widget instanceof IVanillaSlot)) return null;
         IVanillaSlot slot = (IVanillaSlot) widget;
         return slot.handleAsVanillaSlot() ? slot.getVanillaSlot() : null;

@@ -54,6 +54,14 @@ Use `/neikit handler display <id> <true|false>` to show or hide machine markers 
 
 Enable **Share crafting plan** and open the link from chat on a device on the same local network to follow the plan live.
 
+## Machine input hints
+
+Open a machine while tracking a crafting tree. When your inventory and the machine’s inputs together cover a step, matching stacks in your inventory get a colored border. Each step has its own color. Hover over a highlighted stack to see how many items to insert and what they will make.
+
+![The extruder highlights two sets of materials and requests 12 steel ingots for steel gears](docs/images/machine-input-hints.png)
+
+Items already loaded reduce the amount shown. With NEI Kit on the server, the check includes the multiblock’s other input buses and hatches. Materials in the Preparation Area or AE storage must first be transferred into your inventory or the machine. You can turn off **Machine input hints** under **Machine markers**.
+
 ## Recipe tabs
 
 With ModularUI2 installed, run `/neikit tabmanager`. Drag tabs to the left to pin them or back to the right to unpin them. Click the eye to toggle visibility. An empty left list restores NEI’s original order. Search the right list or clear the search to reorder it. NEI Guess and NECH add pinyin search.

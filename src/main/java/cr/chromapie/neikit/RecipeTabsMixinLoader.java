@@ -25,7 +25,12 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
             mixins.add("HotkeyEventMixin");
+            mixins.add("InputTooltipMixin");
+            if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
+                mixins.add("ChromaticTooltipMixin");
+            }
             if (loadedMods.contains("modularui2")) {
+                mixins.add("ModularInputTooltipMixin");
                 mixins.add("PreparationBookmarkMixin");
                 mixins.add("PreparationChainTooltipMixin");
                 mixins.add("PreparationRecipeTooltipMixin");
@@ -41,9 +46,6 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                     mixins.add("TerminalInventoryMixin");
                     mixins.add("TerminalOverlayMixin");
                 }
-                if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
-                    mixins.add("ChromaticTooltipMixin");
-                }
                 if (loadedMods.contains("MouseTweaks")) {
                     mixins.add("MouseTweaksSlotMixin");
                     mixins.add("MouseTweaksWheelMixin");
@@ -58,6 +60,8 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("GregTechStructurePieceMixin");
             mixins.add("GregTechAssemblyLineMixin");
             mixins.add("GregTechBasicMachineAccess");
+            mixins.add("GregTechHatchAccess");
+            mixins.add("GregTechInventoryAccess");
             mixins.add("GregTechMultiblockAccess");
         }
         return mixins;

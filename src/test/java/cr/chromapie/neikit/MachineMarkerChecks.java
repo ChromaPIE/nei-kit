@@ -121,6 +121,7 @@ public final class MachineMarkerChecks {
         checkCraftableMaterialPull();
         checkFluidPull();
         checkStagedReadiness();
+        checkInputHints();
         checkFavorites();
         checkRecipeTabs();
         checkInputIcons();
@@ -543,6 +544,109 @@ public final class MachineMarkerChecks {
         Settings.showReusableItems = true;
     }
 
+    private static void checkInputHints() {
+        ItemStack iron = new ItemStack(Items.iron_ingot, 6);
+        ItemStack gold = new ItemStack(Items.gold_ingot, 2);
+        ItemStack spare = new ItemStack(Items.iron_ingot, 64);
+        List<BookmarkItem> tree = new ArrayList<>();
+        addPullRecipe(tree, "item.iron_ingot.name", new ItemStack(Items.diamond), 2,
+                new ItemStack(Items.iron_ingot, 3), new ItemStack(Items.gold_ingot));
+        addPullRecipe(tree, "item.iron_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.emerald));
+        PlanSolver solver = new PlanSolver(tree, Collections.emptySet());
+        Plan.Step recipe = diamondStep(solver.calculate(ItemStackAmount.of(Collections.singletonList(iron)),
+                ItemStackAmount.of(Collections.singletonList(gold))));
+        List<Plan.Step> steps = Collections.singletonList(recipe);
+        MachineSnapshot.Port bus = orderedPort(LEFT, MachineSnapshot.ITEM, 0, Collections.emptyList(), Collections.emptyList());
+        MachineSnapshot.Port other = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, Collections.singletonList(gold), Collections.emptyList());
+        MachineSnapshot empty = machine(bus);
+        List<ItemStack> held = Arrays.asList(iron, spare);
+        InputAllocation missing = new InputAllocation(held, null);
+        missing.allocate(empty, LEFT, steps);
+        check(recipe.status == Plan.Status.STAGED && missing.hints.isEmpty(), "Staged gold cannot enable the iron slots");
+        InputAllocation lifted = new InputAllocation(held, gold);
+        lifted.allocate(empty, LEFT, steps);
+        check(lifted.hints.size() == 1 && lifted.hints.get(iron).get(0).amount == 6
+                && lifted.hints.get(iron).get(0).product.getItem() == Items.diamond,
+                "The cursor keeps the other input ready and only the six needed ingots are assigned");
+        MachineSnapshot loaded = machine(bus, other).withOpenItems(LEFT, Collections.singletonList(new ItemStack(Items.iron_ingot, 4)));
+        InputAllocation partial = new InputAllocation(held, null);
+        partial.allocate(loaded, LEFT, steps);
+        check(partial.hints.get(iron).get(0).amount == 2, "Two local ingots remain after crediting both buses");
+        InputAllocation removed = new InputAllocation(held, null);
+        removed.allocate(loaded.withOpenItems(RIGHT, Collections.emptyList()), LEFT, steps);
+        check(removed.hints.isEmpty(), "An emptied open port overrides the previous snapshot immediately");
+        InputAllocation separated = new InputAllocation(held, null);
+        separated.allocate(new MachineSnapshot(true, true, Collections.emptyList(), loaded.ports), LEFT, steps);
+        check(separated.hints.isEmpty(), "An isolated bus cannot credit another bus's items");
+        MachineSnapshot.Port me = new MachineSnapshot.Port(RIGHT, MachineSnapshot.ITEM, -1, false, true, 1, 0,
+                Collections.singletonList(gold), Collections.emptyList());
+        InputAllocation network = new InputAllocation(held, null);
+        network.allocate(machine(bus, me), LEFT, steps);
+        check(network.hints.isEmpty(), "Stocking bus network contents are excluded from window hints");
+        MachineReadiness.Demand metal = new MachineReadiness.Demand(Arrays.asList(iron, gold), Collections.emptyList(), 2, 2);
+        MachineReadiness.Demand exact = new MachineReadiness.Demand(Collections.singletonList(iron), Collections.emptyList(), 6, 6);
+        Plan.Step flex = hintStep(Items.emerald, Arrays.asList(metal, exact), Collections.emptyList());
+        InputAllocation variants = new InputAllocation(Arrays.asList(iron, gold), null);
+        variants.allocate(empty, LEFT, Collections.singletonList(flex));
+        check(variants.hints.get(iron).get(0).amount == 6 && variants.hints.get(gold).get(0).amount == 2
+                && variants.hints.get(iron).get(0).color == variants.hints.get(gold).get(0).color,
+                "A flexible input yields iron to the exact input and shares the family color");
+        InputAllocation families = new InputAllocation(Arrays.asList(iron, gold, spare), null);
+        families.allocate(empty, LEFT, Arrays.asList(recipe, flex));
+        check(families.hints.get(iron).get(0).color != families.hints.get(spare).get(0).color
+                && families.hints.get(spare).get(0).amount == 8, "Two prepared steps have distinct colors and reserve disjoint counts");
+        InputAllocation overlap = new InputAllocation(Arrays.asList(iron, gold), null);
+        overlap.allocate(empty, LEFT, Arrays.asList(flex, recipe));
+        check(overlap.hints.get(iron).size() == 1, "Two recipes cannot both spend the same six ingots");
+        InputAllocation rollback = new InputAllocation(Arrays.asList(iron, gold), null);
+        Plan.Step wet = hintStep(Items.stick, Arrays.asList(exact, demand(1200, 1200, FluidRegistry.WATER)), Collections.emptyList());
+        rollback.allocate(machine(bus, port(RIGHT, -1, true, stock(FluidRegistry.WATER, 1200))), LEFT, Arrays.asList(wet, recipe));
+        check(rollback.hints.get(iron).get(0).product.getItem() == Items.diamond,
+                "An incomplete fluid step releases its items, even when a network advertises enough water");
+        ItemStack bucket = new ItemStack(Items.water_bucket);
+        InputAllocation fluid = new InputAllocation(Arrays.asList(iron, bucket), null);
+        fluid.allocate(machine(bus, port(RIGHT, -1, false, stock(FluidRegistry.WATER, 200))), null, Collections.singletonList(wet));
+        check(fluid.hints.get(bucket).get(0).amount == 1 && fluid.hints.get(iron).get(0).amount == 6,
+                "A physical bucket and a sibling tank satisfy the exact fluid amount");
+        Plan.Step ordered = hintStep(Items.diamond, Arrays.asList(exact, metal), Arrays.asList(
+                new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
+                new MachineReadiness.OrderedInput(1, gold, Collections.singletonList(gold))));
+        InputAllocation line = new InputAllocation(Arrays.asList(iron, gold), null);
+        line.allocate(orderedMachine(bus, other), LEFT, Collections.singletonList(ordered));
+        check(line.hints.size() == 1 && line.hints.containsKey(iron), "An assembly bus only requests its own indexed material");
+        InputAllocation shortLine = new InputAllocation(held, null);
+        shortLine.allocate(orderedMachine(bus, me), LEFT, Collections.singletonList(ordered));
+        check(shortLine.hints.isEmpty(), "An ordered input cannot be backed by ME storage");
+        InputAllocation shared = new InputAllocation(Collections.singletonList(spare), null);
+        Plan.Step second = hintStep(Items.stick, Collections.singletonList(exact), Collections.emptyList());
+        shared.allocate(empty, LEFT, Arrays.asList(flex, second));
+        check(shared.hints.get(spare).size() == 2 && shared.hints.get(spare).get(0).amount == 8
+                && shared.hints.get(spare).get(1).amount == 6, "A shared stack exposes each product's own input count");
+        shared.allocate(empty, LEFT, Collections.singletonList(second));
+        check(shared.hints.get(spare).size() == 2, "A second controller on one shared hatch cannot duplicate a step");
+        ItemStack mold = new ItemStack(Items.glass_bottle);
+        MachineReadiness.Demand reusable = new MachineReadiness.Demand(Collections.singletonList(mold), Collections.emptyList(), 0, 0);
+        Plan.Step molded = hintStep(Items.stick, Arrays.asList(exact, reusable), Collections.emptyList());
+        InputAllocation noMold = new InputAllocation(held, null);
+        noMold.allocate(empty, LEFT, Collections.singletonList(molded));
+        check(noMold.hints.isEmpty(), "A reusable mold still has to be present");
+        InputAllocation molding = new InputAllocation(Arrays.asList(iron, mold), null);
+        molding.allocate(empty, LEFT, Collections.singletonList(molded));
+        check(molding.hints.get(mold).get(0).amount == 1, "Only one reusable mold is requested");
+        ItemStack brick = new ItemStack(Items.brick, 2);
+        MachineReadiness.Demand flexible = new MachineReadiness.Demand(Arrays.asList(iron, brick), Collections.emptyList(), 2, 2);
+        InputAllocation installed = new InputAllocation(Collections.singletonList(brick), null);
+        installed.allocate(empty.withOpenItems(LEFT, Arrays.asList(new ItemStack(Items.iron_ingot, 2), gold)), LEFT,
+                Collections.singletonList(hintStep(Items.stick, Arrays.asList(flexible, metal), Collections.emptyList())));
+        check(installed.hints.isEmpty(), "Compatible inputs already in the machine take precedence over carried variants");
+    }
+
+    private static Plan.Step hintStep(Item product, List<MachineReadiness.Demand> demands,
+            List<MachineReadiness.OrderedInput> ordered) {
+        return new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+                Collections.singletonList(new Plan.Product(new ItemStack(product), 1, false)), demands, ordered);
+    }
+
     private static Plan.Step diamondStep(Plan plan) {
         return plan.steps.stream().filter(step -> step.items.get(0).icon.getItem() == Items.diamond).findFirst().get();
     }
@@ -758,6 +862,18 @@ public final class MachineMarkerChecks {
                 Arrays.asList(port(RIGHT, 3, true, stock(A, 250000000)),
                         directDualPort(LEFT, Collections.emptyList(), Collections.emptyList())));
         MachineProbeNetwork network = new MachineProbeNetwork(false);
+        FMLProxyPacket watch = (FMLProxyPacket) network.windows.getPacketFrom(new MachineProbeNetwork.Watch(18, 937));
+        ByteBuf request = watch.payload();
+        try {
+            check(MachineProbeNetwork.WINDOW_CHANNEL.equals(watch.channel()) && request.readUnsignedByte() == 0,
+                    "Window subscriptions have a distinct channel");
+            MachineProbeNetwork.Watch decoded = new MachineProbeNetwork.Watch();
+            decoded.fromBytes(request);
+            check(decoded.window == 18 && decoded.sequence == 937 && !request.isReadable(),
+                    "Window updates are scoped to one container session");
+        } finally {
+            request.release();
+        }
         FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
                 new MachineProbeNetwork.Reply(-7, 113, LEFT, original));
         ByteBuf bytes = packet.payload();

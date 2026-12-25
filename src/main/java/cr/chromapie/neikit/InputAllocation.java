@@ -1,0 +1,228 @@
+package cr.chromapie.neikit;
+
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import net.minecraft.item.ItemStack;
+import net.minecraft.world.ChunkPosition;
+import net.minecraftforge.fluids.FluidStack;
+
+import codechicken.nei.NEIClientUtils;
+import codechicken.nei.recipe.StackInfo;
+import cr.chromapie.neikit.MachineReadiness.Allocation;
+import cr.chromapie.neikit.MachineReadiness.Demand;
+import cr.chromapie.neikit.MachineReadiness.OrderedInput;
+import cr.chromapie.neikit.MachineReadiness.Supply;
+import cr.chromapie.neikit.MachineSnapshot.Port;
+
+/** Reserves physical stacks only after an entire step fits one compatible input group. */
+public final class InputAllocation {
+    final Map<ItemStack, List<Hint>> hints = new IdentityHashMap<>();
+    private final Map<Object, Long> used = new IdentityHashMap<>();
+    private final Set<Plan.Step> assigned = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<ItemStack> carried;
+    private final ItemStack cursor;
+
+    InputAllocation(List<ItemStack> inventory, ItemStack cursor) {
+        this.cursor = cursor;
+        carried = new ArrayList<>(inventory.size() + 1);
+        if (cursor != null) carried.add(cursor);
+        carried.addAll(inventory);
+    }
+
+    void allocate(MachineSnapshot machine, ChunkPosition openPort, List<Plan.Step> steps) {
+        if (!machine.formed) return;
+        List<List<Port>> groups = machine.ordered ? Collections.singletonList(machine.ports) : MachineReadiness.groups(machine);
+        for (Plan.Step step : steps) {
+            if (step.machineDemands.isEmpty() || assigned.contains(step)) continue;
+            Trial best = null;
+            for (List<Port> group : groups) {
+                if (openPort != null && group.stream().noneMatch(port -> port.pos.equals(openPort))) continue;
+                Trial trial = new Trial(group, openPort);
+                if (trial.prepare(step, machine.ordered) && (best == null || trial.transfer < best.transfer)) {
+                    best = trial;
+                    if (trial.transfer == 0) break;
+                }
+            }
+            if (best == null) continue;
+            best.reserved.forEach((stack, amount) -> used.merge(stack, amount, Long::sum));
+            // A shared hatch may report more than one controller for the same step.
+            int color = Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
+            assigned.add(step);
+            best.toLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
+                    .add(new Hint(step, color, amount)));
+        }
+    }
+
+    public static final class Hint {
+        public final ItemStack product;
+        public final String name;
+        public final int color;
+        public final long amount;
+
+        Hint(Plan.Step step, int color, long amount) {
+            product = step.items.get(0).icon;
+            name = step.items.get(0).name;
+            this.color = color;
+            this.amount = amount;
+        }
+    }
+
+    private final class Trial {
+        final List<Port> ports;
+        final ChunkPosition openPort;
+        final Map<Object, Long> reserved = new IdentityHashMap<>();
+        final Map<ItemStack, Long> toLoad = new IdentityHashMap<>();
+        final Map<Demand, Port> targets = new IdentityHashMap<>();
+        long transfer;
+
+        Trial(List<Port> ports, ChunkPosition openPort) {
+            this.ports = ports;
+            this.openPort = openPort;
+        }
+
+        boolean prepare(Plan.Step step, boolean ordered) {
+            List<Demand> items = new ArrayList<>();
+            List<Demand> fluids = new ArrayList<>();
+            if (ordered) {
+                if (step.orderedInputs.isEmpty()) return false;
+                for (OrderedInput input : step.orderedInputs) {
+                    Port target = ports.stream().filter(port -> physical(port) && port.canRoute(input.kind)
+                            && port.index == input.index).findFirst().orElse(null);
+                    if (target == null) return false;
+                    Demand demand = orderedDemand(input, target, step.crafts);
+                    if (demand == null) return false;
+                    targets.put(demand, target);
+                    (input.item == null ? fluids : items).add(demand);
+                }
+            } else {
+                for (Demand demand : step.machineDemands) {
+                    (demand.originalFluid == null ? items : fluids).add(demand);
+                }
+            }
+            return satisfy(items, false) && satisfy(fluids, true);
+        }
+
+        private Demand orderedDemand(OrderedInput input, Port port, long crafts) {
+            if (input.fluid != null) {
+                return new Demand(Collections.emptyList(), Collections.singletonList(input.fluid), input.perCraft * crafts, 0);
+            }
+            ItemStack loaded = port.items.isEmpty() ? null : port.items.get(0);
+            List<ItemStack> choices = new ArrayList<>();
+            for (ItemStack variant : input.alternatives) {
+                if (variant == null || loaded != null && !NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, loaded)) continue;
+                if (!choices.isEmpty() && choices.get(0).stackSize != variant.stackSize) continue;
+                long amount = input.perCraft == 0 ? 0 : variant.stackSize * crafts;
+                long available = loaded == null ? 0 : remaining(loaded, loaded.stackSize);
+                for (ItemStack stack : carried) {
+                    if (NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, stack)) {
+                        available += remaining(stack, stack.stackSize);
+                    }
+                }
+                if (available >= Math.max(1, amount)) choices.add(variant);
+            }
+            if (choices.isEmpty()) return null;
+            long required = input.perCraft == 0 ? 0 : choices.get(0).stackSize * crafts;
+            return new Demand(choices, Collections.emptyList(), required, 0);
+        }
+
+        private long remaining(Object stack, long amount) {
+            return amount - used.getOrDefault(stack, 0L) - reserved.getOrDefault(stack, 0L);
+        }
+
+        private boolean satisfy(List<Demand> demands, boolean fluid) {
+            if (demands.isEmpty()) return true;
+            List<Supply> supplies = new ArrayList<>();
+            List<Port> sources = new ArrayList<>();
+            for (Port port : ports) {
+                if (!physical(port)) continue;
+                if (fluid) {
+                    for (FluidStack tank : port.fluids) {
+                        sources.add(port);
+                        supplies.add(new Supply(null, tank, remaining(tank, tank.amount), false));
+                    }
+                } else {
+                    for (ItemStack stack : port.items) {
+                        sources.add(port);
+                        supplies.add(new Supply(stack, null, remaining(stack, stack.stackSize), false));
+                    }
+                }
+            }
+            List<ItemStack> containers = new ArrayList<>();
+            for (ItemStack stack : carried) {
+                long count = remaining(stack, stack.stackSize);
+                if (count <= 0 || StackInfo.isFluidDisplayItem(stack)) continue;
+                if (fluid) {
+                    if (!StackInfo.isFluidContainer(stack)) continue;
+                    FluidStack content = StackInfo.getFluid(stack);
+                    if (content == null || content.amount <= 0) continue;
+                    containers.add(stack);
+                    supplies.add(new Supply(null, content, count * content.amount, false));
+                } else {
+                    supplies.add(new Supply(stack, null, count, false));
+                }
+            }
+            Allocation allocation = new Allocation(demands, supplies);
+            long[] missing = new long[demands.size()];
+            for (int i = 0; i < demands.size(); i++) {
+                Demand demand = demands.get(i);
+                Port target = targets.get(demand);
+                if (target != null) {
+                    for (int j = 0; j < sources.size(); j++) {
+                        if (sources.get(j) != target) allocation.matches[i][j] = false;
+                    }
+                }
+                // Zero-count ingredients such as molds must be present once and survive the craft.
+                long needed = Math.max(1, demand.requested);
+                missing[i] = sources.isEmpty() ? needed : needed - allocation.satisfy(i, needed, sources.size());
+            }
+            // Maximize the use of installed alternatives before considering anything in the player's hands.
+            for (int i = 0; i < missing.length; i++) {
+                if (allocation.satisfy(i, missing[i]) < missing[i]) return false;
+            }
+            for (int j = 0; j < supplies.size(); j++) {
+                Supply supply = supplies.get(j);
+                boolean inMachine = j < sources.size();
+                long consumed = 0;
+                long load = 0;
+                for (int i = 0; i < demands.size(); i++) {
+                    Demand demand = demands.get(i);
+                    long count = allocation.assigned[i][j];
+                    if (demand.requested > 0) consumed += count;
+                    if (!inMachine && count > 0) {
+                        transfer += count;
+                        if (accepts(targets.get(demand), fluid)) load += count;
+                    }
+                }
+                Object source = fluid ? supply.fluid : supply.item;
+                if (fluid && !inMachine) {
+                    source = containers.get(j - sources.size());
+                    consumed = (consumed + supply.fluid.amount - 1) / supply.fluid.amount;
+                    load = (load + supply.fluid.amount - 1) / supply.fluid.amount;
+                }
+                if (consumed > 0) reserved.merge(source, consumed, Long::sum);
+                if (load > 0 && source != cursor) toLoad.merge((ItemStack) source, load, Long::sum);
+            }
+            return true;
+        }
+
+        private boolean accepts(Port target, boolean fluid) {
+            if (openPort == null) return true;
+            if (target != null) return target.pos.equals(openPort);
+            int kind = fluid ? MachineSnapshot.FLUID : MachineSnapshot.ITEM;
+            for (Port port : ports) {
+                if (physical(port) && port.pos.equals(openPort) && port.canRoute(kind)) return true;
+            }
+            return false;
+        }
+    }
+
+    private static boolean physical(Port port) {
+        return !port.networked && (!port.buffered || port.index == MachineSnapshot.DIRECT_DUAL_INPUT);
+    }
+}

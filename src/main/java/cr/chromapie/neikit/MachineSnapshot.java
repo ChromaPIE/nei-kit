@@ -1,5 +1,7 @@
 package cr.chromapie.neikit;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import net.minecraft.item.ItemStack;
@@ -41,6 +43,19 @@ final class MachineSnapshot {
 
     MachineSnapshot withStructure(List<ChunkPosition> members) {
         return new MachineSnapshot(formed, separated, ordered, structureVersion, members, ports);
+    }
+
+    MachineSnapshot withOpenItems(ChunkPosition opened, List<ItemStack> items) {
+        List<Port> updated = new ArrayList<>(ports.size());
+        for (Port port : ports) {
+            if (port.pos.equals(opened) && !port.networked && (port.canRoute(ITEM) || port.index == CONTROLLER_SLOT)) {
+                List<ItemStack> local = ordered && !items.isEmpty() ? Collections.singletonList(items.get(0)) : items;
+                port = new Port(port.pos, port.kinds, port.color, port.buffered, false, port.index, port.fluidSlots,
+                        local, port.fluids);
+            }
+            updated.add(port);
+        }
+        return new MachineSnapshot(formed, separated, ordered, structureVersion, structure, updated);
     }
 
     boolean sameContents(MachineSnapshot other) {

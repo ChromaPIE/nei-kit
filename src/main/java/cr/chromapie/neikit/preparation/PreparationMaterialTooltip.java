@@ -27,6 +27,8 @@ import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
+import cr.chromapie.neikit.InputAllocation.Hint;
+import cr.chromapie.neikit.InputHints;
 import cr.chromapie.neikit.RecipeMachines;
 import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 
@@ -39,6 +41,8 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     private static final int SCREEN_PADDING = 7;
     private static final int BOX_SPACING = 9;
     private static final int FRAME_PADDING = 4;
+    private static final PreparationMaterialTooltip INPUTS = new PreparationMaterialTooltip();
+    private List<Hint> hints;
     private final RichTooltip heading = new RichTooltip();
     private final TextRenderer headingMeasure = new TextRenderer();
     private List<ITextLine> headingLines;
@@ -47,6 +51,8 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     private long fluidUse;
     private MaterialStatus materialStatus;
     private Rectangle headingArea;
+
+    private PreparationMaterialTooltip() {}
 
     PreparationMaterialTooltip(ItemSlot slot) {
         parent(slot);
@@ -68,12 +74,37 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         heading.add(producerStatus(status)).addLine(INLINE_GAP);
         heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
         heading.addLine(IKey.lang(KEY + "recipe_material"));
-        heading.add(IKey.lang(KEY + "used_for")).add(INLINE_GAP).add(PreparationIcons.item(step.result)).add(INLINE_GAP);
-        heading.add(skyBlueName(EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName())));
+        product(step.result, EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName()));
         if (fluidUse > 0) {
             IKey amount = IKey.str(fluidUse + "mB").style(EnumChatFormatting.AQUA);
             heading.newLine().add(IKey.lang(KEY + "fluid_use", amount)).add(INLINE_GAP);
         }
+    }
+
+    private void product(ItemStack stack, String name) {
+        heading.add(IKey.lang(KEY + "used_for")).add(INLINE_GAP).add(PreparationIcons.item(stack)).add(INLINE_GAP);
+        heading.add(skyBlueName(name));
+    }
+
+    private static PreparationMaterialTooltip inputs(List<Hint> hints) {
+        if (hints == null) return null;
+        if (INPUTS.hints != hints) {
+            INPUTS.hints = hints;
+            INPUTS.heading.clearText();
+            for (int i = 0; i < hints.size(); i++) {
+                if (i > 0) INPUTS.heading.newLine();
+                Hint hint = hints.get(i);
+                INPUTS.heading.add(IKey.lang("neikit.machine.load", hint.amount).color(hint.color)
+                        .shadow(false).alignment(Alignment.TopLeft).asTextIcon()).addLine(INLINE_GAP);
+                INPUTS.product(hint.product, hint.name);
+            }
+        }
+        return INPUTS;
+    }
+
+    public static void drawInputs(GuiContext context, Rectangle itemArea, List<Hint> hints) {
+        PreparationMaterialTooltip tooltip = inputs(hints);
+        tooltip.drawHeading(context, tooltip.placeHeading(context, itemArea, context.getScreenArea().width));
     }
 
     private static IKey ingredientStatus(long missing, boolean fluid) {
@@ -116,14 +147,18 @@ public final class PreparationMaterialTooltip extends RichTooltip {
 
     public static void drawAboveChromaticTooltip(Rectangle bounds, Runnable drawItemTooltip) {
         GuiScreen gui = Minecraft.getMinecraft().currentScreen;
-        if (!(gui instanceof PreparationScreen)) {
-            drawItemTooltip.run();
-            return;
+        PreparationMaterialTooltip tooltip;
+        GuiContext context;
+        if (gui instanceof PreparationScreen) {
+            ModularGuiContext modular = ((PreparationScreen) gui).getScreen().getContext();
+            context = modular;
+            IWidget hovered = modular.getTopHovered();
+            tooltip = hovered instanceof PreparationUi.TintedSlot && !modular.hasDraggable()
+                    ? ((PreparationUi.TintedSlot) hovered).materialTooltip() : null;
+        } else {
+            tooltip = inputs(InputHints.hovered());
+            context = tooltip == null ? null : GuiContext.getDefault();
         }
-        ModularGuiContext context = ((PreparationScreen) gui).getScreen().getContext();
-        IWidget hovered = context.getTopHovered();
-        PreparationMaterialTooltip tooltip = hovered instanceof PreparationUi.TintedSlot && !context.hasDraggable()
-                ? ((PreparationUi.TintedSlot) hovered).materialTooltip() : null;
         if (tooltip == null) {
             drawItemTooltip.run();
             return;

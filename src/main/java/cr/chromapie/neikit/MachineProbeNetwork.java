@@ -2,18 +2,21 @@ package cr.chromapie.neikit;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidHandler;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -27,6 +30,7 @@ import io.netty.buffer.ByteBuf;
 
 public final class MachineProbeNetwork {
     static final String CHANNEL = "neikit:inputs2";
+    static final String WINDOW_CHANNEL = "neikit:window";
     static final int BATCH = 12;
     static final int INTERVAL = 10;
     static final int MAX_STRUCTURE = 8192;
@@ -35,11 +39,15 @@ public final class MachineProbeNetwork {
     static final int MAX_DISTANCE = 64;
     static final int MAX_CONTROLLER_DISTANCE = 160;
     private final Map<EntityPlayerMP, Request> pending = new ConcurrentHashMap<>();
+    private final Map<EntityPlayerMP, Watch> subscriptions = new ConcurrentHashMap<>();
+    private final Map<EntityPlayerMP, Watch> watching = new HashMap<>();
     private final Map<EntityPlayerMP, Long> lastProbe = new WeakHashMap<>();
     private final boolean gregTech;
     private long tick;
     private IMessageHandler<Reply, IMessage> receiveReply = (reply, context) -> null;
+    private IMessageHandler<Reply, IMessage> receiveWindow = (reply, context) -> null;
     final SimpleNetworkWrapper channel = NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL);
+    final SimpleNetworkWrapper windows = NetworkRegistry.INSTANCE.newSimpleChannel(WINDOW_CHANNEL);
 
     MachineProbeNetwork(boolean gregTech) {
         this.gregTech = gregTech;
@@ -50,10 +58,19 @@ public final class MachineProbeNetwork {
         }, Request.class, 0, Side.SERVER);
         // The dedicated server also needs the discriminator to encode its replies.
         channel.registerMessage((reply, context) -> receiveReply.onMessage(reply, context), Reply.class, 1, Side.CLIENT);
+        windows.registerMessage((watch, context) -> {
+            subscriptions.put(context.getServerHandler().playerEntity, watch);
+            return null;
+        }, Watch.class, 0, Side.SERVER);
+        windows.registerMessage((reply, context) -> receiveWindow.onMessage(reply, context), Reply.class, 1, Side.CLIENT);
     }
 
     void receiveReplies(IMessageHandler<Reply, IMessage> handler) {
         receiveReply = handler;
+    }
+
+    void receiveWindow(IMessageHandler<Reply, IMessage> handler) {
+        receiveWindow = handler;
     }
 
     @SubscribeEvent
@@ -62,6 +79,17 @@ public final class MachineProbeNetwork {
             return;
         }
         ++tick;
+        subscriptions.forEach((player, watch) -> {
+            if (!subscriptions.remove(player, watch)) return;
+            watching.remove(player);
+            Container container = player.openContainer;
+            if (container != player.inventoryContainer && container.windowId == watch.window) {
+                watch.container = container;
+                watch.tile = MachineWindow.tile(container);
+                if (watch.tile != null) watching.put(player, watch);
+            }
+        });
+        watching.entrySet().removeIf(entry -> !updateWindow(entry.getKey(), entry.getValue()));
         pending.forEach((player, request) -> {
             if (!pending.remove(player, request) || !player.playerNetServerHandler.netManager.isChannelOpen()
                     || player.dimension != request.dimension
@@ -78,6 +106,58 @@ public final class MachineProbeNetwork {
                 channel.sendTo(new Reply(request.dimension, request.sequence, probe.pos, result), player);
             }
         });
+    }
+
+    private boolean updateWindow(EntityPlayerMP player, Watch watch) {
+        TileEntity tile = watch.tile;
+        if (!player.playerNetServerHandler.netManager.isChannelOpen() || player.openContainer != watch.container) return false;
+        Map<ChunkPosition, MachineSnapshot> current = new HashMap<>();
+        if (!tile.isInvalid() && tile.getWorldObj() == player.worldObj && watch.container.canInteractWith(player)) {
+            if (gregTech && GregTechMachineProbe.isGregTech(tile)) {
+                GregTechMachineProbe.window(tile, player, current);
+            } else if (tile instanceof IFluidHandler) {
+                ChunkPosition pos = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
+                current.put(pos, ForgeMachineProbe.window((IFluidHandler) tile, pos));
+            }
+        }
+        current.forEach((pos, snapshot) -> {
+            MachineSnapshot previous = watch.last.remove(pos);
+            if (previous == null || !snapshot.sameContents(previous)) {
+                windows.sendTo(new Reply(player.dimension, watch.sequence, pos, snapshot), player);
+            }
+        });
+        for (ChunkPosition removed : watch.last.keySet()) {
+            windows.sendTo(new Reply(player.dimension, watch.sequence, removed, null), player);
+        }
+        watch.last = current;
+        return true;
+    }
+
+    public static final class Watch implements IMessage {
+        int window;
+        int sequence;
+        private Container container;
+        private TileEntity tile;
+        private Map<ChunkPosition, MachineSnapshot> last = new HashMap<>();
+
+        public Watch() {}
+
+        Watch(int window, int sequence) {
+            this.window = window;
+            this.sequence = sequence;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            window = buf.readInt();
+            sequence = buf.readInt();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(window);
+            buf.writeInt(sequence);
+        }
     }
 
     private MachineSnapshot read(WorldServer world, EntityPlayerMP player, ChunkPosition pos) {

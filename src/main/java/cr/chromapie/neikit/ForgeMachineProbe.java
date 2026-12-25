@@ -22,6 +22,10 @@ import net.minecraftforge.fluids.IFluidHandler;
 final class ForgeMachineProbe {
     private ForgeMachineProbe() {}
 
+    static MachineSnapshot window(IFluidHandler tanks, ChunkPosition pos) {
+        return snapshot(pos, MachineSnapshot.BOTH, Collections.emptyList(), fluids(tanks));
+    }
+
     static MachineSnapshot read(TileEntity tile, EntityPlayerMP player, ChunkPosition pos) {
         if (tile instanceof TileEntityFurnace) {
             ItemStack input = ((TileEntityFurnace) tile).getStackInSlot(0);

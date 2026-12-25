@@ -3,6 +3,7 @@ package cr.chromapie.neikit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -10,6 +11,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.inventory.Container;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkPosition;
@@ -23,6 +25,11 @@ public final class MachineProbeClient {
     private final MachineProbeNetwork network;
     private final Map<ChunkPosition, Entry> entries = new HashMap<>();
     private final ConcurrentLinkedQueue<MachineProbeNetwork.Reply> replies = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<MachineProbeNetwork.Reply> windowReplies = new ConcurrentLinkedQueue<>();
+    final Map<ChunkPosition, MachineSnapshot> inputs = new LinkedHashMap<>();
+    private volatile NetworkManager windowRemote;
+    private Container watched;
+    private int windowSequence;
     private volatile NetworkManager remote;
     private WorldClient world;
     private int sequence;
@@ -40,10 +47,17 @@ public final class MachineProbeClient {
             }
             return null;
         });
+        network.receiveWindow((reply, context) -> {
+            if (context.getClientHandler().getNetworkManager() == windowRemote) windowReplies.add(reply);
+            return null;
+        });
     }
 
     @SubscribeEvent
     public void channelRegistration(FMLNetworkEvent.CustomPacketRegistrationEvent<?> event) {
+        if (event.side == Side.CLIENT && event.registrations.contains(MachineProbeNetwork.WINDOW_CHANNEL)) {
+            windowRemote = "REGISTER".equals(event.operation) ? event.manager : null;
+        }
         if (event.side == Side.CLIENT && event.registrations.contains(MachineProbeNetwork.CHANNEL)) {
             remote = "REGISTER".equals(event.operation) ? event.manager : null;
         }
@@ -51,9 +65,35 @@ public final class MachineProbeClient {
 
     @SubscribeEvent
     public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+        if (windowRemote == event.manager) windowRemote = null;
         if (remote == event.manager) {
             remote = null;
         }
+    }
+
+    boolean watch(Minecraft mc, Container container) {
+        NetworkManager connection = windowRemote;
+        boolean connected = connection != null && mc.getNetHandler() != null
+                && mc.getNetHandler().getNetworkManager() == connection;
+        Container next = connected ? container : null;
+        boolean changed = watched != next;
+        if (changed) {
+            watched = next;
+            inputs.clear();
+            ++windowSequence;
+            if (connected) {
+                int id = next == null ? -1 : next.windowId;
+                network.windows.sendToServer(new MachineProbeNetwork.Watch(id, windowSequence));
+            }
+        }
+        MachineProbeNetwork.Reply reply;
+        while ((reply = windowReplies.poll()) != null) {
+            if (watched == null || reply.sequence != windowSequence || reply.dimension != mc.thePlayer.dimension) continue;
+            if (reply.snapshot == null) inputs.remove(reply.pos);
+            else inputs.put(reply.pos, reply.snapshot);
+            changed = true;
+        }
+        return changed;
     }
 
     boolean begin(Minecraft mc, WorldClient current) {

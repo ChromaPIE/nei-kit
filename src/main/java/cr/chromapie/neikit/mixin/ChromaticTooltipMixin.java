@@ -1,6 +1,9 @@
 package cr.chromapie.neikit.mixin;
 
 import java.awt.Rectangle;
+import java.util.List;
+
+import net.minecraft.client.Minecraft;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -11,6 +14,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 
+import cr.chromapie.neikit.InputAllocation.Hint;
+import cr.chromapie.neikit.InputHints;
+import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationMaterialTooltip;
 
 @Pseudo
@@ -23,7 +29,13 @@ abstract class ChromaticTooltipMixin {
             @Coerce Object page, float scale, int x, int y, Operation<Void> original, @Local Rectangle bounds) {
         int left = bounds.x;
         int top = bounds.y;
-        PreparationMaterialTooltip.drawAboveChromaticTooltip(bounds, () ->
-                original.call(renderer, tooltipContext, page, scale, x + bounds.x - left, y + bounds.y - top));
+        Runnable draw = () -> original.call(renderer, tooltipContext, page, scale, x + bounds.x - left, y + bounds.y - top);
+        if (Preparation.enabled) {
+            PreparationMaterialTooltip.drawAboveChromaticTooltip(bounds, draw);
+        } else {
+            List<Hint> hints = InputHints.hovered();
+            if (hints != null) InputHints.drawHeading(Minecraft.getMinecraft().fontRenderer, bounds, hints);
+            draw.run();
+        }
     }
 }

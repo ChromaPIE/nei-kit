@@ -33,6 +33,9 @@ neikit.web.WAITING=Needs inputs
 
 neikit.config.machines=Machine markers
 neikit.config.machines.enabled=Show machine markers
+neikit.config.machines.inputHints=Machine input hints
+neikit.config.machines.inputHints.tooltip=Highlight fully prepared recipe inputs in your inventory while a machine is open.
+neikit.machine.load=Insert %s
 neikit.config.machines.radius=Marker radius (blocks)
 neikit.config.machines.scale=World marker scale
 neikit.config.machines.outline=Show machine outlines through walls

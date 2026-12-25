@@ -17,7 +17,6 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.MovingObjectPosition;
-import net.minecraft.util.Vec3;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.chunk.Chunk;
 
@@ -363,7 +362,7 @@ final class MachineTracker {
 
     private void addMarker(List<Marker> found, EntityPlayer player, Block block, ChunkPosition pos, TileEntity tile,
             List<RecipeMachines.Category> candidates) {
-        ItemStack stack = pick(player, block, pos);
+        ItemStack stack = RecipeMachines.pick(block, world, player, pos);
         matchingCategories.clear();
         List<String> fluids = Collections.emptyList();
         for (RecipeMachines.Category category : candidates) {
@@ -408,12 +407,6 @@ final class MachineTracker {
             combinedSteps.put(new ArrayList<>(matchingCategories), steps);
         }
         return steps;
-    }
-
-    private ItemStack pick(EntityPlayer player, Block block, ChunkPosition pos) {
-        MovingObjectPosition hit = new MovingObjectPosition(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ, 1,
-                Vec3.createVectorHelper(pos.chunkPosX + 0.5, pos.chunkPosY + 1.0, pos.chunkPosZ + 0.5));
-        return RecipeMachines.pick(block, world, player, hit);
     }
 
     private boolean nearby(EntityPlayer player, int x, int y, int z) {
