@@ -2,32 +2,39 @@ package cr.chromapie.neikit;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
-import net.minecraft.item.ItemStack;
 import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.ChunkPosition;
 
 import codechicken.nei.NEIClientConfig;
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.relauncher.Side;
+import cpw.mods.fml.relauncher.SideOnly;
+import cr.chromapie.neikit.MachineFavorites.Edit;
 
+@SideOnly(Side.CLIENT)
 final class HandlerCommand extends CommandBase {
     private final MachineTracker tracker;
     private final RecipeTabCatalog recipeTabs;
     private final Runnable openConfig;
+    private final Runnable openTabManager;
     private final Runnable applyConfig;
 
-    HandlerCommand(MachineTracker tracker, RecipeTabCatalog recipeTabs, Runnable openConfig, Runnable applyConfig) {
+    HandlerCommand(MachineTracker tracker, RecipeTabCatalog recipeTabs, Runnable openConfig, Runnable openTabManager,
+            Runnable applyConfig) {
         this.tracker = tracker;
         this.recipeTabs = recipeTabs;
         this.openConfig = openConfig;
+        this.openTabManager = openTabManager;
         this.applyConfig = applyConfig;
     }
 
@@ -52,26 +59,28 @@ final class HandlerCommand extends CommandBase {
             openConfig.run();
         } else if (args.length == 1 && "help".equals(args[0])) {
             showHelp(sender);
+        } else if (args.length == 1 && "tabmanager".equals(args[0])) {
+            if (Loader.isModLoaded("modularui2")) openTabManager.run();
+            else message(sender, EnumChatFormatting.RED, "tabmanager.requiresMui");
         } else if (args.length == 2 && "recipetabs".equals(args[0])) {
             recipeTabsCommand(sender, args[1]);
-        } else if (args.length == 3 && "handler".equals(args[0]) && "manual_assign".equals(args[1])) {
-            boolean manual = parseBoolean(sender, args[2]);
-            Settings.setManualAssign(manual);
-            message(sender, EnumChatFormatting.GREEN, manual ? "manual" : "automatic");
-        } else if (args.length >= 3 && "handler".equals(args[0]) && "assign".equals(args[1])) {
-            editAssignment(sender, String.join(" ", Arrays.copyOfRange(args, 2, args.length)));
+        } else if (args.length == 1 && "fav".equals(args[0])) {
+            editFavorites(sender, Edit.ADD);
+        } else if ("unfav".equals(args[0])) {
+            if (args.length == 1) editFavorites(sender, Edit.REMOVE);
+            else if (args.length == 2 && "all".equals(args[1])) editFavorites(sender, Edit.ALL);
+            else if (args.length == 2 && "allother".equals(args[1])) editFavorites(sender, Edit.ALL_OTHER);
+            else throw new WrongUsageException("neikit.command.unfav.usage");
         } else if (args.length >= 4 && "handler".equals(args[0]) && "display".equals(args[1])) {
             String id = String.join(" ", Arrays.copyOfRange(args, 2, args.length - 1));
             setDisplay(sender, id, parseBoolean(sender, args[args.length - 1]));
-        } else if (args.length == 2 && "handler".equals(args[0]) && "revoke".equals(args[1])) {
-            editAssignment(sender, null);
         } else {
             throw new WrongUsageException(getCommandUsage(sender));
         }
     }
 
     private static void showHelp(ICommandSender sender) {
-        for (String topic : Arrays.asList("config", "manual", "assign", "revoke", "display", "categoryId", "recipetabs")) {
+        for (String topic : Arrays.asList("config", "fav", "unfav", "all", "allother", "display", "tabmanager", "recipetabs")) {
             sender.addChatMessage(new ChatComponentTranslation("neikit.command.help." + topic));
         }
     }
@@ -102,13 +111,11 @@ final class HandlerCommand extends CommandBase {
     private static void diagnoseTabs(ICommandSender sender, Set<String> known) {
         RecipeTabRules rules = Settings.recipeTabs;
         boolean warnings = false;
-        for (String id : rules.order.keySet()) {
+        Set<String> ordered = new LinkedHashSet<>(rules.order);
+        ordered.addAll(rules.tail);
+        for (String id : ordered) {
             if (!known.contains(id)) {
                 message(sender, EnumChatFormatting.YELLOW, "recipetabs.unknownOrder", id);
-                warnings = true;
-            }
-            if (rules.hidden.contains(id)) {
-                message(sender, EnumChatFormatting.YELLOW, "recipetabs.overlap", id);
                 warnings = true;
             }
         }
@@ -137,7 +144,7 @@ final class HandlerCommand extends CommandBase {
         }
     }
 
-    private void editAssignment(ICommandSender sender, String id) {
+    private void editFavorites(ICommandSender sender, Edit edit) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.theWorld == null || mc.thePlayer == null || NEIClientConfig.world == null || !NEIClientConfig.isEnabled()) {
             message(sender, EnumChatFormatting.RED, "noWorld");
@@ -149,65 +156,39 @@ final class HandlerCommand extends CommandBase {
             message(sender, EnumChatFormatting.RED, "aim");
             return;
         }
+        Set<String> ids = tracker.targetedCategories(mc, hit);
+        if (ids.isEmpty()) {
+            message(sender, EnumChatFormatting.RED, "aim");
+            return;
+        }
         ChunkPosition pos = new ChunkPosition(hit.blockX, hit.blockY, hit.blockZ);
-        tracker.assignments.read(NEIClientConfig.world, mc.theWorld.provider.dimensionId);
-        if (id == null) {
-            if (tracker.assignments.revoke(pos)) {
-                tracker.invalidate();
-                message(sender, EnumChatFormatting.GREEN, "revoked", hit.blockX, hit.blockY, hit.blockZ);
-            } else {
-                message(sender, EnumChatFormatting.YELLOW, "unassigned");
-            }
-            return;
+        if (tracker.editFavorites(mc.theWorld, pos, ids, edit)) {
+            message(sender, EnumChatFormatting.GREEN, edit == Edit.ADD ? "fav" : "unfav");
+        } else {
+            message(sender, EnumChatFormatting.YELLOW, edit == Edit.ADD ? "alreadyFav" : "noFav");
         }
-
-        tracker.catalog.refresh();
-        Set<RecipeMachines.Category> candidates = tracker.catalog.resolve(id);
-        if (candidates.isEmpty()) {
-            message(sender, EnumChatFormatting.YELLOW, "unknown", id);
-            return;
-        }
-        Block block = mc.theWorld.getBlock(hit.blockX, hit.blockY, hit.blockZ);
-        ItemStack stack = RecipeMachines.pick(block, mc.theWorld, mc.thePlayer, hit);
-        RecipeMachines.Category match = null;
-        for (RecipeMachines.Category category : candidates) {
-            if (category.matches(block, stack)) {
-                if (match != null) {
-                    message(sender, EnumChatFormatting.YELLOW, "ambiguous", id);
-                    return;
-                }
-                match = category;
-            }
-        }
-        if (match == null) {
-            message(sender, EnumChatFormatting.YELLOW, "incompatible", id);
-            return;
-        }
-        tracker.assignments.assign(pos, match.id);
-        tracker.invalidate();
-        String name = EnumChatFormatting.getTextWithoutFormattingCodes(stack.getDisplayName());
-        message(sender, EnumChatFormatting.GREEN, "assigned", name, hit.blockX, hit.blockY, hit.blockZ,
-                RecipeMachines.title(match.id));
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "handler", "help", "recipetabs");
+            return getListOfStringsMatchingLastWord(args, "fav", "unfav", "handler", "help", "tabmanager", "recipetabs");
+        }
+        if (args.length == 2 && "unfav".equals(args[0])) {
+            return getListOfStringsMatchingLastWord(args, "all", "allother");
         }
         if (args.length == 2 && "recipetabs".equals(args[0])) {
             return getListOfStringsMatchingLastWord(args, "diagnose", "reload");
         }
         if (args.length >= 2 && "handler".equals(args[0])) {
             if (args.length == 2) {
-                return getListOfStringsMatchingLastWord(args, "assign", "revoke", "manual_assign", "display");
+                return getListOfStringsMatchingLastWord(args, "display");
             }
-            if ((args.length == 3 && "manual_assign".equals(args[1]))
-                    || (args.length == 4 && "display".equals(args[1]))) {
+            if (args.length == 4 && "display".equals(args[1])) {
                 return getListOfStringsMatchingLastWord(args, "true", "false");
             }
-            if (args.length == 3 && ("assign".equals(args[1]) || "display".equals(args[1]))) {
+            if (args.length == 3 && "display".equals(args[1])) {
                 tracker.catalog.refresh();
                 return getListOfStringsMatchingLastWord(args, tracker.catalog.ids().toArray(new String[0]));
             }

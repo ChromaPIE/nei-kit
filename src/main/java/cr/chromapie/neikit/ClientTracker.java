@@ -1,5 +1,6 @@
 package cr.chromapie.neikit;
 
+import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -36,7 +37,10 @@ import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.relauncher.ReflectionHelper;
+import cpw.mods.fml.relauncher.Side;
+import cpw.mods.fml.relauncher.SideOnly;
 
+@SideOnly(Side.CLIENT)
 public final class ClientTracker {
     private static final String SNAPSHOT_KEY = "craftingTree.useInventorySnapshot";
     private static final int REFRESH_TICKS = 5;
@@ -64,19 +68,26 @@ public final class ClientTracker {
     private int ticksUntilRefresh;
     private int sharingPort;
     private boolean shareNoticeShown;
-    private boolean openConfig;
+    private Runnable pendingScreen;
     private long preparationVersion;
 
-    ClientTracker(MachineProbeNetwork network) {
+    static void initialize(File config, MachineProbeNetwork network) {
+        Settings.initialize(config);
+        if (Preparation.enabled) PreparationClient.initialize(() -> Settings.pullPriority, Settings::cyclePullPriority);
+        new ClientTracker(network).register();
+    }
+
+    private ClientTracker(MachineProbeNetwork network) {
         machineProbe = new MachineProbeClient(network);
         machines = new MachineTracker(machineProbe);
     }
 
-    void register() {
+    private void register() {
         FMLCommonHandler.instance().bus().register(this);
         FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
-        ClientCommandHandler.instance.registerCommand(new HandlerCommand(machines, recipeTabs, () -> openConfig = true, this::applyConfig));
+        ClientCommandHandler.instance.registerCommand(new HandlerCommand(machines, recipeTabs,
+                () -> pendingScreen = this::openConfig, () -> pendingScreen = this::openTabManager, this::applyConfig));
         ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager())
                 .registerReloadListener(manager -> {
                     machineOverlay.invalidateLayout();
@@ -127,6 +138,7 @@ public final class ClientTracker {
     }
 
     private void applyConfig() {
+        machineOverlay.invalidateLayout();
         int port = Settings.lanEnabled ? Settings.lanPort : 0;
         if (port != sharingPort) {
             sharingPort = port;
@@ -143,15 +155,28 @@ public final class ClientTracker {
         ticksUntilRefresh = 0;
     }
 
+    private void openConfig() {
+        Minecraft mc = Minecraft.getMinecraft();
+        mc.displayGuiScreen(new ConfigGuiFactory.Screen(mc.currentScreen));
+    }
+
+    private void openTabManager() {
+        RecipeTabEditor.open(Settings.recipeTabs, tabs -> {
+            Settings.storeRecipeTabs(tabs);
+            Settings.sync();
+        });
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        if (openConfig) {
-            openConfig = false;
-            mc.displayGuiScreen(new ConfigGuiFactory.Screen(mc.currentScreen));
+        if (pendingScreen != null) {
+            Runnable open = pendingScreen;
+            pendingScreen = null;
+            open.run();
         }
         Language language = mc.getLanguageManager().getCurrentLanguage();
         recipeTabs.tick(language.getLanguageCode());

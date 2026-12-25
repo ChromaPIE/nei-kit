@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.util.EnumChatFormatting;
 
+import codechicken.nei.NEIClientConfig;
 import codechicken.nei.recipe.GuiCraftingRecipe;
 import codechicken.nei.recipe.GuiUsageRecipe;
 import codechicken.nei.recipe.IRecipeHandler;
@@ -51,12 +53,25 @@ final class RecipeTabCatalog {
         return names.keySet();
     }
 
-    private void update(String language, boolean refresh) {
+    static Map<String, IRecipeHandler> tabs() {
+        List<IRecipeHandler> handlers = handlers();
+        handlers.sort(NEIClientConfig.HANDLER_COMPARATOR);
+        Map<String, IRecipeHandler> tabs = new LinkedHashMap<>();
+        for (IRecipeHandler handler : handlers) tabs.putIfAbsent(RecipeTabRules.id(handler), handler);
+        return tabs;
+    }
+
+    private static List<IRecipeHandler> handlers() {
         List<IRecipeHandler> handlers = new ArrayList<>();
-        copyHandlers(handlers, GuiCraftingRecipe.craftinghandlers);
         copyHandlers(handlers, GuiCraftingRecipe.serialCraftingHandlers);
-        copyHandlers(handlers, GuiUsageRecipe.usagehandlers);
+        copyHandlers(handlers, GuiCraftingRecipe.craftinghandlers);
         copyHandlers(handlers, GuiUsageRecipe.serialUsageHandlers);
+        copyHandlers(handlers, GuiUsageRecipe.usagehandlers);
+        return handlers;
+    }
+
+    private void update(String language, boolean refresh) {
+        List<IRecipeHandler> handlers = handlers();
         if (!refresh && registered.equals(handlers)) {
             return;
         }
@@ -82,7 +97,7 @@ final class RecipeTabCatalog {
         }
     }
 
-    private static String displayName(IRecipeHandler handler, String id) {
+    static String displayName(IRecipeHandler handler, String id) {
         try {
             String name = EnumChatFormatting.getTextWithoutFormattingCodes(handler.getRecipeTabName());
             return name == null || name.trim().isEmpty() ? I18n.format(id) : name.replace('\n', ' ').replace('\r', ' ').trim();

@@ -31,7 +31,7 @@ final class MachineTracker {
     private static final int DISTANT_SCAN_INTERVAL = 20;
 
     final RecipeMachines catalog = new RecipeMachines();
-    final MachineAssignments assignments = new MachineAssignments();
+    private final MachineFavorites favorites = new MachineFavorites();
     private final MachineProbeClient probe;
     private final boolean gregTech = Loader.isModLoaded("gregtech");
     private final PlainMachineIndex plain = new PlainMachineIndex();
@@ -52,7 +52,6 @@ final class MachineTracker {
     private final Set<Plan.Step> blocked = new HashSet<>();
     private WorldClient world;
     private Plan plan;
-    private boolean manual;
     private int radius;
     private int catalogRevision;
     private int ticksUntilScan;
@@ -72,8 +71,21 @@ final class MachineTracker {
         return current == world ? inputMarkers : Collections.emptyList();
     }
 
-    void invalidate() {
+    Set<String> targetedCategories(Minecraft mc, MovingObjectPosition hit) {
+        WorldClient target = mc.theWorld;
+        if (gregTech && GregTechMachineProbe.isHatch(target.getTileEntity(hit.blockX, hit.blockY, hit.blockZ))) {
+            return Collections.emptySet();
+        }
+        Block block = target.getBlock(hit.blockX, hit.blockY, hit.blockZ);
+        return catalog.matchingIds(block, RecipeMachines.pick(block, target, mc.thePlayer, hit));
+    }
+
+    boolean editFavorites(WorldClient target, ChunkPosition pos, Set<String> ids, MachineFavorites.Edit edit) {
+        favorites.load(NEIClientConfig.world, target.provider.dimensionId);
+        if (!favorites.edit(ids, pos, edit)) return false;
         ticksUntilScan = 0;
+        ticksUntilDistantScan = 0;
+        return true;
     }
 
     void tick(Minecraft mc, Plan current, Set<String> preparation, Set<String> pull) {
@@ -111,7 +123,7 @@ final class MachineTracker {
         boolean catalogChanged = catalogRevision != newRevision;
         boolean handlersChanged = !handlers.equals(fluidHandlers);
         fluidHandlers = handlers;
-        Set<String> hidden = Settings.manualAssign ? Collections.emptySet() : Settings.hiddenCategories;
+        Set<String> hidden = Settings.hiddenCategories;
         boolean indexChanged = hiddenCategories != hidden || catalogChanged || handlersChanged;
         boolean stepsChanged = plan != current || indexChanged;
         if (stepsChanged) {
@@ -135,22 +147,22 @@ final class MachineTracker {
         if (indexChanged) {
             indexBlocks();
         }
-        boolean changed = world != mc.theWorld || manual != Settings.manualAssign || radius != Settings.machineRadius
+        boolean favoritesChanged = favorites.load(NEIClientConfig.world, mc.theWorld.provider.dimensionId);
+        boolean changed = world != mc.theWorld || favoritesChanged || radius != Settings.machineRadius
                 || stepsChanged || indexChanged || probeAvailable != probe.available();
         if (changed) {
             catalogRevision = newRevision;
             hiddenCategories = hidden;
             world = mc.theWorld;
             plan = current;
-            manual = Settings.manualAssign;
             radius = Settings.machineRadius;
             probeAvailable = probe.available();
             ticksUntilDistantScan = 0;
             distant = Collections.emptyList();
             resolved.clear();
-            plain.watch(world, manual ? Collections.emptySet() : plainBlocks);
+            plain.watch(world, plainBlocks);
         }
-        if (manual ? byCategory.isEmpty() : byBlock.isEmpty()) {
+        if (byBlock.isEmpty()) {
             markers = Collections.emptyList();
             inputMarkers = Collections.emptyList();
             candidates = Collections.emptyList();
@@ -166,8 +178,8 @@ final class MachineTracker {
             scanX = player.posX;
             scanY = player.posY;
             scanZ = player.posZ;
-            candidates = manual ? manualMarkers(player) : automaticMarkers(player);
-            if (!manual && gregTech && probeAvailable) {
+            candidates = nearbyMachines(player);
+            if (gregTech && probeAvailable) {
                 if (ticksUntilDistantScan <= 0) {
                     distant = distantControllers(player);
                     ticksUntilDistantScan = DISTANT_SCAN_INTERVAL;
@@ -305,27 +317,7 @@ final class MachineTracker {
         plainBlocks = candidates;
     }
 
-    private List<Marker> manualMarkers(EntityPlayer player) {
-        List<Marker> found = new ArrayList<>();
-        assignments.read(NEIClientConfig.world, world.provider.dimensionId).forEach((pos, id) -> {
-            List<Plan.Step> steps = byCategory.get(id);
-            if (steps != null && world.getChunkProvider().chunkExists(pos.chunkPosX >> 4, pos.chunkPosZ >> 4)) {
-                TileEntity tile = world.getTileEntity(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
-                if (!nearby(player, pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ)
-                        && !(gregTech && probeAvailable && GregTechMachineProbe.mightReach(tile, player, radius + SEARCH_PAD))) {
-                    return;
-                }
-                Block block = world.getBlock(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
-                RecipeMachines.Category category = catalog.get(id);
-                if (category.blocks.contains(block) && category.matches(block, pick(player, block, pos))) {
-                    found.add(candidate(pos, tile, steps, Collections.singletonList(category)));
-                }
-            }
-        });
-        return found;
-    }
-
-    private List<Marker> automaticMarkers(EntityPlayer player) {
+    private List<Marker> nearbyMachines(EntityPlayer player) {
         int range = radius + SEARCH_PAD;
         int minY = MathHelper.floor_double(player.posY - range);
         int maxY = MathHelper.floor_double(player.posY + range);
@@ -372,36 +364,27 @@ final class MachineTracker {
     private void addMarker(List<Marker> found, EntityPlayer player, Block block, ChunkPosition pos, TileEntity tile,
             List<RecipeMachines.Category> candidates) {
         ItemStack stack = pick(player, block, pos);
-        if (candidates.size() == 1) {
-            RecipeMachines.Category category = candidates.get(0);
-            if (category.matches(block, stack)) {
-                found.add(candidate(pos, tile, byCategory.get(category.id), candidates));
-            }
-            return;
-        }
         matchingCategories.clear();
+        List<String> fluids = Collections.emptyList();
         for (RecipeMachines.Category category : candidates) {
-            if (category.matches(block, stack)) {
+            if (!category.matches(block, stack)) continue;
+            if (favorites.allows(category.id, pos) && !byCategory.get(category.id).isEmpty()) {
                 matchingCategories.add(category);
             }
-        }
-        if (!matchingCategories.isEmpty()) {
-            found.add(candidate(pos, tile, stepsForMatches(), matchingCategories));
-        }
-    }
-
-    private Marker candidate(ChunkPosition pos, TileEntity tile, List<Plan.Step> steps, List<RecipeMachines.Category> categories) {
-        Marker marker = new Marker(pos, tile, steps);
-        for (RecipeMachines.Category category : categories) {
+            // Preparation and material pulls still use fluid stock in every compatible machine.
             if (fluidHandlers.contains(category.id)) {
-                if (marker.fluidHandlers.isEmpty()) marker.fluidHandlers = new ArrayList<>();
-                marker.fluidHandlers.add(category.id);
+                if (fluids.isEmpty()) fluids = new ArrayList<>();
+                fluids.add(category.id);
             }
         }
-        return marker;
+        if (matchingCategories.isEmpty() && fluids.isEmpty()) return;
+        Marker marker = new Marker(pos, tile, stepsForMatches());
+        marker.fluidHandlers = fluids;
+        found.add(marker);
     }
 
     private List<Plan.Step> stepsForMatches() {
+        if (matchingCategories.isEmpty()) return Collections.emptyList();
         if (matchingCategories.size() == 1) {
             return byCategory.get(matchingCategories.get(0).id);
         }
@@ -409,7 +392,7 @@ final class MachineTracker {
         if (steps == null) {
             Set<String> ids = new HashSet<>();
             for (RecipeMachines.Category category : matchingCategories) {
-                if (!byCategory.get(category.id).isEmpty()) ids.add(category.id);
+                ids.add(category.id);
             }
             steps = new ArrayList<>();
             for (Plan.Step step : plan.steps) {

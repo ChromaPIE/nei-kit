@@ -17,7 +17,7 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 @SideOnly(Side.CLIENT)
-final class PreparationIcons {
+public final class PreparationIcons {
     static final int ICON_SIZE = 12;
     private static final DrawableResource CRAFTING = new DrawableBuilder("nei:textures/gui/craftingtree.png",
             67, 48, 16, 16).build();
@@ -29,7 +29,10 @@ final class PreparationIcons {
     }
 
     static Icon environment(String handler) {
-        HandlerInfo info = GuiRecipeTab.getHandlerInfo(handler, null);
+        return tab(GuiRecipeTab.getHandlerInfo(handler, null)).size(ICON_SIZE);
+    }
+
+    public static Icon tab(HandlerInfo info) {
         if (info != null && info.getItemStack() != null) return item(info.getItemStack());
         DrawableResource image = info == null || info.getImage() == null ? CRAFTING : info.getImage();
         return new Icon((context, left, top, width, height, theme) -> {

@@ -4,7 +4,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import cr.chromapie.neikit.preparation.Preparation;
-import cr.chromapie.neikit.preparation.PreparationClient;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.Mod;
@@ -22,13 +21,7 @@ public final class NeiKit {
     public void preInit(FMLPreInitializationEvent event) {
         MachineProbeNetwork network = new MachineProbeNetwork(Loader.isModLoaded("gregtech"));
         FMLCommonHandler.instance().bus().register(network);
-        boolean preparation = Loader.isModLoaded("modularui2");
-        if (preparation) Preparation.initialize();
-
-        if (event.getSide().isClient()) {
-            Settings.initialize(event.getSuggestedConfigurationFile());
-            if (preparation) PreparationClient.initialize(() -> Settings.pullPriority, Settings::cyclePullPriority);
-            new ClientTracker(network).register();
-        }
+        if (Loader.isModLoaded("modularui2")) Preparation.initialize();
+        if (event.getSide().isClient()) ClientTracker.initialize(event.getSuggestedConfigurationFile(), network);
     }
 }

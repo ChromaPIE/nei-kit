@@ -1,5 +1,6 @@
 package cr.chromapie.neikit;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -53,28 +54,42 @@ final class Plan {
         final transient String handlerId;
         final String handler;
         final String circuitSuffix;
-        final transient List<ItemStack> circuits;
+        private final transient List<ItemStack> circuits;
+        private final transient List<ItemStack> inputIcons;
         final transient List<MachineReadiness.Demand> machineDemands;
         final transient List<MachineReadiness.OrderedInput> orderedInputs;
         final List<Product> items;
 
-        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits, List<Product> items) {
-            this(status, crafts, handlerId, handler, circuits, items, Collections.emptyList(), Collections.emptyList());
+        Step(Product item) {
+            this(Status.GATHER, 0, null, "", Collections.emptyList(), Collections.emptyList(),
+                    Collections.singletonList(item), Collections.emptyList(), Collections.emptyList());
         }
 
-        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits, List<Product> items,
+        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
+                List<ItemStack> reusableItems, List<Product> items,
                 List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs) {
             this.status = status;
             this.crafts = crafts;
             this.handlerId = handlerId;
             this.handler = handler;
             this.circuits = Collections.unmodifiableList(circuits);
+            if (reusableItems.isEmpty()) {
+                inputIcons = this.circuits;
+            } else {
+                List<ItemStack> icons = new ArrayList<>(circuits);
+                icons.addAll(reusableItems);
+                inputIcons = Collections.unmodifiableList(icons);
+            }
             this.circuitSuffix = circuits.isEmpty() ? "" : circuits.stream()
                     .map(stack -> Integer.toString(stack.getItemDamage()))
                     .collect(Collectors.joining(", ", "[", "]"));
             this.items = Collections.unmodifiableList(items);
             this.machineDemands = Collections.unmodifiableList(machineDemands);
             this.orderedInputs = Collections.unmodifiableList(orderedInputs);
+        }
+
+        List<ItemStack> inputIcons() {
+            return Settings.showReusableItems ? inputIcons : circuits;
         }
     }
 

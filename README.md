@@ -7,7 +7,7 @@ NEI Kit adds features to GTNH's version of NotEnoughItems.
 - Follow your crafting tree live on the HUD or on another device on your local network.
 - Find the machines you need for each crafting step with in-world markers.
 - Send crafting materials to an expandable Preparation Area in one action. Take them out at any time or use them directly for crafting.
-- Hide or reorder NEI recipe tabs in the config.
+- Drag to reorder NEI recipe tabs and hide tabs you don’t use.
 
 ![NEI Kit in a GTNH workshop and the same crafting plan on a phone](docs/images/overview.png)
 
@@ -46,13 +46,21 @@ Markers and optional outlines show nearby compatible machines through walls. Eac
 
 ![GregTech assembly line outlined through a glass wall, with item and fluid inputs marked](docs/images/multiblock-outline.png)
 
-Adjust the HUD and machine markers independently in the config screen. Use `/neikit handler` commands to hide categories or assign machines manually.
+The HUD and machine markers show reusable items to the right of circuits by default. You can turn these icons off under **Crafting HUD**.
+
+Aim at a machine or multiblock controller and run `/neikit fav` to mark it as a favorite or `/neikit unfav` to remove it. A recipe category can have several favorites. Once set, only those machines get markers for that category. Use `/neikit unfav all` to clear the category or `/neikit unfav allother` to remove its other favorites.
+
+Use `/neikit handler display <id> <true|false>` to show or hide machine markers for a category.
 
 Enable **Share crafting plan** and open the link from chat on a device on the same local network to follow the plan live.
 
 ## Recipe tabs
 
-Pin categories to the left in your chosen order or hide them under **Recipe tabs**. The remaining tabs keep their original order. Find category IDs in `config/neikit-recipe-tabs.txt`. Use `/neikit recipetabs diagnose` to check the lists and `/neikit recipetabs reload` to apply changes from disk.
+With ModularUI2 installed, run `/neikit tabmanager`. Drag tabs to the left to pin them or back to the right to unpin them. Click the eye to toggle visibility. An empty left list restores NEI’s original order. Search the right list or clear the search to reorder it. NEI Guess and NECH add pinyin search.
+
+![The recipe tab manager with pinned tabs on the left and a searchable list on the right](docs/images/recipe-tab-manager.png)
+
+Find category IDs in `config/neikit-recipe-tabs.txt`. Use `/neikit recipetabs diagnose` to check the lists and `/neikit recipetabs reload` to apply changes from disk.
 
 ## Build and license
 

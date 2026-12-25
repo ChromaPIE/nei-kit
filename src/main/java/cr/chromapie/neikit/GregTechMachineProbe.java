@@ -34,6 +34,7 @@ import gregtech.api.metatileentity.BaseMetaTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.metatileentity.implementations.MTEEnhancedMultiBlockBase;
+import gregtech.api.metatileentity.implementations.MTEHatch;
 import gregtech.api.metatileentity.implementations.MTEHatchInput;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
 import gregtech.api.metatileentity.implementations.MTEHatchInputDebug;
@@ -57,6 +58,10 @@ final class GregTechMachineProbe {
 
     static boolean isGregTech(TileEntity tile) {
         return tile instanceof IGregTechTileEntity;
+    }
+
+    static boolean isHatch(TileEntity tile) {
+        return isGregTech(tile) && ((IGregTechTileEntity) tile).getMetaTileEntity() instanceof MTEHatch;
     }
 
     static boolean mightReach(TileEntity tile, EntityPlayer player, int radius) {

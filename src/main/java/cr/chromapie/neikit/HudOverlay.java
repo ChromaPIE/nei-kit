@@ -1,13 +1,11 @@
 package cr.chromapie.neikit;
 
 import java.awt.Rectangle;
-import java.util.List;
 
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.resources.I18n;
-import net.minecraft.item.ItemStack;
 
 import org.lwjgl.opengl.GL11;
 
@@ -93,7 +91,7 @@ final class HudOverlay {
     }
 
     private static int textHeight(FontRenderer font, Plan.Step step) {
-        return step.circuits.isEmpty() ? font.FONT_HEIGHT : font.FONT_HEIGHT + 1 + HandlerLabel.circuitLineHeight(font);
+        return step.inputIcons().isEmpty() ? font.FONT_HEIGHT : font.FONT_HEIGHT + 1 + Math.max(font.FONT_HEIGHT, OverlayItems.SIZE);
     }
 
     private static void drawStep(FontRenderer font, Plan.Step step, int x, int y, int width, int rowHeight,
@@ -115,9 +113,9 @@ final class HudOverlay {
         String name = step.items.size() == 1 ? item.name : item.name + " +" + (step.items.size() - 1);
         text(font, name, itemX, textY, quantityX - itemX - PAD, color);
         font.drawStringWithShadow(quantity, quantityX, textY, TEXT);
-        if (!step.circuits.isEmpty()) {
+        if (!step.inputIcons().isEmpty()) {
             int labelWidth = x + width - PAD - itemX;
-            new HandlerLabel(font, step, labelWidth).draw(font, itemX, textY + font.FONT_HEIGHT + 1, MUTED);
+            drawHandler(font, step, itemX, textY + font.FONT_HEIGHT + 1, labelWidth);
         }
     }
 
@@ -151,38 +149,12 @@ final class HudOverlay {
         return textWidth >= 0 ? font.trimStringToWidth(value, textWidth) + "…" : "";
     }
 
-    static final class HandlerLabel {
-        private static final int ICON_GAP = 2;
-        private static final int ICON_PITCH = OverlayItems.SIZE + ICON_GAP;
-
-        private final String title;
-        private final int titleWidth;
-        private final List<ItemStack> circuits;
-        private final int circuitCount;
-        final int width;
-        final int height;
-
-        HandlerLabel(FontRenderer font, Plan.Step step, int maxWidth) {
-            circuits = step.circuits;
-            circuitCount = Math.min(circuits.size(), Math.max(0, (maxWidth + ICON_GAP) / ICON_PITCH));
-            int circuitWidth = circuitCount * ICON_PITCH;
-            title = fit(font, step.handler, maxWidth - circuitWidth);
-            titleWidth = font.getStringWidth(title);
-            width = titleWidth + circuitWidth - (titleWidth == 0 && circuitCount > 0 ? ICON_GAP : 0);
-            height = circuitCount == 0 ? font.FONT_HEIGHT : circuitLineHeight(font);
-        }
-
-        static int circuitLineHeight(FontRenderer font) {
-            return Math.max(font.FONT_HEIGHT, OverlayItems.SIZE);
-        }
-
-        void draw(FontRenderer font, int left, int top, int color) {
-            font.drawStringWithShadow(title, left, top + (height - font.FONT_HEIGHT) / 2, color);
-            int iconX = titleWidth == 0 ? left : left + titleWidth + ICON_GAP;
-            int iconY = top + (height - OverlayItems.SIZE) / 2;
-            for (int i = 0; i < circuitCount; i++) {
-                OverlayItems.draw(iconX + i * ICON_PITCH, iconY, circuits.get(i), false, "");
-            }
-        }
+    private static void drawHandler(FontRenderer font, Plan.Step step, int left, int top, int width) {
+        int count = Math.min(step.inputIcons().size(), (width + OverlayItems.GAP) / OverlayItems.PITCH);
+        String title = fit(font, step.handler, width - count * OverlayItems.PITCH);
+        int height = Math.max(font.FONT_HEIGHT, OverlayItems.SIZE);
+        font.drawStringWithShadow(title, left, top + (height - font.FONT_HEIGHT) / 2, MUTED);
+        int iconX = title.isEmpty() ? left : left + font.getStringWidth(title) + OverlayItems.GAP;
+        OverlayItems.drawInputs(step, count, iconX, top + (height - OverlayItems.SIZE) / 2);
     }
 }

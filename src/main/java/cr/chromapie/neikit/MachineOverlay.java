@@ -40,7 +40,6 @@ import codechicken.nei.util.ReadableNumberConverter;
 final class MachineOverlay {
     private static final int PAD = 4;
     private static final int ICON = OverlayItems.SIZE;
-    private static final int CIRCUIT_GAP = 2;
     private static final int GAP = 3;
     private static final int BACKGROUND = 0xDC141C29;
     private static final int TEXT = 0xE6EEF8;
@@ -682,10 +681,7 @@ final class MachineOverlay {
                     int textY = lineY + (rowContentHeight - font.FONT_HEIGHT) / 2;
                     OverlayItems.draw(countX - ICON, iconY, row.icon, false, row.quantity);
                     font.drawStringWithShadow(row.count, countX, textY, statusColor(panel.marker, index, workbenchReady));
-                    int circuitX = countX + row.countWidth + CIRCUIT_GAP;
-                    for (int i = 0; i < row.circuitCount; i++) {
-                        OverlayItems.draw(circuitX + i * (ICON + CIRCUIT_GAP), iconY, step.circuits.get(i), false, "");
-                    }
+                    OverlayItems.drawInputs(step, row.inputCount, countX + row.countWidth + OverlayItems.GAP, iconY);
                     lineY += recipeHeight;
                 }
                 font.drawStringWithShadow(category.title, center - category.width / 2, lineY, TEXT);
@@ -713,7 +709,7 @@ final class MachineOverlay {
         final String count;
         final int iconArea;
         final int countWidth;
-        final int circuitCount;
+        final int inputCount;
         final int width;
 
         Row(FontRenderer font, Plan.Step step, int maxWidth) {
@@ -724,9 +720,8 @@ final class MachineOverlay {
             iconArea = Math.max(ICON + 1, font.getStringWidth(quantity) + 1);
             countWidth = font.getStringWidth(count);
             int recipeWidth = iconArea + countWidth;
-            int circuitPitch = ICON + CIRCUIT_GAP;
-            circuitCount = Math.min(step.circuits.size(), Math.max(0, (maxWidth - recipeWidth) / circuitPitch));
-            width = recipeWidth + circuitCount * circuitPitch;
+            inputCount = Math.min(step.inputIcons().size(), Math.max(0, (maxWidth - recipeWidth) / OverlayItems.PITCH));
+            width = recipeWidth + inputCount * OverlayItems.PITCH;
         }
     }
 

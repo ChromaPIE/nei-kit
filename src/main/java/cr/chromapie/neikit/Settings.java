@@ -33,6 +33,7 @@ final class Settings {
     static final String PREPARATION = "preparation";
     private static final String PULL_PRIORITY = "pullPriority";
     private static final String TAB_ORDER = "order";
+    private static final String TAB_TAIL = "tailOrder";
     private static final String TAB_HIDDEN = "hidden";
     private static final String[] EMPTY_LIST = {};
     private static final String HIDDEN_CATEGORIES = "hiddenCategories";
@@ -49,13 +50,13 @@ final class Settings {
     static int offsetY;
     static int maxRows;
     static int maxWidth;
+    static boolean showReusableItems;
     static boolean lanEnabled;
     static int lanPort;
     static boolean machineMarkers;
     static int machineRadius;
     static float machineScale;
     static boolean machineOutline;
-    static boolean manualAssign;
     static Set<String> hiddenCategories;
     static PullPriority pullPriority;
     static RecipeTabRules recipeTabs = RecipeTabRules.EMPTY;
@@ -82,12 +83,14 @@ final class Settings {
 
     private static void configureCategories() {
         file.getCategory(HUD).setLanguageKey(KEY + HUD)
-                .setPropertyOrder(Arrays.asList("enabled", "corner", "offsetX", "offsetY", "maxRows", "maxWidth"));
+                .setPropertyOrder(Arrays.asList("enabled", "corner", "offsetX", "offsetY", "maxRows", "maxWidth",
+                        "showReusableItems"));
         file.getCategory(LAN).setLanguageKey(KEY + LAN).setPropertyOrder(Arrays.asList("enabled", "port"));
+        if (file.hasKey(MACHINES, "manualAssign")) file.getCategory(MACHINES).remove("manualAssign");
         file.getCategory(MACHINES).setLanguageKey(KEY + MACHINES)
-                .setPropertyOrder(Arrays.asList("enabled", "radius", "scale", "outline", "manualAssign", HIDDEN_CATEGORIES));
+                .setPropertyOrder(Arrays.asList("enabled", "radius", "scale", "outline", HIDDEN_CATEGORIES));
         file.getCategory(RECIPE_TABS).setLanguageKey(KEY + RECIPE_TABS)
-                .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_HIDDEN));
+                .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_TAIL, TAB_HIDDEN));
         file.getCategory(PREPARATION).setLanguageKey(KEY + PREPARATION);
     }
 
@@ -103,6 +106,8 @@ final class Settings {
         offsetY = file.getInt("offsetY", HUD, 8, 0, 1000, "Vertical inset in scaled pixels.", KEY + "hud.offsetY");
         maxRows = file.getInt("maxRows", HUD, 8, 1, 40, "Maximum number of visible steps.", KEY + "hud.maxRows");
         maxWidth = file.getInt("maxWidth", HUD, 220, 100, 500, "Maximum width in scaled pixels.", KEY + "hud.maxWidth");
+        showReusableItems = file.getBoolean("showReusableItems", HUD, true,
+                "Show reusable inputs alongside circuits on the HUD and machine markers.", KEY + "hud.showReusableItems");
         lanEnabled = file.getBoolean("enabled", LAN, false, "Share the crafting plan on the local IPv4 network.",
                 KEY + "lan.enabled");
         lanPort = file.getInt("port", LAN, 8765, 1, 65535, "HTTP listening port.", KEY + "lan.port");
@@ -117,20 +122,17 @@ final class Settings {
         }
         machineOutline = file.getBoolean("outline", MACHINES, false,
                 "Show readiness-colored machine outlines through walls.", KEY + "machines.outline");
-        manualAssign = file.getBoolean("manualAssign", MACHINES, false, "Show only manually assigned processing machines.",
-                KEY + "machines.manualAssign");
         String[] hidden = file.getStringList(HIDDEN_CATEGORIES, MACHINES, DEFAULT_HIDDEN_CATEGORIES,
-                "NEI category IDs hidden in automatic mode.", null, KEY + "machines.hiddenCategories");
+                "NEI category IDs hidden from machine markers.", null, KEY + "machines.hiddenCategories");
         hiddenCategories = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(hidden)));
-        RecipeTabRules tabs = new RecipeTabRules(
+        recipeTabs = new RecipeTabRules(
                 file.getStringList(TAB_ORDER, RECIPE_TABS, EMPTY_LIST,
                         "Recipe tab IDs to place first, in this order. See neikit-recipe-tabs.txt.", null, KEY + "recipetabs.order"),
+                file.getStringList(TAB_TAIL, RECIPE_TABS, EMPTY_LIST,
+                        "Order of remaining tabs when the priority list has entries.", null, KEY + "recipetabs.tailOrder"),
                 file.getStringList(TAB_HIDDEN, RECIPE_TABS, EMPTY_LIST,
                         "Recipe tab IDs to hide. Hidden tabs take precedence over the custom order.",
                         null, KEY + "recipetabs.hidden"));
-        if (!tabs.order.equals(recipeTabs.order) || !tabs.hidden.equals(recipeTabs.hidden)) {
-            recipeTabs = tabs;
-        }
         Property destination = file.get(PREPARATION, PULL_PRIORITY, PullPriority.PREPARATION_FIRST.name(),
                 "Choose where to put materials pulled from a crafting tree.", DESTINATIONS);
         destination.setLanguageKey(KEY + PREPARATION + "." + PULL_PRIORITY);
@@ -148,9 +150,11 @@ final class Settings {
         sync();
     }
 
-    static void setManualAssign(boolean manual) {
-        file.getCategory(MACHINES).get("manualAssign").set(manual);
-        sync();
+    static void storeRecipeTabs(RecipeTabRules tabs) {
+        if (tabs.sameAs(recipeTabs)) return;
+        file.getCategory(RECIPE_TABS).get(TAB_ORDER).set(tabs.order.toArray(EMPTY_LIST));
+        file.getCategory(RECIPE_TABS).get(TAB_TAIL).set(tabs.tail.toArray(EMPTY_LIST));
+        file.getCategory(RECIPE_TABS).get(TAB_HIDDEN).set(tabs.hidden.toArray(EMPTY_LIST));
     }
 
     static void setCategoryDisplay(String id, boolean display) {

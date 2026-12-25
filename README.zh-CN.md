@@ -6,7 +6,7 @@ GTNH 版 NotEnoughItems 特性增强模组
 - 用常驻于主视角的 HUD 叠加层实时跟踪合成树。也可借助局域网设备进行屏外跟踪
 - 为世界中的机器显示指示标记，指导你完成合成
 - 将合成材料一键暂存入可拓展的“备料区”，随时拿取并参与合成
-- 在配置文件中隐藏或重排 NEI 配方标签
+- 拖拽重排 NEI 配方标签，按需隐藏标签
 
 ![GTNH 实机中的 NEI Kit 与手机上同步的合成计划](docs/images/overview.png)
 
@@ -47,13 +47,21 @@ GTNH 版 NotEnoughItems 特性增强模组
 
 ![格雷装配线隔着玻璃墙显示外轮廓，物品和流体输入仓均有标记](docs/images/multiblock-outline.png)
 
-HUD 和世界机器标记可分别配置。用 `/neikit handler` 下的命令可隐藏指定类别或手动指派机器。
+HUD 和世界机器标记默认在电路右侧显示其他不消耗物品，可在**合成叠加层**中关闭。
+
+对准机器或多方块控制器，输入 `/neikit fav` 设为首选，`/neikit unfav` 取消首选。同一配方类别可设多台首选机器，设置后该类别只标记首选机器。`/neikit unfav all` 清空该类别的首选，`/neikit unfav allother` 取消该类别的其他首选。
+
+用 `/neikit handler display <ID> <true|false>` 显示或隐藏指定类别的机器标记。
 
 启用**共享合成列表**后，用同一局域网内的设备打开聊天栏里的链接即可实时查看。
 
 ## 配方标签
 
-在**配方标签**设置中按指定顺序将类别置于左侧，也可隐藏指定类别。其余标签沿用原有顺序。类别 ID 可在 `config/neikit-recipe-tabs.txt` 查询。用 `/neikit recipetabs diagnose` 检查列表，用 `/neikit recipetabs reload` 应用本地文件的修改。
+安装 ModularUI2 后，用 `/neikit tabmanager` 打开标签管理器。将标签拖到左侧置顶，拖回右侧取消置顶，点击眼睛图标切换显示。左侧为空时沿用 NEI 原顺序。右侧可搜索，清空搜索框后可拖拽排序。安装 NEI Guess 或 NECH 后支持拼音搜索。
+
+![配方标签管理器，左侧为置顶标签，右侧可搜索其余标签并切换显隐](docs/images/recipe-tab-manager.png)
+
+类别 ID 可在 `config/neikit-recipe-tabs.txt` 查询。用 `/neikit recipetabs diagnose` 检查列表，用 `/neikit recipetabs reload` 应用本地文件的修改。
 
 ## 构建与许可证
 

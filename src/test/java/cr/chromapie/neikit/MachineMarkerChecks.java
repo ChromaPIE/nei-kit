@@ -3,13 +3,19 @@ package cr.chromapie.neikit;
 import java.awt.geom.Path2D;
 import java.awt.geom.PathIterator;
 import java.io.File;
+import java.io.IOException;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import net.minecraft.client.resources.LanguageManager;
 import net.minecraft.client.resources.Locale;
@@ -38,13 +44,16 @@ import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Opcodes;
 
 import codechicken.nei.ItemStackAmount;
+import codechicken.nei.PositionedStack;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.config.ConfigSet;
 import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
+import cpw.mods.fml.relauncher.FMLInjectionData;
 import cpw.mods.fml.relauncher.ReflectionHelper;
 import cr.chromapie.neikit.preparation.PreparationLayoutChecks;
 import io.netty.buffer.ByteBuf;
@@ -58,7 +67,7 @@ public final class MachineMarkerChecks {
 
     private MachineMarkerChecks() {}
 
-    public static void main(String[] args) throws ReflectiveOperationException {
+    public static void main(String[] args) throws ReflectiveOperationException, IOException {
         if (MachineMarkerChecks.class.getClassLoader() != Launch.classLoader) {
             URLClassLoader app = (URLClassLoader) MachineMarkerChecks.class.getClassLoader();
             Launch.classLoader = new LaunchClassLoader(app.getURLs());
@@ -112,6 +121,9 @@ public final class MachineMarkerChecks {
         checkCraftableMaterialPull();
         checkFluidPull();
         checkStagedReadiness();
+        checkFavorites();
+        checkRecipeTabs();
+        checkInputIcons();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
         PreparationLayoutChecks.run();
     }
@@ -419,6 +431,118 @@ public final class MachineMarkerChecks {
                 "Machine stock covers the true shortage before the remaining staged quantity");
     }
 
+    private static void checkFavorites() throws IOException {
+        File file = File.createTempFile("favorites", ".dat", new File("."));
+        file.deleteOnExit();
+        ConfigSet world = new ConfigSet(file);
+        Set<String> mixer = Collections.singleton("mixer");
+        MachineFavorites favorites = new MachineFavorites();
+        favorites.load(world, -1);
+        check(favorites.allows("mixer", RIGHT), "All compatible machines start visible");
+        favorites.edit(mixer, LEFT, MachineFavorites.Edit.ADD);
+        check(!favorites.allows("mixer", RIGHT) && favorites.allows("press", RIGHT),
+                "A preference filters only its own recipe category");
+        favorites.edit(mixer, RIGHT, MachineFavorites.Edit.ADD);
+        favorites.load(world, 0);
+        ChunkPosition other = new ChunkPosition(3, 64, -7);
+        check(favorites.allows("mixer", other), "Preferences are local to a dimension");
+        favorites.edit(mixer, other, MachineFavorites.Edit.ADD);
+        favorites.load(new ConfigSet(file), -1);
+        check(favorites.allows("mixer", LEFT) && favorites.allows("mixer", RIGHT) && !favorites.allows("mixer", other),
+                "Multiple coordinates survive a world reload");
+        RecipeMachines.Category category = new RecipeMachines.Category("mixer", Arrays.asList(
+                new PositionedStack(new ItemStack(Blocks.wool, 1, 1), 0, 0),
+                new PositionedStack(new ItemStack(Blocks.wool, 1, 2), 0, 0)));
+        check(!category.matches(Blocks.wool, new ItemStack(Blocks.wool, 1, 3))
+                && category.matches(Blocks.wool, new ItemStack(Blocks.wool, 1, 2)) && favorites.allows("mixer", LEFT),
+                "A different compatible machine can reuse a favorite coordinate");
+        favorites.edit(mixer, LEFT, MachineFavorites.Edit.ALL_OTHER);
+        check(!favorites.allows("mixer", RIGHT) && favorites.allows("mixer", LEFT), "Keep only the targeted favorite");
+        favorites.edit(mixer, RIGHT, MachineFavorites.Edit.ALL_OTHER);
+        check(favorites.allows("mixer", other) && !favorites.edit(mixer, RIGHT, MachineFavorites.Edit.REMOVE),
+                "Clearing other favorites never adds an unmarked target");
+        favorites.edit(mixer, LEFT, MachineFavorites.Edit.ADD);
+        favorites.edit(mixer, RIGHT, MachineFavorites.Edit.ADD);
+        favorites.edit(mixer, LEFT, MachineFavorites.Edit.REMOVE);
+        check(!favorites.allows("mixer", LEFT), "Removing one favorite keeps the others");
+        favorites.edit(mixer, LEFT, MachineFavorites.Edit.ALL);
+        check(favorites.allows("mixer", other), "Clearing a category restores automatic display");
+        favorites.load(world, 0);
+        check(!favorites.allows("mixer", LEFT), "Edits preserve other dimensions");
+    }
+
+    private static void checkRecipeTabs() throws IOException {
+        Map<String, String> names = new LinkedHashMap<>();
+        names.put("a", "Cutter");
+        names.put("b", "Mixer");
+        names.put("c", "Press");
+        names.put("d", "Washer");
+        RecipeTabLists lists = new RecipeTabLists(RecipeTabRules.EMPTY, names);
+        lists.drop("c", true, 0);
+        lists.drop("b", true, 0);
+        lists.search("CUT");
+        lists.drop("c", false, 0);
+        check(lists.rows(false).equals(Collections.singletonList("a")), "Filtered drops immediately respect the search");
+        lists.search("e");
+        lists.drop("d", false, 0);
+        lists.search("");
+        check(lists.rows(false).equals(Arrays.asList("a", "d", "c")), "Filtering blocks tail reordering and preserves every row");
+        lists.drop("c", false, 0);
+        lists.toggle("a");
+        RecipeTabRules rules = lists.rules();
+        check(rules.tail.equals(Arrays.asList("c", "a", "d")), "Remaining tabs keep their custom order");
+
+        List<String> original = Arrays.asList("a", "d", "c", "b");
+        List<String> visible = rules.apply(new ArrayList<>(original), Function.identity(), null);
+        check(visible.equals(Arrays.asList("b", "c", "d")),
+                "A hidden first handler is absent before NEI chooses its default recipe");
+        check(rules.apply(new ArrayList<>(original), Function.identity(), "a").get(2).equals("a"),
+                "An explicit target gets a real tab for this query");
+        check(rules.apply(new ArrayList<>(Collections.singletonList("a")), Function.identity(), null).isEmpty(),
+                "An all-hidden query returns no handlers");
+        lists.drop("b", false, 0);
+        lists.toggle("a");
+        visible = lists.rules().apply(new ArrayList<>(original), Function.identity(), null);
+        check(visible.equals(original), "An empty priority list restores NEI ordering");
+
+        File file = File.createTempFile("tabs", ".cfg", new File("."));
+        file.deleteOnExit();
+        Files.write(file.toPath(), Arrays.asList("machines {", "    B:manualAssign=true", "    I:radius=31", "}",
+                "recipetabs {", "    S:order <", "        b", "     >", "    S:hidden <", "        a", "     >", "}"),
+                StandardCharsets.UTF_8);
+        ReflectionHelper.setPrivateValue(FMLInjectionData.class, null, new File("."), "minecraftHome");
+        Settings.initialize(file);
+        check(!Settings.file.hasKey("machines", "manualAssign") && Settings.machineRadius == 31,
+                "Upgrading removes the retired machine setting and retains the marker radius");
+        check(Settings.recipeTabs.order.equals(Collections.singletonList("b")) && Settings.recipeTabs.isHidden("a")
+                && Settings.recipeTabs.tail.isEmpty(), "Older tab settings load with the native tail order");
+        check(Settings.showReusableItems, "Reusable items are visible by default");
+        Settings.storeRecipeTabs(rules);
+        Settings.sync();
+        Settings.reload();
+        check(Settings.recipeTabs.sameAs(rules), "The tab lists and visibility survive a configuration reload");
+    }
+
+    private static void checkInputIcons() {
+        Item circuit = Items.dye;
+        ItemStack mold = new ItemStack(Items.brick, 0);
+        List<BookmarkItem> chain = new ArrayList<>();
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.diamond), 1,
+                mold, new ItemStack(Items.gold_ingot), new ItemStack(circuit, 0, 7), mold, new ItemStack(Items.glass_bottle, 0));
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ReflectionHelper.setPrivateValue(PlanSolver.class, solver, circuit, "programmedCircuit");
+        Plan.Step step = diamondStep(solver.calculate(new ItemStackAmount(), new ItemStackAmount()));
+        List<ItemStack> icons = step.inputIcons();
+        check(icons.size() == 3 && icons.get(0).getItem() == circuit && icons.get(1).getItem() == Items.brick
+                && icons.get(2).getItem() == Items.glass_bottle && step.circuitSuffix.equals("[7]"),
+                "Circuits precede distinct reusable items and keep their numeric suffix: " + icons + " " + step.circuitSuffix);
+        check(mold.stackSize == 0 && icons.get(1).stackSize == 1, "Icon rendering preserves zero-count ingredients");
+        Settings.showReusableItems = false;
+        check(step.inputIcons().size() == 1 && step.inputIcons().get(0).getItem() == circuit,
+                "The display toggle applies to an existing plan and preserves its circuit");
+        Settings.showReusableItems = true;
+    }
+
     private static Plan.Step diamondStep(Plan plan) {
         return plan.steps.stream().filter(step -> step.items.get(0).icon.getItem() == Items.diamond).findFirst().get();
     }
@@ -467,7 +591,8 @@ public final class MachineMarkerChecks {
         MachineSnapshot.Port bus = new MachineSnapshot.Port(LEFT, MachineSnapshot.ITEM, -1, false, false, 0, 0,
                 Collections.emptyList(), Collections.emptyList());
         MachineSnapshot.Port delegate = orderedPort(LEFT, MachineSnapshot.FLUID, 0, Collections.emptyList(), Collections.emptyList());
-        Plan.Step ordered = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+        Plan.Step ordered = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList(),
                 Arrays.asList(item, fluid), Arrays.asList(new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
                         new MachineReadiness.OrderedInput(0, stock(A, 1000))));
         check(MachineReadiness.evaluate(ordered, orderedMachine(bus, delegate)).routes.equals(
@@ -590,7 +715,8 @@ public final class MachineMarkerChecks {
                 new MachineReadiness.OrderedInput(1, stock(A, 600)));
         List<MachineReadiness.Demand> demands = Arrays.asList(demand(600, 600, A), demand(400, 400, B),
                 new MachineReadiness.Demand(alternatives, Collections.emptyList(), 4, 4));
-        Plan.Step step = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(), demands, inputs);
+        Plan.Step step = new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), demands, inputs);
         ChunkPosition fluidA = new ChunkPosition(0, 64, 2), fluidB = new ChunkPosition(0, 64, 3);
         MachineSnapshot.Port ironLeft = orderedPort(LEFT, MachineSnapshot.ITEM, 0, alternatives, Collections.emptyList());
         MachineSnapshot.Port ironRight = orderedPort(RIGHT, MachineSnapshot.ITEM, 1, alternatives, Collections.emptyList());
@@ -650,7 +776,7 @@ public final class MachineMarkerChecks {
 
     private static Plan.Step step(MachineReadiness.Demand... inputs) {
         return new Plan.Step(Plan.Status.WAITING, 1, "", "", Collections.emptyList(), Collections.emptyList(),
-                Arrays.asList(inputs), Collections.emptyList());
+                Collections.emptyList(), Arrays.asList(inputs), Collections.emptyList());
     }
 
     private static MachineReadiness.Demand demand(long requested, long shortage, Fluid... types) {

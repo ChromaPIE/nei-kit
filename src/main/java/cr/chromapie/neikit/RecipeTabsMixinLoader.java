@@ -22,6 +22,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 && loadedMods.contains("ae2thing");
         if (FMLLaunchHandler.side().isClient()) {
             mixins.add("RecipeTabsMixin");
+            mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
             mixins.add("HotkeyEventMixin");
             if (loadedMods.contains("modularui2")) {

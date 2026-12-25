@@ -11,6 +11,8 @@ import codechicken.nei.guihook.GuiContainerManager;
 
 final class OverlayItems {
     static final int SIZE = 16;
+    static final int GAP = 2;
+    static final int PITCH = SIZE + GAP;
 
     private OverlayItems() {}
 
@@ -22,6 +24,12 @@ final class OverlayItems {
         GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL12.GL_RESCALE_NORMAL);
         RenderHelper.enableGUIStandardItemLighting();
+    }
+
+    static void drawInputs(Plan.Step step, int count, int x, int y) {
+        for (int i = 0; i < count; i++) {
+            draw(x + i * PITCH, y, step.inputIcons().get(i), false, "");
+        }
     }
 
     static void draw(int x, int y, ItemStack stack, boolean smallCount, String count) {

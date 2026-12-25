@@ -185,7 +185,7 @@ final class PlanSolver extends RecipeChainMath {
             ItemStack stack = StackInfo.loadFromNBT(entry.getKey(), 0);
             if (stack != null) {
                 Plan.Product item = new Plan.Product(stack, entry.getValue(), false);
-                steps.add(new Plan.Step(Plan.Status.GATHER, 0, null, "", Collections.emptyList(), Collections.singletonList(item)));
+                steps.add(new Plan.Step(item));
             }
         });
         return steps;
@@ -216,7 +216,7 @@ final class PlanSolver extends RecipeChainMath {
                     : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), products, demands, orderedInputs(recipe)));
+                    circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe)));
         });
         return crafts;
     }
@@ -248,15 +248,29 @@ final class PlanSolver extends RecipeChainMath {
                 int setting = stack.getItemDamage();
                 if (setting >= 0 && setting <= 24 && input.permutations.values().stream()
                         .allMatch(variant -> variant.getItem() == programmedCircuit && variant.getItemDamage() == setting)) {
-                    settings.computeIfAbsent(setting, key -> {
-                        ItemStack icon = stack.copy();
-                        icon.stackSize = 1;
-                        return icon;
-                    });
+                    settings.computeIfAbsent(setting, key -> icon(stack));
                 }
             }
         }
         return new ArrayList<>(settings.values());
+    }
+
+    private List<ItemStack> reusableItems(RecipeId recipe) {
+        List<ItemStack> items = new ArrayList<>();
+        for (BookmarkItem input : ingredientsByRecipe.getOrDefault(recipe, Collections.emptyList())) {
+            ItemStack stack = input.itemStack;
+            if (input.emptyFactor() && stack.getItem() != programmedCircuit && !StackInfo.isFluidDisplayItem(stack)
+                    && items.stream().noneMatch(item -> StackInfo.equalItemAndNBT(item, stack, true))) {
+                items.add(icon(stack));
+            }
+        }
+        return items;
+    }
+
+    private static ItemStack icon(ItemStack stack) {
+        ItemStack icon = stack.copy();
+        icon.stackSize = 1;
+        return icon;
     }
 
     private static boolean allUseWorkbench(Set<RecipeId> recipes) {

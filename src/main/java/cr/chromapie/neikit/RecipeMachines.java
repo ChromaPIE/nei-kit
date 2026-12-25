@@ -79,6 +79,15 @@ public final class RecipeMachines {
         return exact == null ? aliases.getOrDefault(name, Collections.emptySet()) : Collections.singleton(exact);
     }
 
+    Set<String> matchingIds(Block block, ItemStack stack) {
+        refresh();
+        Set<String> ids = new LinkedHashSet<>();
+        for (Category category : categories.values()) {
+            if (category.matches(block, stack)) ids.add(category.id);
+        }
+        return ids;
+    }
+
     List<String> ids() {
         List<String> ids = new ArrayList<>(categories.keySet());
         Collections.sort(ids);
