@@ -53,9 +53,10 @@ final class MachineReadiness {
         List<Supply> networkUsed = new ArrayList<>();
         boolean waiting = false;
         for (OrderedInput input : step.orderedInputs) {
+            if (input.perCraft == 0) continue;
             MachineSnapshot.Port port = ports.stream().filter(p -> p.canRoute(input.kind) && p.index == input.index)
                     .findFirst().orElse(null);
-            long requested = input.perCraft == 0 ? 1 : input.perCraft * step.crafts;
+            long requested = input.perCraft * step.crafts;
             long loaded = port == null ? 0 : input.loaded(port, requested, networkUsed);
             if (loaded < requested) {
                 if (port == null) {
@@ -65,7 +66,7 @@ final class MachineReadiness {
                 }
                 Demand demand = step.machineDemands.stream().filter(input::isOriginal).findFirst()
                         .orElseGet(() -> step.machineDemands.stream().filter(input::matches).findFirst().orElse(null));
-                if (input.perCraft == 0 || demand == null) {
+                if (demand == null) {
                     waiting = true;
                 } else {
                     missing.merge(demand, requested - loaded, Long::sum);
@@ -137,8 +138,8 @@ final class MachineReadiness {
                             return requested;
                         }
                         long consumed = used(port, new Supply(stock, null, stock.stackSize, port.networked),
-                                perCraft == 0 ? 1 : requested / perCraft * variant.stackSize, networkUsed);
-                        return perCraft == 0 ? consumed : consumed / variant.stackSize * perCraft
+                                requested / perCraft * variant.stackSize, networkUsed);
+                        return consumed / variant.stackSize * perCraft
                                 + consumed % variant.stackSize * perCraft / variant.stackSize;
                     }
                 }

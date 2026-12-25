@@ -541,6 +541,38 @@ public final class MachineMarkerChecks {
         Settings.showReusableItems = false;
         check(step.inputIcons().size() == 1 && step.inputIcons().get(0).getItem() == circuit,
                 "The display toggle applies to an existing plan and preserves its circuit");
+        ItemStack gold = new ItemStack(Items.gold_ingot);
+        ItemStack setting = new ItemStack(circuit, 1, 7);
+        ItemStack die = new ItemStack(Items.brick);
+        ItemStack lens = new ItemStack(Items.glass_bottle);
+        MachineSnapshot machine = machine(orderedPort(LEFT, MachineSnapshot.ITEM, 0,
+                Collections.emptyList(), Collections.emptyList()));
+        List<ItemStack> inventory = Arrays.asList(gold, setting, die, lens);
+        InputAllocation physical = new InputAllocation(inventory, null);
+        physical.allocate(machine, LEFT, Collections.singletonList(step));
+        check(physical.hints.size() == 3 && !physical.hints.containsKey(setting)
+                && physical.hints.get(die).get(0).amount == 1 && physical.hints.containsKey(lens),
+                "The circuit is virtual and repeated tools are suggested once even when HUD icons are off");
+        InputAllocation selector = new InputAllocation(inventory, null, Collections.singletonList(mold));
+        selector.allocate(machine, LEFT, Collections.singletonList(step));
+        check(selector.hints.size() == 2 && selector.hints.containsKey(gold) && selector.hints.containsKey(lens),
+                "A mold selector suppresses only tools in its catalog");
+        InputAllocation essentials = new InputAllocation(Collections.singletonList(gold), null);
+        essentials.allocate(machine, LEFT, Collections.singletonList(step));
+        check(essentials.hints.containsKey(gold), "Missing tools and circuit settings do not block the consumable");
+        List<BookmarkItem> consumed = new ArrayList<>();
+        addPullRecipe(consumed, "item.iron_ingot.name", new ItemStack(Items.diamond), 2, gold.copy(), setting.copy());
+        PlanSolver paid = new PlanSolver(consumed, Collections.emptySet());
+        ReflectionHelper.setPrivateValue(PlanSolver.class, paid, circuit, "programmedCircuit");
+        Plan.Step paidStep = diamondStep(paid.calculate(new ItemStackAmount(), new ItemStackAmount()));
+        gold.stackSize = 2;
+        InputAllocation shortCircuit = new InputAllocation(inventory, null);
+        shortCircuit.allocate(machine, LEFT, Collections.singletonList(paidStep));
+        check(shortCircuit.hints.isEmpty(), "One consumed circuit cannot cover two crafts");
+        setting.stackSize = 2;
+        InputAllocation complete = new InputAllocation(inventory, null, Collections.singletonList(setting));
+        complete.allocate(machine, LEFT, Collections.singletonList(paidStep));
+        check(complete.hints.get(setting).get(0).amount == 2, "Consumed circuits retain their full input quantity");
         Settings.showReusableItems = true;
     }
 
@@ -629,10 +661,29 @@ public final class MachineMarkerChecks {
         Plan.Step molded = hintStep(Items.stick, Arrays.asList(exact, reusable), Collections.emptyList());
         InputAllocation noMold = new InputAllocation(held, null);
         noMold.allocate(empty, LEFT, Collections.singletonList(molded));
-        check(noMold.hints.isEmpty(), "A reusable mold still has to be present");
+        check(noMold.hints.size() == 1 && noMold.hints.containsKey(iron), "A missing mold does not block the iron");
         InputAllocation molding = new InputAllocation(Arrays.asList(iron, mold), null);
         molding.allocate(empty, LEFT, Collections.singletonList(molded));
         check(molding.hints.get(mold).get(0).amount == 1, "Only one reusable mold is requested");
+        InputAllocation inMachine = new InputAllocation(Arrays.asList(iron, mold), null);
+        inMachine.allocate(empty.withOpenItems(LEFT, Collections.singletonList(mold.copy())), LEFT, Collections.singletonList(molded));
+        check(inMachine.hints.size() == 1 && inMachine.hints.containsKey(iron), "An installed mold needs no second copy");
+        InputAllocation toolOnly = new InputAllocation(Collections.singletonList(mold), null);
+        toolOnly.allocate(empty, LEFT, Collections.singletonList(molded));
+        check(toolOnly.hints.isEmpty(), "A tool is suggested only when the consumables are ready");
+        ItemStack zero = new ItemStack(Items.glass_bottle, 0);
+        Plan.Step orderedTool = hintStep(Items.stick, Arrays.asList(exact, reusable), Arrays.asList(
+                new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
+                new MachineReadiness.OrderedInput(1, zero, Collections.singletonList(zero))));
+        InputAllocation firstBus = new InputAllocation(held, null);
+        firstBus.allocate(orderedMachine(bus), LEFT, Collections.singletonList(orderedTool));
+        check(firstBus.hints.containsKey(iron) && MachineReadiness.evaluate(orderedTool,
+                orderedMachine(bus).withOpenItems(LEFT, Collections.singletonList(iron))).status == Plan.Status.READY,
+                "An optional ordered tool requires neither stock nor an extra input bus");
+        InputAllocation toolBus = new InputAllocation(Arrays.asList(iron, mold), null);
+        toolBus.allocate(orderedMachine(bus, other).withOpenItems(RIGHT, Collections.emptyList()), RIGHT,
+                Collections.singletonList(orderedTool));
+        check(toolBus.hints.size() == 1 && toolBus.hints.containsKey(mold), "An ordered tool is suggested on its own bus");
         ItemStack brick = new ItemStack(Items.brick, 2);
         MachineReadiness.Demand flexible = new MachineReadiness.Demand(Arrays.asList(iron, brick), Collections.emptyList(), 2, 2);
         InputAllocation installed = new InputAllocation(Collections.singletonList(brick), null);

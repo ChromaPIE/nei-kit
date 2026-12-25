@@ -27,9 +27,15 @@ public final class InputAllocation {
     private final Set<Plan.Step> assigned = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<ItemStack> carried;
     private final ItemStack cursor;
+    private final List<ItemStack> virtualMolds;
 
     InputAllocation(List<ItemStack> inventory, ItemStack cursor) {
+        this(inventory, cursor, Collections.emptyList());
+    }
+
+    InputAllocation(List<ItemStack> inventory, ItemStack cursor, List<ItemStack> virtualMolds) {
         this.cursor = cursor;
+        this.virtualMolds = virtualMolds;
         carried = new ArrayList<>(inventory.size() + 1);
         if (cursor != null) carried.add(cursor);
         carried.addAll(inventory);
@@ -89,11 +95,20 @@ public final class InputAllocation {
         boolean prepare(Plan.Step step, boolean ordered) {
             List<Demand> items = new ArrayList<>();
             List<Demand> fluids = new ArrayList<>();
+            List<Demand> tools = new ArrayList<>();
             if (ordered) {
                 if (step.orderedInputs.isEmpty()) return false;
                 for (OrderedInput input : step.orderedInputs) {
                     Port target = ports.stream().filter(port -> physical(port) && port.canRoute(input.kind)
                             && port.index == input.index).findFirst().orElse(null);
+                    if (input.perCraft == 0) {
+                        if (input.item != null && target != null && target.items.isEmpty()) {
+                            Demand tool = new Demand(input.alternatives, Collections.emptyList(), 0, 0);
+                            targets.put(tool, target);
+                            tools.add(tool);
+                        }
+                        continue;
+                    }
                     if (target == null) return false;
                     Demand demand = orderedDemand(input, target, step.crafts);
                     if (demand == null) return false;
@@ -102,10 +117,37 @@ public final class InputAllocation {
                 }
             } else {
                 for (Demand demand : step.machineDemands) {
-                    (demand.originalFluid == null ? items : fluids).add(demand);
+                    if (demand.requested > 0) {
+                        (demand.originalFluid == null ? items : fluids).add(demand);
+                    } else if (demand.originalItem != null) {
+                        tools.add(demand);
+                    }
                 }
             }
-            return satisfy(items, false) && satisfy(fluids, true);
+            if (!satisfy(items, false) || !satisfy(fluids, true)) return false;
+            for (Demand tool : tools) {
+                if (step.circuits.stream().noneMatch(tool::matches) && virtualMolds.stream().noneMatch(tool::matches)) {
+                    suggestTool(tool);
+                }
+            }
+            return true;
+        }
+
+        // A reusable tool can be suggested only from stock left after all consumed inputs are covered.
+        private void suggestTool(Demand tool) {
+            Port target = targets.get(tool);
+            if (!accepts(target, false)) return;
+            for (Port port : ports) {
+                if (!physical(port) || target != null && port != target) continue;
+                for (ItemStack stack : port.items) {
+                    if (remaining(stack, stack.stackSize) > 0 && tool.matches(stack)) return;
+                }
+            }
+            for (ItemStack stack : carried) {
+                if (remaining(stack, stack.stackSize) <= 0 || !tool.matches(stack)) continue;
+                if (stack != cursor) toLoad.putIfAbsent(stack, 1L);
+                return;
+            }
         }
 
         private Demand orderedDemand(OrderedInput input, Port port, long crafts) {
@@ -115,19 +157,20 @@ public final class InputAllocation {
             ItemStack loaded = port.items.isEmpty() ? null : port.items.get(0);
             List<ItemStack> choices = new ArrayList<>();
             for (ItemStack variant : input.alternatives) {
-                if (variant == null || loaded != null && !NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, loaded)) continue;
+                if (variant == null || variant.stackSize <= 0) continue;
+                if (loaded != null && !NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, loaded)) continue;
                 if (!choices.isEmpty() && choices.get(0).stackSize != variant.stackSize) continue;
-                long amount = input.perCraft == 0 ? 0 : variant.stackSize * crafts;
+                long amount = variant.stackSize * crafts;
                 long available = loaded == null ? 0 : remaining(loaded, loaded.stackSize);
                 for (ItemStack stack : carried) {
                     if (NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, stack)) {
                         available += remaining(stack, stack.stackSize);
                     }
                 }
-                if (available >= Math.max(1, amount)) choices.add(variant);
+                if (available >= amount) choices.add(variant);
             }
             if (choices.isEmpty()) return null;
-            long required = input.perCraft == 0 ? 0 : choices.get(0).stackSize * crafts;
+            long required = choices.get(0).stackSize * crafts;
             return new Demand(choices, Collections.emptyList(), required, 0);
         }
 
@@ -177,8 +220,7 @@ public final class InputAllocation {
                         if (sources.get(j) != target) allocation.matches[i][j] = false;
                     }
                 }
-                // Zero-count ingredients such as molds must be present once and survive the craft.
-                long needed = Math.max(1, demand.requested);
+                long needed = demand.requested;
                 missing[i] = sources.isEmpty() ? needed : needed - allocation.satisfy(i, needed, sources.size());
             }
             // Maximize the use of installed alternatives before considering anything in the player's hands.
@@ -193,7 +235,7 @@ public final class InputAllocation {
                 for (int i = 0; i < demands.size(); i++) {
                     Demand demand = demands.get(i);
                     long count = allocation.assigned[i][j];
-                    if (demand.requested > 0) consumed += count;
+                    consumed += count;
                     if (!inMachine && count > 0) {
                         transfer += count;
                         if (accepts(targets.get(demand), fluid)) load += count;

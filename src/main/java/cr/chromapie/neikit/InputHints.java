@@ -87,6 +87,7 @@ public final class InputHints implements IContainerDrawHandler {
         final TileEntity tile;
         final ChunkPosition opened;
         final boolean watch;
+        final List<ItemStack> virtualMolds;
         private Map<ItemStack, List<Hint>> highlighted = Collections.emptyMap();
         private final Map<ChunkPosition, List<Plan.Step>> matching = new LinkedHashMap<>();
         private final BitSet seenPlayer = new BitSet();
@@ -103,6 +104,7 @@ public final class InputHints implements IContainerDrawHandler {
             this.tile = tile;
             opened = tile == null ? new ChunkPosition(0, 0, 0) : new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
             watch = MachineWindow.isGregTech(tile) || tile instanceof IFluidHandler;
+            virtualMolds = MachineWindow.virtualMolds(container);
         }
 
         void update(EntityPlayer player, Plan current, RecipeMachines catalog, Map<ChunkPosition, MachineSnapshot> inputs,
@@ -128,7 +130,7 @@ public final class InputHints implements IContainerDrawHandler {
                 if (stacks[i] != null) (playerSlot[i] ? inventory : loaded).add(stacks[i]);
             }
             if (inventory.isEmpty()) return;
-            InputAllocation allocation = new InputAllocation(inventory, cursor);
+            InputAllocation allocation = new InputAllocation(inventory, cursor, virtualMolds);
             matching.forEach((pos, steps) -> {
                 MachineSnapshot snapshot = inputs.get(pos);
                 if (snapshot == null) {

@@ -54,7 +54,7 @@ final class Plan {
         final transient String handlerId;
         final String handler;
         final String circuitSuffix;
-        private final transient List<ItemStack> circuits;
+        final transient List<ItemStack> circuits;
         private final transient List<ItemStack> inputIcons;
         final transient List<MachineReadiness.Demand> machineDemands;
         final transient List<MachineReadiness.OrderedInput> orderedInputs;
