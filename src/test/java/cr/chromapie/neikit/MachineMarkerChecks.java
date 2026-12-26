@@ -123,6 +123,7 @@ public final class MachineMarkerChecks {
         checkFluidPull();
         checkStagedReadiness();
         checkInputHints();
+        checkSharedFluidHints();
         checkFavorites();
         checkRecipeTabs();
         checkInputIcons();
@@ -562,6 +563,9 @@ public final class MachineMarkerChecks {
         check(physical.hints.size() == 3 && !physical.hints.containsKey(setting)
                 && physical.hints.get(die).get(0).amount == 1 && physical.hints.containsKey(lens),
                 "The circuit is virtual and repeated tools are suggested once even when HUD icons are off");
+        List<ItemStack> circuits = physical.hints.get(gold).get(0).circuits;
+        check(circuits.size() == 1 && circuits.get(0).getItemDamage() == 7 && circuits.get(0).getItem() == circuit,
+                "The hint keeps the programmed circuit setting separate from reusable tools");
         InputAllocation selector = new InputAllocation(inventory, null, Collections.singletonList(mold));
         selector.allocate(machine, LEFT, Collections.singletonList(step));
         check(selector.hints.size() == 2 && selector.hints.containsKey(gold) && selector.hints.containsKey(lens),
@@ -705,6 +709,37 @@ public final class MachineMarkerChecks {
         installed.allocate(empty.withOpenItems(LEFT, Arrays.asList(new ItemStack(Items.iron_ingot, 2), gold)), LEFT,
                 Collections.singletonList(hintStep(Items.stick, Arrays.asList(flexible, metal), Collections.emptyList())));
         check(installed.hints.isEmpty(), "Compatible inputs already in the machine take precedence over carried variants");
+    }
+
+    private static void checkSharedFluidHints() {
+        MachineSnapshot dual = machine(directDualPort(LEFT, Collections.emptyList(), Collections.emptyList()));
+        ItemStack bucket = new ItemStack(Items.water_bucket);
+        ItemStack iron = new ItemStack(Items.iron_ingot, 4);
+        MachineReadiness.Demand metal = new MachineReadiness.Demand(Collections.singletonList(iron), Collections.emptyList(), 1, 1);
+        MachineReadiness.Demand whole = new MachineReadiness.Demand(Collections.singletonList(bucket), Collections.emptyList(), 1, 1);
+        Plan.Step filledBucket = hintStep(Items.stick, Collections.singletonList(whole), Collections.emptyList());
+        List<Plan.Step> steps = Arrays.asList(
+                hintStep(Items.diamond, Arrays.asList(metal, demand(144, 144, FluidRegistry.WATER)), Collections.emptyList()),
+                filledBucket,
+                hintStep(Items.emerald, Arrays.asList(metal, demand(576, 576, FluidRegistry.WATER)), Collections.emptyList()),
+                hintStep(Items.gold_ingot, Arrays.asList(metal, demand(280, 280, FluidRegistry.WATER)), Collections.emptyList()),
+                hintStep(Items.brick, Arrays.asList(metal, demand(1, 1, FluidRegistry.WATER)), Collections.emptyList()));
+        InputAllocation allocation = new InputAllocation(Arrays.asList(iron, bucket), null);
+        allocation.allocate(dual, LEFT, steps);
+        List<InputAllocation.Hint> fluid = allocation.hints.get(bucket);
+        check(fluid.size() == 3 && fluid.get(0).amount == 144 && fluid.get(1).amount == 576 && fluid.get(2).amount == 280
+                && allocation.hints.get(iron).size() == 3, "Three recipes share exactly one bucket by volume");
+        check(fluid.get(0).color != fluid.get(1).color && fluid.get(2).color == allocation.hints.get(iron).get(2).color,
+                "Each portion keeps the color of its recipe");
+        InputAllocation poured = new InputAllocation(Collections.singletonList(iron), null);
+        poured.allocate(machine(directDualPort(LEFT, Collections.emptyList(),
+                Collections.singletonList(stock(FluidRegistry.WATER, 1000)))), LEFT, steps);
+        check(poured.hints.get(iron).size() == 3 && poured.hints.get(iron).get(2).product == fluid.get(2).product,
+                "Pouring the container into the hatch keeps the same recipes highlighted");
+        InputAllocation physical = new InputAllocation(Arrays.asList(iron, bucket), null);
+        physical.allocate(dual, LEFT, Arrays.asList(filledBucket, steps.get(0)));
+        check(physical.hints.size() == 1 && physical.hints.get(bucket).get(0).fluidIcon == null,
+                "A bucket reserved as a physical item supplies no fluid");
     }
 
     private static Plan.Step hintStep(Item product, List<MachineReadiness.Demand> demands,

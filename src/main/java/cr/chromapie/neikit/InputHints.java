@@ -237,21 +237,36 @@ public final class InputHints implements IContainerDrawHandler {
         int width = 0;
         int height = -2;
         for (Hint hint : hints) {
-            String line = I18n.format("neikit.machine.load", hint.quantity()) + "  "
-                    + I18n.format("neikit.preparation.used_for") + " " + hint.name;
-            if (hint.fluidIcon == null) {
+            String load = I18n.format("neikit.machine.load", hint.quantity());
+            String product = I18n.format("neikit.preparation.used_for") + " " + hint.name;
+            String line = hint.circuits.isEmpty() ? load + "  " + product : load;
+            if (hint.fluidIcon == null && hint.circuits.isEmpty()) {
                 lines.add(line);
                 width = Math.max(width, font.getStringWidth(line));
                 height += 10;
             } else {
-                Dimension size = new Dimension(OverlayItems.PITCH + font.getStringWidth(line), OverlayItems.PITCH);
+                String circuit = I18n.format("neikit.machine.circuit");
+                int pitch = OverlayItems.PITCH;
+                int lineWidth = font.getStringWidth(line) + (hint.fluidIcon == null ? 0 : pitch);
+                if (!hint.circuits.isEmpty()) {
+                    lineWidth = Math.max(lineWidth, font.getStringWidth(product));
+                    lineWidth = Math.max(lineWidth, font.getStringWidth(circuit) + 2 + pitch * hint.circuits.size());
+                }
+                Dimension size = new Dimension(lineWidth, hint.circuits.isEmpty() ? pitch : pitch * 2 + 10);
                 lines.add("§x" + GuiDraw.getTipLineId(new GuiDraw.ITooltipLineHandler() {
                     @Override public Dimension getSize() { return size; }
 
                     @Override
                     public void draw(int x, int y) {
-                        OverlayItems.draw(x, y, hint.fluidIcon, true, "");
-                        font.drawStringWithShadow(line, x + OverlayItems.PITCH, y + 4, hint.color);
+                        int end = font.drawStringWithShadow(line, x, y + 4, hint.color);
+                        if (hint.fluidIcon != null) OverlayItems.draw(end + 2, y, hint.fluidIcon, true, "");
+                        if (hint.circuits.isEmpty()) return;
+                        font.drawStringWithShadow(product, x, y + pitch, 0xFFFFFF);
+                        int iconX = font.drawStringWithShadow(circuit, x, y + pitch + 14, 0xFFFFFF) + 2;
+                        for (ItemStack stack : hint.circuits) {
+                            OverlayItems.draw(iconX, y + pitch + 10, stack, true, "");
+                            iconX += pitch;
+                        }
                     }
                 }));
                 width = Math.max(width, size.width);

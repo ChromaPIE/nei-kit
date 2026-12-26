@@ -1,0 +1,67 @@
+package cr.chromapie.neikit;
+
+import java.awt.Color;
+import java.lang.ref.WeakReference;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.Tessellator;
+
+import org.lwjgl.opengl.GL11;
+
+import codechicken.nei.ItemPanels;
+import codechicken.nei.NEIClientUtils;
+import codechicken.nei.bookmark.BookmarkGroup;
+import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.chain.RecipeChainMath;
+
+public final class CraftingHighlight {
+    private static final Color TEAL = new Color(0x17DFBE);
+    private static WeakReference<BookmarkGroup> running;
+
+    private CraftingHighlight() {}
+
+    public static void track(RecipeChainMath math) {
+        running = null;
+        if (math == null) return;
+        for (BookmarkItem item : math.recipeResults) {
+            if (item.groupId > 0) {
+                running = new WeakReference<>(ItemPanels.bookmarkPanel.getGrid().getGroup(item.groupId));
+                return;
+            }
+        }
+    }
+
+    public static boolean active(BookmarkGroup group) {
+        return running != null && group != null && group == running.get() && AutoCraftingManager.processing();
+    }
+
+    public static void draw(double x, double y, double width, double height) {
+        if (width > 1) {
+            NEIClientUtils.drawRect(x, y, width, height, TEAL);
+            return;
+        }
+        double phase = Minecraft.getSystemTime() % 1900L / 1900.0;
+        double head = (height - 1) * (0.5 - 0.5 * Math.cos(phase * 2 * Math.PI));
+        double radius = Math.max(3, Math.min(26, height * 0.32));
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_CURRENT_BIT);
+        try {
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glDisable(GL11.GL_LIGHTING);
+            Tessellator tess = Tessellator.instance;
+            tess.startDrawingQuads();
+            for (int i = 0; i < height; i++) {
+                double glow = Math.max(0, 1 - Math.abs(i - head) / radius);
+                glow *= glow * (3 - 2 * glow);
+                tess.setColorOpaque(23 + (int) (207 * glow), 223 + (int) (32 * glow), 190 + (int) (58 * glow));
+                tess.addVertex(x, y + i + 1, 0);
+                tess.addVertex(x + width, y + i + 1, 0);
+                tess.addVertex(x + width, y + i, 0);
+                tess.addVertex(x, y + i, 0);
+            }
+            tess.draw();
+        } finally {
+            GL11.glPopAttrib();
+        }
+    }
+}

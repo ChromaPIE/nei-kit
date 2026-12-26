@@ -33,6 +33,7 @@ public final class TransferChecks {
         CELL.setMaxStackSize(1);
         items();
         fluids();
+        multiblock();
         ordered();
         packet();
         System.out.println(checks + " machine transfer checks passed");
@@ -56,7 +57,7 @@ public final class TransferChecks {
         stock.inputs[0] = new ItemStack(Items.gold_ingot);
         stock.player[1] = iron(1);
         TransferPlanner planner = new TransferPlanner(recipe, null, stock, BASIC);
-        check(planner.plan(1) == null && planner.failure == TransferPlanner.Failure.NO_ROOM,
+        check(planner.plan(1, false) == null && planner.failure == TransferPlanner.Failure.NO_ROOM,
                 "Reject unrelated inputs without return space");
         stock.player[1] = null;
         next = plan(recipe, stock, 1);
@@ -64,7 +65,7 @@ public final class TransferChecks {
         recipe.inputs.add(input(0, Items.stick));
         check(plan(recipe, stock, 1) == null, "A missing physical tool prevents a partial load");
         ItemStack mold = new ItemStack(Items.stick, 0);
-        check(new TransferPlanner(recipe, mold, stock, BASIC).plan(1) != null, "Selected virtual mold uses no physical slot");
+        check(new TransferPlanner(recipe, mold, stock, BASIC).plan(1, false) != null, "Selected virtual mold uses no physical slot");
         stock = stock(2, iron(15), new ItemStack(Items.stick, 4));
         next = plan(recipe, stock, 0);
         check(next.crafts == 5 && next.player[1].stackSize == 3, "Load one tool for five crafts");
@@ -105,7 +106,7 @@ public final class TransferChecks {
         FluidStack lava = new FluidStack(FluidRegistry.LAVA, 300);
         stock.tanks[0] = lava;
         TransferPlanner planner = new TransferPlanner(recipe, null, stock, BASIC);
-        check(planner.plan(1) == null && planner.failure == TransferPlanner.Failure.OTHER_FLUID, "Block mismatched tanks");
+        check(planner.plan(1, false) == null && planner.failure == TransferPlanner.Failure.OTHER_FLUID, "Block mismatched tanks");
         stock.tanks = new FluidStack[] {lava, null, water(100)};
         next = plan(recipe, stock, 1);
         check(next.tanks[0] == lava && next.tanks[1] == null && next.tanks[2].amount == 1100,
@@ -126,6 +127,52 @@ public final class TransferChecks {
         check(plan(recipe, stock, 1) == null, "One bucket cannot be spent twice");
     }
 
+    private static void multiblock() {
+        Capacity ports = new Capacity() {
+            @Override public int limit(int slot, ItemStack stack) { return stack.getMaxStackSize(); }
+            @Override public int tankLimit(int slot, FluidStack fluid, FluidStack[] tanks) { return 32000; }
+            @Override public boolean keepUnrelated() { return true; }
+        };
+        MachineRecipe recipe = new MachineRecipe();
+        recipe.inputs.add(input(2, Items.iron_ingot));
+        recipe.addFluid(water(144), -1);
+        recipe.circuit = 3;
+        Stock bus = stock(2, iron(6));
+        bus.tanks = new FluidStack[] {water(576)};
+        Stock next = new TransferPlanner(recipe, null, bus, ports).plan(2, true);
+        check(next.crafts == 2 && next.inputs[0].stackSize == 4 && next.tanks[0] == bus.tanks[0],
+                "An input bus uses the fluid in the selected group's hatch without a carried container");
+        TransferPlanner loaded = new TransferPlanner(recipe, null, next, ports);
+        check(loaded.plan(1, true).moved == 0 && loaded.plan(1, false).inputs[0].stackSize == 6,
+                "A configured task can start with the existing batches while manual transfer still adds one");
+        bus.inputs[0] = iron(2);
+        next = new TransferPlanner(recipe, null, bus, ports).plan(2, true);
+        check(next.inputs[0].stackSize == 4 && next.player[0].stackSize == 4, "Auto crafting counts an existing batch once");
+        Stock dual = stock(9, iron(6), cell(1600));
+        FluidStack lava = new FluidStack(FluidRegistry.LAVA, 28500);
+        dual.tanks = new FluidStack[] {null, null, lava};
+        next = new TransferPlanner(recipe, null, dual, ports).plan(3, true);
+        check(next.inputs[0].stackSize == 6 && next.tanks[0].amount == 432 && next.tanks[2] == lava
+                && CELL.getFluid(next.player[1]).amount == 1168, "A dual input hatch fills an empty tank from a large cell");
+        dual.tanks[1] = water(200);
+        next = new TransferPlanner(recipe, null, dual, ports).plan(3, true);
+        check(next.tanks[0] == null && next.tanks[1].amount == 432 && CELL.getFluid(next.player[1]).amount == 1368,
+                "The dual hatch tops up the matching tank first");
+        ItemFluidContainer whole = new ItemFluidContainer(0, 1000) {
+            @Override
+            public FluidStack drain(ItemStack stack, int amount, boolean doDrain) {
+                return amount < 1000 ? null : super.drain(stack, amount, doDrain);
+            }
+        };
+        ItemStack sealed = new ItemStack(whole);
+        whole.fill(sealed, water(1000), true);
+        dual = stock(9, iron(2), sealed);
+        dual.tanks = new FluidStack[3];
+        next = new TransferPlanner(recipe, null, dual, ports).plan(1, true);
+        check(next.tanks[0].amount == 1000 && whole.getFluid(next.player[1]) == null && whole.getFluid(sealed).amount == 1000,
+                "A container requiring a full drain supplies one batch and keeps its surplus in the hatch");
+    }
+
     private static void ordered() {
         MachineRecipe recipe = new MachineRecipe();
         recipe.inputs.add(new Ingredient(Collections.singletonList(iron(1)), 2, 1));
@@ -140,13 +187,13 @@ public final class TransferChecks {
         Stock stock = stock(2, iron(2), cell(500));
         stock.inputs[0] = iron(32);
         stock.tanks = new FluidStack[] {null, water(750)};
-        Stock next = new TransferPlanner(recipe, null, stock, line).plan(1);
+        Stock next = new TransferPlanner(recipe, null, stock, line).plan(1, false);
         check(next.inputs[0].stackSize == 32 && next.inputs[1].stackSize == 2, "Only the requested bus receives the input");
         check(next.tanks[0].amount == 500 && next.tanks[1].amount == 750, "Only the requested tank counts");
         recipe.addFluid(water(500), 1);
         check(recipe.fluids.size() == 2, "The same fluid can occupy separate assembly line positions");
         stock.inputs[1] = new ItemStack(Items.diamond);
-        check(new TransferPlanner(recipe, null, stock, line).plan(1) == null, "An occupied lane cannot spill into a sibling bus");
+        check(new TransferPlanner(recipe, null, stock, line).plan(1, false) == null, "An occupied lane cannot spill into a sibling bus");
     }
 
     private static void packet() throws IOException {
@@ -172,7 +219,7 @@ public final class TransferChecks {
     }
 
     private static Stock plan(MachineRecipe recipe, Stock stock, int crafts) {
-        return new TransferPlanner(recipe, null, stock, BASIC).plan(crafts);
+        return new TransferPlanner(recipe, null, stock, BASIC).plan(crafts, false);
     }
 
     private static Stock stock(int slots, ItemStack... items) {

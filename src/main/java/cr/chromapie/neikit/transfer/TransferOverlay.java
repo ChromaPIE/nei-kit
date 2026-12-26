@@ -54,6 +54,7 @@ import cr.chromapie.neikit.transfer.MachineRecipe.Ingredient;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
+import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.api.util.GTUtility;
 import gregtech.api.util.item.GhostCircuitItemStackHandler;
@@ -64,6 +65,7 @@ import gregtech.nei.GTNEIDefaultHandler.FixedPositionedStack;
 public final class TransferOverlay implements IOverlayHandler {
     private static final AtomicInteger IDS = new AtomicInteger();
     private static final Map<Integer, BlockingQueue<Integer>> REPLIES = new ConcurrentHashMap<>();
+    private static final ThreadLocal<ItemStackAmount> MULTIBLOCK_OUTPUTS = new ThreadLocal<>();
     private static volatile List<TransferOverlay> targets = Collections.emptyList();
 
     private final GuiContainer screen;
@@ -88,7 +90,7 @@ public final class TransferOverlay implements IOverlayHandler {
         this.snapshot = snapshot;
         groups = snapshot.inputGroups(opened.equals(controller) ? null : opened);
         molds = MachineWindow.virtualMolds(gui.inventorySlots);
-        if (snapshot.recipeMap == null) {
+        if (snapshot.recipeMap == null || !(open instanceof MTEBasicMachine) && singleModeController(gui, controller)) {
             Block block = gui.mc.theWorld.getBlock(controller.chunkPosX, controller.chunkPosY, controller.chunkPosZ);
             categories = catalog.matchingIds(block, RecipeMachines.pick(block, gui.mc.theWorld, gui.mc.thePlayer, controller));
         } else categories = Collections.emptySet();
@@ -106,6 +108,13 @@ public final class TransferOverlay implements IOverlayHandler {
                 if (index >= basic.getOutputSlot() && index < basic.getOutputSlot() + basic.mOutputItems.length) outputs.add(slot);
             }
         }
+    }
+
+    private static boolean singleModeController(GuiContainer gui, ChunkPosition pos) {
+        TileEntity tile = gui.mc.theWorld.getTileEntity(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
+        if (!(tile instanceof IGregTechTileEntity)) return false;
+        Object meta = ((IGregTechTileEntity) tile).getMetaTileEntity();
+        return meta instanceof MTEMultiBlockBase && !((MTEMultiBlockBase) meta).supportsMachineModeSwitch();
     }
 
     public static void watch(GuiContainer gui, TileEntity tile, Map<ChunkPosition, MachineSnapshot> machines,
@@ -138,6 +147,7 @@ public final class TransferOverlay implements IOverlayHandler {
 
     public static TransferOverlay forRecipe(GuiContainer gui, TemplateRecipeHandler handler) {
         if (!active(gui)) return null;
+        TransferOverlay compatible = null;
         for (TransferOverlay target : targets) {
             if (target.screen != gui) continue;
             RecipeMap<?> map = target.snapshot.recipeMap == null ? null : RecipeMap.ALL_RECIPE_MAPS.get(target.snapshot.recipeMap);
@@ -145,13 +155,24 @@ public final class TransferOverlay implements IOverlayHandler {
                 String overlay = handler.getOverlayIdentifier();
                 if (map == ((GTNEIDefaultHandler) handler).getRecipeMap()
                         || overlay != null && overlay.equals(map.getFrontend().getUIProperties().neiTransferRectId)) return target;
-            } else if (target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName())) return target;
+            }
+            if (compatible == null && !target.categories.isEmpty()
+                    && target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName())) compatible = target;
         }
-        return null;
+        return compatible;
+    }
+
+    public static void beginTask(GuiContainer gui) {
+        List<TransferOverlay> current = targets;
+        if (!current.isEmpty() && current.get(0).screen == gui && !(current.get(0).open instanceof MTEBasicMachine)) {
+            MULTIBLOCK_OUTPUTS.set(new ItemStackAmount());
+        } else MULTIBLOCK_OUTPUTS.remove();
     }
 
     public static void addInventory(GuiContainer gui, ItemStackAmount items) {
         PreparationClient.addStock(items);
+        ItemStackAmount outputs = MULTIBLOCK_OUTPUTS.get();
+        if (outputs != null) items.putAll(outputs);
         List<TransferOverlay> current = targets;
         if (current.size() != 1 || current.get(0).screen != gui) return;
         TransferOverlay target = current.get(0);
@@ -203,6 +224,13 @@ public final class TransferOverlay implements IOverlayHandler {
             if (preview.missing > 0) break;
             int done = current.process(gui, preview.recipe, multiplier);
             if (done <= 0) break;
+            ItemStackAmount outputs = MULTIBLOCK_OUTPUTS.get();
+            if (outputs != null) {
+                for (PositionedStack result : handler.getResultStacks(index)) {
+                    long amount = (long) StackInfo.getAmount(result.item) * done;
+                    outputs.add(result.item, amount);
+                }
+            }
             multiplier -= done;
             crafted = true;
         }
@@ -293,7 +321,7 @@ public final class TransferOverlay implements IOverlayHandler {
             for (PositionedStack position : ingredients) {
                 if (!(position instanceof FixedPositionedStack)) continue;
                 FixedPositionedStack stack = (FixedPositionedStack) position;
-                if (stack.isFluid() || recipe.ordered && !stack.isInput()) continue;
+                if (stack.isFluid() || !stack.isInput() && !(open instanceof MTEBasicMachine)) continue;
                 if (!recipe.ordered && circuit(stack)) {
                     recipe.circuit = stack.item.getItemDamage();
                     continue;
@@ -352,15 +380,20 @@ public final class TransferOverlay implements IOverlayHandler {
 
         private FluidStack chooseFluid(PositionedStack stack, int lane) {
             FluidStack first = null;
-            FluidStack supplied = null;
+            FluidStack installed = null;
+            FluidStack available = null;
             for (ItemStack item : stack.items) {
                 FluidStack fluid = StackInfo.getFluid(item);
                 if (fluid == null || fluid.amount <= 0) continue;
-                if (stored(fluid, lane) > 0) return fluid;
                 if (first == null) first = fluid;
-                if (supplied == null && enough(fluid, lane)) supplied = fluid;
+                long held = stored(fluid, lane);
+                if (held > 0 && installed == null) installed = fluid;
+                if (!enough(fluid, lane)) continue;
+                if (held >= fluid.amount) return fluid;
+                if (available == null || held > 0) available = fluid;
             }
-            return supplied == null ? first : supplied;
+            if (available != null) return available;
+            return installed == null ? first : installed;
         }
 
         private long stored(FluidStack fluid, int lane) {
@@ -422,7 +455,7 @@ public final class TransferOverlay implements IOverlayHandler {
                 ghosts.put(circuit, stack.item);
                 continue;
             } else if (!stack.isInput()) {
-                ghosts.put(special, stack.item);
+                if (special != null) ghosts.put(special, stack.item);
                 continue;
             } else if (stack.realStackSize == 0 && molds.stream().anyMatch(mold -> MachineRecipe.matches(stack.item, mold))) {
                 continue;

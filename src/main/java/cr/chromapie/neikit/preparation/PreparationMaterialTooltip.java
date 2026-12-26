@@ -99,6 +99,10 @@ public final class PreparationMaterialTooltip extends RichTooltip {
                 if (hint.fluidIcon != null) INPUTS.heading.add(INLINE_GAP).add(PreparationIcons.item(hint.fluidIcon));
                 INPUTS.heading.addLine(INLINE_GAP);
                 INPUTS.product(hint.product, hint.name);
+                if (!hint.circuits.isEmpty()) {
+                    INPUTS.heading.newLine().add(IKey.lang("neikit.machine.circuit"));
+                    for (ItemStack circuit : hint.circuits) INPUTS.heading.add(INLINE_GAP).add(PreparationIcons.item(circuit));
+                }
             }
         }
         return INPUTS;

@@ -20,6 +20,7 @@ neikit.config.machines.enabled=顯示世界機器標記
 neikit.config.machines.inputHints=入料提示
 neikit.config.machines.inputHints.tooltip=開啟機器介面時，醒目顯示物品欄中已備齊的配方材料。
 neikit.machine.load=需投入 %s
+neikit.machine.circuit=編程電路
 neikit.machine.no_room=背包空間不足，無法收回機器中的物品。
 neikit.machine.other_fluid=輸入儲槽中有其他流體，請先清空。
 neikit.config.machines.radius=標記半徑（格）

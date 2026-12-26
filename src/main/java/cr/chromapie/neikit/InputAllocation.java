@@ -25,6 +25,7 @@ import cr.chromapie.neikit.MachineSnapshot.Port;
 public final class InputAllocation {
     final Map<ItemStack, List<Hint>> hints = new IdentityHashMap<>();
     private final Map<Object, Long> used = new IdentityHashMap<>();
+    private final Map<ItemStack, FluidStack> contents = new IdentityHashMap<>();
     private final Set<Plan.Step> assigned = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<ItemStack> carried;
     private final ItemStack cursor;
@@ -40,6 +41,11 @@ public final class InputAllocation {
         carried = new ArrayList<>(inventory.size() + 1);
         if (cursor != null) carried.add(cursor);
         carried.addAll(inventory);
+        for (ItemStack stack : carried) {
+            if (!StackInfo.isFluidContainer(stack) || StackInfo.isFluidDisplayItem(stack)) continue;
+            FluidStack fluid = StackInfo.getFluid(stack);
+            if (fluid != null && fluid.amount > 0) contents.put(stack, fluid);
+        }
     }
 
     void allocate(MachineSnapshot machine, ChunkPosition openPort, List<Plan.Step> steps) {
@@ -62,7 +68,7 @@ public final class InputAllocation {
             best.itemsToLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
                     .add(new Hint(step, color, amount, null)));
             best.fluidsToLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
-                    .add(new Hint(step, color, amount, ItemFluidDisplay.createStack(StackInfo.getFluid(stack).getFluid(), amount))));
+                    .add(new Hint(step, color, amount, ItemFluidDisplay.createStack(contents.get(stack).getFluid(), amount))));
         }
     }
 
@@ -72,6 +78,7 @@ public final class InputAllocation {
         public final int color;
         public final long amount;
         public final ItemStack fluidIcon;
+        public final List<ItemStack> circuits;
 
         Hint(Plan.Step step, int color, long amount, ItemStack fluidIcon) {
             product = step.items.get(0).icon;
@@ -79,6 +86,7 @@ public final class InputAllocation {
             this.color = color;
             this.amount = amount;
             this.fluidIcon = fluidIcon;
+            circuits = step.circuits;
         }
 
         public String quantity() {
@@ -152,7 +160,7 @@ public final class InputAllocation {
                 }
             }
             for (ItemStack stack : carried) {
-                if (remaining(stack, stack.stackSize) <= 0 || !tool.matches(stack)) continue;
+                if (remainingItems(stack) <= 0 || !tool.matches(stack)) continue;
                 if (stack != cursor) itemsToLoad.putIfAbsent(stack, 1L);
                 return;
             }
@@ -172,7 +180,7 @@ public final class InputAllocation {
                 long available = loaded == null ? 0 : remaining(loaded, loaded.stackSize);
                 for (ItemStack stack : carried) {
                     if (NEIClientUtils.areStacksSameTypeCraftingWithNBT(variant, stack)) {
-                        available += remaining(stack, stack.stackSize);
+                        available += remainingItems(stack);
                     }
                 }
                 if (available >= amount) choices.add(variant);
@@ -184,6 +192,12 @@ public final class InputAllocation {
 
         private long remaining(Object stack, long amount) {
             return amount - used.getOrDefault(stack, 0L) - reserved.getOrDefault(stack, 0L);
+        }
+
+        private long remainingItems(ItemStack stack) {
+            FluidStack fluid = contents.get(stack);
+            long unit = fluid == null ? 1 : fluid.amount;
+            return remaining(stack, stack.stackSize * unit) / unit;
         }
 
         private boolean satisfy(List<Demand> demands, boolean fluid) {
@@ -206,16 +220,16 @@ public final class InputAllocation {
             }
             List<ItemStack> containers = new ArrayList<>();
             for (ItemStack stack : carried) {
-                long count = remaining(stack, stack.stackSize);
-                if (count <= 0 || StackInfo.isFluidDisplayItem(stack)) continue;
                 if (fluid) {
-                    if (!StackInfo.isFluidContainer(stack)) continue;
-                    FluidStack content = StackInfo.getFluid(stack);
-                    if (content == null || content.amount <= 0) continue;
+                    FluidStack content = contents.get(stack);
+                    if (content == null) continue;
+                    long volume = remaining(stack, (long) stack.stackSize * content.amount);
+                    if (volume <= 0) continue;
                     containers.add(stack);
-                    supplies.add(new Supply(null, content, count * content.amount, false));
+                    supplies.add(new Supply(null, content, volume, false));
                 } else {
-                    supplies.add(new Supply(stack, null, count, false));
+                    long count = remainingItems(stack);
+                    if (count > 0 && !StackInfo.isFluidDisplayItem(stack)) supplies.add(new Supply(stack, null, count, false));
                 }
             }
             Allocation allocation = new Allocation(demands, supplies);
@@ -252,7 +266,8 @@ public final class InputAllocation {
                 Object source = fluid ? supply.fluid : supply.item;
                 if (fluid && !inMachine) {
                     source = containers.get(j - sources.size());
-                    consumed = (consumed + supply.fluid.amount - 1) / supply.fluid.amount;
+                } else if (!inMachine && contents.containsKey(supply.item)) {
+                    consumed *= contents.get(supply.item).amount;
                 }
                 if (consumed > 0) reserved.merge(source, consumed, Long::sum);
                 if (load > 0 && source != cursor) {

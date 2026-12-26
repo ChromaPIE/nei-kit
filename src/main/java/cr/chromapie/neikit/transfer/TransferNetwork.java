@@ -146,12 +146,12 @@ public final class TransferNetwork {
                 if (!ports.canConfigure()) continue;
                 Stock stock = ports.snapshot(true);
                 TransferPlanner planner = ports.planner(stock);
-                Stock plan = planner.plan(crafts);
+                Stock plan = planner.plan(crafts, id != 0);
                 if (plan == null) {
                     if (planner.failure != TransferPlanner.Failure.MISSING) failure = planner.failure;
                     continue;
                 }
-                int added = plan.crafts - planner.currentCrafts();
+                int added = id == 0 ? plan.crafts - planner.currentCrafts() : Math.min(crafts, plan.crafts);
                 if (after == null || added > bestAdded || added == bestAdded && plan.moved < after.moved) {
                     selected = ports;
                     before = stock;

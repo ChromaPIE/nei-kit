@@ -28,6 +28,8 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("RecipeTabsMixin");
             mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
+            mixins.add("AutoCraftingMixin");
+            mixins.add("BookmarkGridMixin");
             mixins.add("HotkeyEventMixin");
             mixins.add("InputTooltipMixin");
             if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
@@ -39,11 +41,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 mixins.add("PreparationChainTooltipMixin");
                 mixins.add("PreparationRecipeTooltipMixin");
                 mixins.add("PreparationTooltipCacheMixin");
-                mixins.add("PreparationCraftingMixin");
                 mixins.add("PreparationInventoryMixin");
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
-                mixins.add("PreparationGridMixin");
                 mixins.add("PreparationSorterMixin");
                 if (terminals) {
                     mixins.add("TerminalCacheMixin");

@@ -161,7 +161,7 @@ final class TransferPlanner {
         return amount;
     }
 
-    Stock plan(int additional) {
+    Stock plan(int crafts, boolean automatic) {
         for (FluidInput input : fluids) {
             if (stored(input) == 0 && room(original, input) == 0) {
                 if (original.tanks.length > 0) failure = Failure.OTHER_FLUID;
@@ -170,11 +170,11 @@ final class TransferPlanner {
         }
         int current = currentCrafts();
         int target = upperBound();
-        if (additional > 0) target = (int) Math.min(target, (long) current + additional);
-        if (target <= current) return null;
+        if (crafts > 0) target = (int) Math.min(target, automatic ? crafts : (long) current + crafts);
+        if (target <= current) return automatic && current > 0 ? layout(current) : null;
         Stock best = layout(target);
         if (best != null) return best;
-        int low = current + 1;
+        int low = automatic && current > 0 ? current : current + 1;
         int high = target - 1;
         while (low <= high) {
             int count = low + (high - low) / 2;
@@ -360,16 +360,26 @@ final class TransferPlanner {
                 ItemStack single = copyWithCount(stack, 1);
                 int amount = (int) Math.min(needed - poured, content);
                 ItemStack remainder;
+                FluidStack drained = null;
                 if (single.getItem() instanceof IFluidContainerItem
                         && ((IFluidContainerItem) single.getItem()).getCapacity(single) > 0) {
                     IFluidContainerItem item = (IFluidContainerItem) single.getItem();
-                    FluidStack drained = item.drain(single, amount, true);
-                    if (drained == null || !fluid.isFluidEqual(drained) || drained.amount != amount) break;
+                    drained = item.drain(single, amount, true);
+                    if ((drained == null || drained.amount == 0) && amount < content && content <= room - poured) {
+                        single = copyWithCount(stack, 1);
+                        drained = item.drain(single, content, true);
+                    }
+                }
+                if (drained != null && drained.amount != 0) {
+                    if (!fluid.isFluidEqual(drained) || drained.amount < amount || drained.amount > content
+                            || drained.amount > room - poured) break;
+                    amount = drained.amount;
                     remainder = single.stackSize > 0 ? single : null;
                 } else {
-                    if (content > room - poured || !FluidContainerRegistry.isFilledContainer(single)) break;
+                    FluidStack registered = FluidContainerRegistry.getFluidForFilledItem(stack);
+                    if (content > room - poured || !fluid.isFluidEqual(registered) || registered.amount != content) break;
                     amount = content;
-                    remainder = FluidContainerRegistry.drainFluidContainer(single);
+                    remainder = FluidContainerRegistry.drainFluidContainer(stack);
                 }
                 poured += amount;
                 left--;

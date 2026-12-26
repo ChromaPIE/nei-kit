@@ -302,6 +302,7 @@ final class MachinePorts implements TransferPlanner.Capacity {
             if (after.player[i] != before.player[i]) player.inventory.mainInventory[playerSlot(i, after.player.length)] = after.player[i];
         }
         for (MetaTileEntity owner : owners) owner.getBaseMetaTileEntity().markInventoryBeenModified();
+        if (basic == null) ((MTEMultiBlockBase) controller).scheduleRecipeCheckImmediate();
         player.inventory.markDirty();
         container.detectAndSendChanges();
         return true;
