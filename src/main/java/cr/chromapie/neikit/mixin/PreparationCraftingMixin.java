@@ -15,6 +15,6 @@ import cr.chromapie.neikit.preparation.PreparationClient;
 abstract class PreparationCraftingMixin {
     @Inject(method = "restoreLayout", at = @At("HEAD"), cancellable = true)
     private static void neikit$keepPreparationLayout(GuiContainer gui, ItemStack[] layout, CallbackInfo ci) {
-        if (PreparationClient.isPreparationScreen(gui)) ci.cancel();
+        if (PreparationClient.isPreparationScreen(gui) || PreparationClient.isMachine(gui)) ci.cancel();
     }
 }

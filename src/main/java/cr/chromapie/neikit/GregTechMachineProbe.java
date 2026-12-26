@@ -134,7 +134,8 @@ final class GregTechMachineProbe {
         addFluid(fluids, machine.getFillableStack());
         MachineSnapshot.Port port = new MachineSnapshot.Port(pos, MachineSnapshot.BOTH,
                 -1, false, items, fluids);
-        return new MachineSnapshot(true, false, Collections.emptyList(), Collections.singletonList(port));
+        return new MachineSnapshot(true, false, false, 0, Collections.emptyList(), Collections.singletonList(port),
+                open != null && machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null);
     }
 
     private static MachineSnapshot readMulti(MTEMultiBlockBase machine, EntityPlayerMP player, ChunkPosition origin,
@@ -283,13 +284,15 @@ final class GregTechMachineProbe {
                         Collections.emptyList()));
             }
         }
-        return new MachineSnapshot(machine.mMachine, machine.isInputSeparationEnabled(), ordered, shape.version, shape.members, ports);
+        return new MachineSnapshot(machine.mMachine, machine.isInputSeparationEnabled(), ordered, shape.version, shape.members,
+                ports, open != null && machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null);
     }
 
     private static void physicalItems(List<ItemStack> items, MTEHatchInputBus bus, boolean ordered) {
         ItemStack[] inventory = bus.getRealInventory();
-        for (int slot = 0; slot < inventory.length && items.size() < MachineProbeNetwork.MAX_STACKS; slot++) {
-            if (slot == bus.getCircuitSlot() || !bus.isValidSlot(slot)) continue;
+        int first = MachineWindow.hasManualMoldSlots(bus) ? bus.getCircuitSlot() + 1 : 0;
+        for (int slot = first; slot < inventory.length && items.size() < MachineProbeNetwork.MAX_STACKS; slot++) {
+            if (!MachineWindow.GregTech.itemSlot(bus, slot)) continue;
             addItem(items, inventory[slot]);
             if (ordered && !items.isEmpty()) break;
         }
@@ -297,7 +300,10 @@ final class GregTechMachineProbe {
 
     private static void readDualInput(IDualInputHatch hatch, ChunkPosition pos, List<MachineSnapshot.Port> ports,
             ChunkPosition open) {
-        if (open != null && hatch instanceof IDualInputHatchWithPattern) return;
+        if (open != null && hatch instanceof IDualInputHatchWithPattern) {
+            if (hatch instanceof MTEHatchInputBus) readManualSlots((MTEHatchInputBus) hatch, pos, ports, open);
+            return;
+        }
         int kinds = hatch.supportsFluids() ? MachineSnapshot.BOTH : MachineSnapshot.ITEM;
         int tankCount = 0;
         if (kinds == MachineSnapshot.BOTH && !(hatch instanceof IDualInputHatchWithPattern)) {
@@ -331,6 +337,25 @@ final class GregTechMachineProbe {
             ports.add(new MachineSnapshot.Port(pos, kinds, hatch.getBaseMetaTileEntity().getColorization(), true, false,
                     direct ? MachineSnapshot.DIRECT_DUAL_INPUT : -1, direct ? tankCount : 0, items, fluids));
         }
+    }
+
+    private static void readManualSlots(MTEHatchInputBus bus, ChunkPosition pos, List<MachineSnapshot.Port> ports,
+            ChunkPosition open) {
+        List<ItemStack> items = new ArrayList<>();
+        List<FluidStack> fluids = new ArrayList<>();
+        int tanks = 0;
+        if (MachineWindow.hasManualMoldSlots(bus)) {
+            physicalItems(items, bus, false);
+        } else if (bus.getClass().getName().equals("reobf.proghatches.gt.metatileentity.DualInputHatch")) {
+            if (!pos.equals(open)) physicalItems(items, bus, false);
+            FluidTankInfo[] info = bus.getTankInfo(ForgeDirection.UNKNOWN);
+            if (info != null) {
+                tanks = info.length;
+                for (FluidTankInfo tank : info) if (tank != null) addFluid(fluids, tank.fluid);
+            }
+        } else return;
+        ports.add(new MachineSnapshot.Port(pos, tanks == 0 ? MachineSnapshot.ITEM : MachineSnapshot.BOTH,
+                bus.getColor(), true, false, MachineSnapshot.DIRECT_DUAL_INPUT, tanks, items, fluids));
     }
 
     private static List<ItemStack> stockingItems(MTEHatchInputBusME bus, boolean ordered) {

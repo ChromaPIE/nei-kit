@@ -13,6 +13,7 @@ import net.minecraft.world.ChunkPosition;
 import net.minecraftforge.fluids.FluidStack;
 
 import codechicken.nei.NEIClientUtils;
+import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.MachineReadiness.Allocation;
 import cr.chromapie.neikit.MachineReadiness.Demand;
@@ -42,13 +43,11 @@ public final class InputAllocation {
     }
 
     void allocate(MachineSnapshot machine, ChunkPosition openPort, List<Plan.Step> steps) {
-        if (!machine.formed) return;
-        List<List<Port>> groups = machine.ordered ? Collections.singletonList(machine.ports) : MachineReadiness.groups(machine);
+        List<List<Port>> groups = machine.inputGroups(openPort);
         for (Plan.Step step : steps) {
             if (step.machineDemands.isEmpty() || assigned.contains(step)) continue;
             Trial best = null;
             for (List<Port> group : groups) {
-                if (openPort != null && group.stream().noneMatch(port -> port.pos.equals(openPort))) continue;
                 Trial trial = new Trial(group, openPort);
                 if (trial.prepare(step, machine.ordered) && (best == null || trial.transfer < best.transfer)) {
                     best = trial;
@@ -60,8 +59,10 @@ public final class InputAllocation {
             // A shared hatch may report more than one controller for the same step.
             int color = Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
             assigned.add(step);
-            best.toLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
-                    .add(new Hint(step, color, amount)));
+            best.itemsToLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
+                    .add(new Hint(step, color, amount, null)));
+            best.fluidsToLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
+                    .add(new Hint(step, color, amount, ItemFluidDisplay.createStack(StackInfo.getFluid(stack).getFluid(), amount))));
         }
     }
 
@@ -70,12 +71,18 @@ public final class InputAllocation {
         public final String name;
         public final int color;
         public final long amount;
+        public final ItemStack fluidIcon;
 
-        Hint(Plan.Step step, int color, long amount) {
+        Hint(Plan.Step step, int color, long amount, ItemStack fluidIcon) {
             product = step.items.get(0).icon;
             name = step.items.get(0).name;
             this.color = color;
             this.amount = amount;
+            this.fluidIcon = fluidIcon;
+        }
+
+        public String quantity() {
+            return fluidIcon == null ? Long.toString(amount) : amount + " L";
         }
     }
 
@@ -83,7 +90,8 @@ public final class InputAllocation {
         final List<Port> ports;
         final ChunkPosition openPort;
         final Map<Object, Long> reserved = new IdentityHashMap<>();
-        final Map<ItemStack, Long> toLoad = new IdentityHashMap<>();
+        final Map<ItemStack, Long> itemsToLoad = new IdentityHashMap<>();
+        final Map<ItemStack, Long> fluidsToLoad = new IdentityHashMap<>();
         final Map<Demand, Port> targets = new IdentityHashMap<>();
         long transfer;
 
@@ -145,7 +153,7 @@ public final class InputAllocation {
             }
             for (ItemStack stack : carried) {
                 if (remaining(stack, stack.stackSize) <= 0 || !tool.matches(stack)) continue;
-                if (stack != cursor) toLoad.putIfAbsent(stack, 1L);
+                if (stack != cursor) itemsToLoad.putIfAbsent(stack, 1L);
                 return;
             }
         }
@@ -245,10 +253,11 @@ public final class InputAllocation {
                 if (fluid && !inMachine) {
                     source = containers.get(j - sources.size());
                     consumed = (consumed + supply.fluid.amount - 1) / supply.fluid.amount;
-                    load = (load + supply.fluid.amount - 1) / supply.fluid.amount;
                 }
                 if (consumed > 0) reserved.merge(source, consumed, Long::sum);
-                if (load > 0 && source != cursor) toLoad.merge((ItemStack) source, load, Long::sum);
+                if (load > 0 && source != cursor) {
+                    (fluid ? fluidsToLoad : itemsToLoad).merge((ItemStack) source, load, Long::sum);
+                }
             }
             return true;
         }

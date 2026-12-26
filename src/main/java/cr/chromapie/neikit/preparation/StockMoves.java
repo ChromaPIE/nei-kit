@@ -7,13 +7,13 @@ import net.minecraft.item.ItemStack;
 
 import codechicken.nei.NEIServerUtils;
 
-final class StockMoves {
+public final class StockMoves {
     // Backhand appends the offhand after the hotbar and three inventory rows.
-    private static final int PLAYER_STORAGE_SLOTS = 36;
+    public static final int PLAYER_STORAGE_SLOTS = 36;
 
     private StockMoves() {}
 
-    static boolean sameItem(ItemStack a, ItemStack b) {
+    public static boolean sameItem(ItemStack a, ItemStack b) {
         return a != null && b != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
     }
 
@@ -49,6 +49,10 @@ final class StockMoves {
 
     /** Inserts into a snapshot without mutating any of the stack objects shared with the real inventory. */
     static boolean storeInPlayer(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
+        return insert(slots, stack, inventoryLimit) == 0;
+    }
+
+    public static int insert(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
         int remaining = stack.stackSize;
         int limit = Math.min(inventoryLimit, limit(stack));
         int end = Math.min(slots.length, PLAYER_STORAGE_SLOTS);
@@ -67,10 +71,10 @@ final class StockMoves {
                 remaining -= count;
             }
         }
-        return remaining == 0;
+        return remaining;
     }
 
-    static ItemStack copyWithCount(ItemStack stack, int count) {
+    public static ItemStack copyWithCount(ItemStack stack, int count) {
         ItemStack copy = stack.copy();
         copy.stackSize = count;
         return copy;

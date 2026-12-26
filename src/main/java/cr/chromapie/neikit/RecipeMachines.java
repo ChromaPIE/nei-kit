@@ -81,7 +81,7 @@ public final class RecipeMachines {
         return exact == null ? aliases.getOrDefault(name, Collections.emptySet()) : Collections.singleton(exact);
     }
 
-    Set<String> matchingIds(Block block, ItemStack stack) {
+    public Set<String> matchingIds(Block block, ItemStack stack) {
         refresh();
         Set<String> ids = new LinkedHashSet<>();
         for (Category category : categories.values()) {
@@ -106,7 +106,7 @@ public final class RecipeMachines {
         return block.getPickBlock(hit, world, hit.blockX, hit.blockY, hit.blockZ, player);
     }
 
-    static ItemStack pick(Block block, World world, EntityPlayer player, ChunkPosition pos) {
+    public static ItemStack pick(Block block, World world, EntityPlayer player, ChunkPosition pos) {
         MovingObjectPosition hit = new MovingObjectPosition(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ, 1,
                 Vec3.createVectorHelper(pos.chunkPosX + 0.5, pos.chunkPosY + 1.0, pos.chunkPosZ + 0.5));
         return pick(block, world, player, hit);

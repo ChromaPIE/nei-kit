@@ -48,6 +48,8 @@ import cpw.mods.fml.common.network.FMLNetworkEvent;
 import cpw.mods.fml.relauncher.Side;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineFluids;
+import cr.chromapie.neikit.NeiKit;
+import cr.chromapie.neikit.transfer.TransferOverlay;
 
 public final class PreparationClient {
     private static final PreparationInventory EMPTY = new PreparationInventory(new ItemStack[0]);
@@ -129,13 +131,20 @@ public final class PreparationClient {
         stock.addTo(destination);
     }
 
+    public static boolean isMachine(GuiContainer gui) {
+        return NeiKit.machineTransfer && TransferOverlay.active(gui);
+    }
+
+    public static List<ItemStack> stagedItems() {
+        return stock.items();
+    }
+
     static PreparationInventory stock() {
         return stock;
     }
 
     public static ItemStackAmount planningInventory(GuiContainer gui, ItemStackAmount inventory) {
-        // The workbench and supported ME terminals already expose staged items to the crafting executor.
-        return stock.plan(inventory, isPreparationScreen(gui) || TerminalStock.supports(gui));
+        return stock.plan(inventory, isPreparationScreen(gui) || isMachine(gui) || TerminalStock.supports(gui));
     }
 
     public static GuiContainer inventoryScreen(GuiContainer gui) {
@@ -304,7 +313,7 @@ public final class PreparationClient {
         return sent;
     }
 
-    private static void oversizedRequest(Minecraft mc) {
+    public static void oversizedRequest(Minecraft mc) {
         mc.func_152344_a(() -> mc.thePlayer.addChatMessage(
                 new ChatComponentTranslation("neikit.preparation.request_too_large")));
     }

@@ -1,6 +1,7 @@
 package cr.chromapie.neikit.preparation;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -25,6 +26,10 @@ final class PreparationInventory {
 
     void addTo(ItemStackAmount inventory) {
         inventory.addAll(items);
+    }
+
+    List<ItemStack> items() {
+        return Collections.unmodifiableList(items);
     }
 
     ItemStackAmount plan(ItemStackAmount inventory, boolean includesPreparation) {

@@ -50,7 +50,7 @@ public final class MachineFluids {
         Claim best = null;
         for (MachineSnapshot machine : candidates) {
             if (!machine.formed) continue;
-            List<List<Port>> groups = machine.ordered ? Collections.singletonList(machine.ports) : MachineReadiness.groups(machine);
+            List<List<Port>> groups = machine.inputGroups(null);
             List<OrderedInput> slots = machine.ordered ? ordered.computeIfAbsent(recipe, GregTechRecipes::orderedInputs) : null;
             for (List<Port> group : groups) {
                 Claim claim = new Claim();

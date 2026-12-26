@@ -1,6 +1,7 @@
 package cr.chromapie.neikit.preparation;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.IRecipe;
@@ -12,6 +13,11 @@ public final class Preparation {
     public static boolean enabled;
 
     private Preparation() {}
+
+    public static IInventory subscribedItems(EntityPlayer player) {
+        PreparationStock stock = PreparationStock.of(player);
+        return stock != null && stock.subscribed() && stock.used() > 0 ? stock.items : null;
+    }
 
     public static ItemStack takeIngredient(EntityPlayer player, ItemStack current, InventoryCrafting grid, int slot,
             ItemStack template, IRecipe recipe, ItemStack output) {

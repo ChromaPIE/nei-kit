@@ -3,6 +3,7 @@ package cr.chromapie.neikit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -16,6 +17,7 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import appeng.api.storage.data.IAEItemStack;
 import appeng.client.gui.implementations.GuiMEMonitorable;
@@ -146,7 +148,9 @@ public final class CraftableMaterialPull {
         if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
             return materials;
         }
-        chain.countStock(player, container.values(), fluids);
+        List<ItemStack> sources = container.values();
+        if (!chain.fluidHandlers().isEmpty()) sources.sort(Comparator.comparingInt(CraftableMaterialPull::fluidAmount));
+        chain.countStock(player, sources, fluids);
 
         Map<RecipeId, Long> pending = new LinkedHashMap<>();
         for (BookmarkItem result : chain.recipeResults) {
@@ -176,6 +180,12 @@ public final class CraftableMaterialPull {
             }
         }
         return materials;
+    }
+
+    private static int fluidAmount(ItemStack stack) {
+        if (!StackInfo.isFluidContainer(stack)) return 0;
+        FluidStack fluid = StackInfo.getFluid(stack);
+        return fluid == null ? 0 : fluid.amount;
     }
 
     private static void addInDependencyOrder(RecipeId recipe, MaterialChain chain, Map<RecipeId, Long> pending,

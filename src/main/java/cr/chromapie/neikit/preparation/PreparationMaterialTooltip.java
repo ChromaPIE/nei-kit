@@ -94,8 +94,10 @@ public final class PreparationMaterialTooltip extends RichTooltip {
             for (int i = 0; i < hints.size(); i++) {
                 if (i > 0) INPUTS.heading.newLine();
                 Hint hint = hints.get(i);
-                INPUTS.heading.add(IKey.lang("neikit.machine.load", hint.amount).color(hint.color)
-                        .shadow(false).alignment(Alignment.TopLeft).asTextIcon()).addLine(INLINE_GAP);
+                INPUTS.heading.add(IKey.lang("neikit.machine.load", hint.quantity()).color(hint.color)
+                        .shadow(false).alignment(Alignment.TopLeft).asTextIcon());
+                if (hint.fluidIcon != null) INPUTS.heading.add(INLINE_GAP).add(PreparationIcons.item(hint.fluidIcon));
+                INPUTS.heading.addLine(INLINE_GAP);
                 INPUTS.product(hint.product, hint.name);
             }
         }

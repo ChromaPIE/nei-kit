@@ -15,6 +15,10 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
         return "mixins.neikit.json";
     }
 
+    static boolean needsMachineTransfer() {
+        return RecipeTabsMixinLoader.class.getClassLoader().getResource("gregtech/nei/transfer/RecipeTransferContainer.class") == null;
+    }
+
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         List<String> mixins = new ArrayList<>();
@@ -56,6 +60,12 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("TerminalExtractionMixin");
         }
         if (loadedMods.contains("gregtech")) {
+            if (needsMachineTransfer()) {
+                mixins.add("GregTechMoltenCellMixin");
+                if (loadedMods.contains("modularui2") && FMLLaunchHandler.side().isClient()) {
+                    mixins.add("GregTechTransferMixin");
+                }
+            }
             mixins.add("GregTechStructureCheckMixin");
             mixins.add("GregTechStructurePieceMixin");
             mixins.add("GregTechAssemblyLineMixin");

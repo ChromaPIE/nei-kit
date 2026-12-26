@@ -54,13 +54,28 @@ Use `/neikit handler display <id> <true|false>` to show or hide machine markers 
 
 Enable **Share crafting plan** and open the link from chat on a device on the same local network to follow the plan live.
 
+## Fill a GregTech machine
+
+Open a basic electric or steam machine, or an input bus or hatch on a formed multiblock. Click `+` on an NEI recipe or press `S` over an item or bookmark to preview the recipe in the machine’s slots. In multiplayer, install a version of NEI Kit that supports machine filling on both the client and server.
+
+- Shift-click `+` or press `Shift+S` to load as many crafts as fit.
+- Ctrl-Shift-click `+` to add one craft.
+- Press `Ctrl+Shift+S` over a bookmark to add the bookmarked number of crafts, up to 64.
+- Use NEI’s **Craft Items** key on a bookmarked crafting chain to run the steps this machine can handle in dependency order.
+
+The machine uses items from its output slots first, then the Preparation Area, then your inventory. It sets or clears the programmed circuit to match the recipe and loads reusable items such as molds and lenses only once. Machines with a GTNR virtual mold selector select the mold automatically.
+
+Fluid comes from the output tank first, then from the least full containers. The machine drains only what it needs from adjustable containers and takes whole buckets only when the tank has room. The transfer is canceled if unrelated inputs won’t fit back in your inventory, the input tank holds a different fluid, or there isn’t enough material for one more craft.
+
+Multiblocks prioritize the open bus or hatch and respect input separation and paint colors. NEI Kit counts the items and fluids already in the selected group before adding materials. Each dual input hatch works independently. Assembly lines follow recipe order. Add-on buses and hatches can supply physical slots and tanks. GTNR’s Super Crafting Input ME hatch uses its manual slots and virtual mold slot.
+
 ## Machine input hints
 
 Open a machine while tracking a crafting tree. When your inventory and the machine’s inputs together cover a step, matching stacks in your inventory get a colored border. Each step has its own color. Hover over a highlighted stack to see how many items to insert and what they will make.
 
 ![The extruder highlights two sets of materials and requests 12 steel ingots for steel gears](docs/images/machine-input-hints.png)
 
-Items already loaded reduce the amount shown. With NEI Kit on the server, the check includes the multiblock’s other input buses and hatches. Materials in the Preparation Area or AE storage must first be transferred into your inventory or the machine. You can turn off **Machine input hints** under **Machine markers**.
+Items already loaded reduce the amount shown. Hover over a fluid container to see the fluid icon and the remaining volume in liters (L). With NEI Kit on the server, the check includes the multiblock’s other input buses and hatches. Manual input hints count materials in your inventory and the machine. You can turn off **Machine input hints** under **Machine markers**.
 
 ## Recipe tabs
 

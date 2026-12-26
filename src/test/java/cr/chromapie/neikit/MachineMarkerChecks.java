@@ -56,6 +56,7 @@ import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.FMLInjectionData;
 import cpw.mods.fml.relauncher.ReflectionHelper;
 import cr.chromapie.neikit.preparation.PreparationLayoutChecks;
+import cr.chromapie.neikit.transfer.TransferChecks;
 import io.netty.buffer.ByteBuf;
 
 public final class MachineMarkerChecks {
@@ -127,6 +128,7 @@ public final class MachineMarkerChecks {
         checkInputIcons();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
         PreparationLayoutChecks.run();
+        TransferChecks.run();
     }
 
     public static final class NeiTestAccess implements IClassTransformer {
@@ -341,6 +343,13 @@ public final class MachineMarkerChecks {
                 MachineFluids.EMPTY);
         check(result.getOrDefault(gold, 0) == 2 && result.getOrDefault(can, 0) == 1,
                 "Two complete recipes share one partially filled canister and request it once");
+        ItemStack low = can.copy();
+        canister.drain(low, 400, true);
+        source.put(low, 1);
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source, MachineFluids.EMPTY);
+        check(result.getOrDefault(low, 0) == 1 && !result.contains(can),
+                "Pull the least full matching cell before opening another");
+        source.remove(low);
         source.remove(can);
         source.put(bucket, 1);
         check(CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
@@ -638,8 +647,14 @@ public final class MachineMarkerChecks {
         ItemStack bucket = new ItemStack(Items.water_bucket);
         InputAllocation fluid = new InputAllocation(Arrays.asList(iron, bucket), null);
         fluid.allocate(machine(bus, port(RIGHT, -1, false, stock(FluidRegistry.WATER, 200))), null, Collections.singletonList(wet));
-        check(fluid.hints.get(bucket).get(0).amount == 1 && fluid.hints.get(iron).get(0).amount == 6,
-                "A physical bucket and a sibling tank satisfy the exact fluid amount");
+        check(fluid.hints.get(bucket).get(0).quantity().equals("1000 L") && fluid.hints.get(iron).get(0).quantity().equals("6"),
+                "A bucket contributes litres while ingots retain their item count");
+        InputAllocation topUp = new InputAllocation(Arrays.asList(iron, bucket), null);
+        topUp.allocate(machine(bus, port(RIGHT, -1, false, stock(FluidRegistry.WATER, 1056))), null,
+                Collections.singletonList(wet));
+        InputAllocation.Hint pour = topUp.hints.get(bucket).get(0);
+        check(pour.quantity().equals("144 L") && StackInfo.getFluid(pour.fluidIcon).isFluidStackIdentical(stock(FluidRegistry.WATER, 144)),
+                "The fluid icon and quantity show the exact shortfall even for a whole bucket");
         Plan.Step ordered = hintStep(Items.diamond, Arrays.asList(exact, metal), Arrays.asList(
                 new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
                 new MachineReadiness.OrderedInput(1, gold, Collections.singletonList(gold))));
@@ -924,6 +939,19 @@ public final class MachineMarkerChecks {
                     "Window updates are scoped to one container session");
         } finally {
             request.release();
+        }
+        MachineSnapshot window = new MachineSnapshot(true, false, false, 0, Collections.emptyList(), original.ports,
+                "gt.recipe.extruder");
+        ByteBuf windowBytes = ((FMLProxyPacket) network.windows.getPacketFrom(
+                new MachineProbeNetwork.Reply(-7, 937, LEFT, window))).payload();
+        try {
+            windowBytes.readUnsignedByte();
+            MachineProbeNetwork.Reply decoded = new MachineProbeNetwork.Reply();
+            decoded.fromBytes(windowBytes);
+            check(window.sameContents(decoded.snapshot) && !windowBytes.isReadable(),
+                    "The open machine reports its active recipe map");
+        } finally {
+            windowBytes.release();
         }
         FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
                 new MachineProbeNetwork.Reply(-7, 113, LEFT, original));
