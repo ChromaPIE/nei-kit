@@ -128,7 +128,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
 
     static boolean matchesPreview(Plan plan, Iterable<List<Plan.Step>> matches) {
         if (plan == null || plan.preview == null || plan.displaySteps.isEmpty()) return false;
-        // PlanSolver places the exact extracted recipe first, even for shared inputs.
+        // PlanSolver places the selected recipe first, even for shared inputs.
         for (List<Plan.Step> steps : matches) {
             if (steps.contains(plan.displaySteps.get(0))) return true;
         }

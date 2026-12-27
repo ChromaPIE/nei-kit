@@ -121,7 +121,7 @@ final class CraftingPlanTracker {
         if (calculated == null || !currentLanguage.equals(language)) {
             language = currentLanguage;
             calculated = solver.calculate(inventory, staged, extracted);
-            if (extracted != null && calculated.preview == null) {
+            if (extracted != null && !extracted.equals(calculated.preview)) {
                 PreparationClient.clearExtractedRecipe();
                 extracted = null;
             }

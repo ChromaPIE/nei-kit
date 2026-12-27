@@ -232,8 +232,29 @@ public final class CraftableMaterialPull {
             ingredientsByRecipe.putAll(inputs);
         }
 
-        boolean canCraftOnce(RecipeId recipe) {
-            return !inputs(recipe).isEmpty() && tryReserve(recipe, 1) != null;
+        private Match evaluating;
+
+        static final class Match {
+            boolean complete;
+            int kinds;
+            int matched;
+            double quantities;
+
+            double score() {
+                // Reward more distinct matches, discount missing kinds, and weight each input equally.
+                return kinds == 0 ? 0 : (matched + quantities) * matched / kinds;
+            }
+        }
+
+        Match match(RecipeId recipe) {
+            Match result = new Match();
+            evaluating = result;
+            try {
+                result.complete = !inputs(recipe).isEmpty() && tryReserve(recipe, 1) != null;
+                return result;
+            } finally {
+                evaluating = null;
+            }
         }
 
         private ItemStackAmount materials(Reservation reservation) {
@@ -305,7 +326,7 @@ public final class CraftableMaterialPull {
 
         @Override
         protected void calculateSuitableRecipe(BookmarkItem input, long crafts, List<RecipeId> visited) {
-            if (!missing) super.calculateSuitableRecipe(input, crafts, visited);
+            if (!missing || evaluating != null) super.calculateSuitableRecipe(input, crafts, visited);
         }
 
         @Override
@@ -316,7 +337,20 @@ public final class CraftableMaterialPull {
         @Override
         protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
                 long containers, long inventory, long outstanding, long produced) {
-            missing = outstanding > 0;
+            missing |= outstanding > 0;
+            if (evaluating == null || requested <= 0) return;
+            evaluating.kinds++;
+            long held = requested - outstanding;
+            if (held <= 0) return;
+            evaluating.matched++;
+            // Include surplus stock so 8 ingots ranks closer to 8 than to 1. The reservation
+            // already accounts for substitutions, fluid containers and overlapping inputs.
+            for (BookmarkItem item : initialItems) {
+                if (item.containsItems(ingredient)) {
+                    held += Math.max(0L, item.getAmount() - requiredAmount.getOrDefault(item, 0L));
+                }
+            }
+            evaluating.quantities += (double) Math.min(held, requested) / Math.max(held, requested);
         }
     }
 

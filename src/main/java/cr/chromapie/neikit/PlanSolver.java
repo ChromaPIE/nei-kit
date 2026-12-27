@@ -81,36 +81,43 @@ final class PlanSolver extends RecipeChainMath {
         boolean materialsReady = steps.isEmpty();
         List<Plan.Step> blocked = appendInDependencyOrder(steps, crafts);
         boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.keySet());
-        List<Plan.Step> display = displayOrder(steps, crafts, inventory);
-        Plan.Step focus = crafts.get(extracted);
-        if (focus == null || !display.contains(focus) || inventory.isEmpty()) {
-            extracted = null;
-        } else {
-            display = new ArrayList<>(display);
-            display.remove(focus);
-            display.add(0, focus);
-        }
-        return new Plan(steps, blocked, workbenchReady, display, extracted);
+        List<Plan.Step> display = new ArrayList<>(steps);
+        RecipeId preview = prioritize(display, crafts, inventory, extracted);
+        return new Plan(steps, blocked, workbenchReady, display, preview);
     }
 
-    private List<Plan.Step> displayOrder(List<Plan.Step> steps, Map<RecipeId, Plan.Step> crafts,
-            ItemStackAmount inventory) {
-        // Probe each recipe independently. A large order may be missing materials beyond its first craft.
+    private RecipeId prioritize(List<Plan.Step> display, Map<RecipeId, Plan.Step> crafts,
+            ItemStackAmount inventory, RecipeId extracted) {
+        if (inventory.isEmpty() || crafts.isEmpty()) return null;
+        Map<Plan.Step, RecipeId> recipes = new IdentityHashMap<>();
+        crafts.forEach((recipe, step) -> recipes.put(step, recipe));
+        CraftableMaterialPull.PhysicalStock carried =
+                new CraftableMaterialPull.PhysicalStock(inventory, ingredientsByRecipe);
         Set<Plan.Step> craftable = new HashSet<>();
-        CraftableMaterialPull.PhysicalStock carried = null;
-        for (Map.Entry<RecipeId, Plan.Step> entry : crafts.entrySet()) {
-            Plan.Step step = entry.getValue();
-            if (step.status == Plan.Status.READY) {
-                craftable.add(step);
-            } else if (step.crafts > 1 && !inventory.isEmpty()) {
-                if (carried == null) carried = new CraftableMaterialPull.PhysicalStock(inventory, ingredientsByRecipe);
-                if (carried.canCraftOnce(entry.getKey())) craftable.add(step);
+        Plan.Step focus = crafts.get(extracted);
+        boolean pinned = focus != null && display.contains(focus);
+        if (!pinned) focus = null;
+        double best = 0;
+        for (Plan.Step step : display) {
+            RecipeId recipe = recipes.get(step);
+            if (recipe == null) continue;
+            CraftableMaterialPull.PhysicalStock.Match match = carried.match(recipe);
+            if (match.complete || step.status == Plan.Status.READY) craftable.add(step);
+            if (pinned || match.matched == 0) continue;
+            boolean complete = craftable.contains(step);
+            boolean bestComplete = craftable.contains(focus);
+            double score = match.score();
+            if (focus == null || (complete != bestComplete ? complete : score > best)) {
+                focus = step;
+                best = score;
             }
         }
-        if (craftable.isEmpty()) return steps;
-        List<Plan.Step> ordered = new ArrayList<>(steps);
-        ordered.sort(java.util.Comparator.comparing(step -> !craftable.contains(step)));
-        return ordered;
+        // Stable ties retain dependency order. Allocation and machine routing use the original list.
+        display.sort(java.util.Comparator.comparing(step -> !craftable.contains(step)));
+        if (focus == null) return null;
+        display.remove(focus);
+        display.add(0, focus);
+        return recipes.get(focus);
     }
 
     private void addStock(ItemStackAmount stock, int source) {

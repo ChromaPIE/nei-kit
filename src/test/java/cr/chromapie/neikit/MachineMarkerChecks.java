@@ -123,6 +123,7 @@ public final class MachineMarkerChecks {
         checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
+        checkQuantityMatch();
         checkTrackerPriority();
         checkExtractedRecipe();
         checkInputHints();
@@ -164,6 +165,7 @@ public final class MachineMarkerChecks {
         Locale locale = ReflectionHelper.getPrivateValue(LanguageManager.class, null, "currentLocale");
         Map<String, String> translations = ReflectionHelper.getPrivateValue(Locale.class, locale, "field_135032_a");
         translations.put("item.iron_ingot.name", "Iron Ingot");
+        translations.put("item.gold_ingot.name", "Gold Ingot");
         ItemStack result = new ItemStack(Items.iron_ingot);
         ItemStack ingredient = new ItemStack(Items.gold_ingot);
         RecipeId recipe = RecipeId.of(result, "item.iron_ingot.name", Collections.singletonList(ingredient));
@@ -447,7 +449,12 @@ public final class MachineMarkerChecks {
         ItemStackAmount carried = ItemStackAmount.of(Collections.singletonList(new ItemStack(Items.iron_ingot, 2)));
         carried.add(new ItemStack(Items.gold_ingot));
         ItemStackAmount empty = new ItemStackAmount();
-        check(solver.calculate(carried, empty).preview == null, "Carrying ingredients alone does not open a preview");
+        check(picked.equals(solver.calculate(carried, empty).preview), "More matching kinds win over a shared input");
+        RecipeId other = chain.get(0).recipeId;
+        check(other.equals(solver.calculate(carried, empty, other).preview), "Explicit extraction beats a closer match");
+        Plan automatic = solver.calculate(carried, empty);
+        check(picked.equals(automatic.preview),
+                "Inventory matching resumes without an extraction");
         Plan plan = solver.calculate(carried, empty, picked);
         check(picked.equals(plan.preview) && plan.displaySteps.get(0) == diamondStep(plan),
                 "An extraction focuses the exact recipe even when two recipes share an input");
@@ -456,11 +463,31 @@ public final class MachineMarkerChecks {
                 "Matching machine shows the selected recipe");
         check(!InputHints.matchesPreview(plan, Collections.singletonList(plan.displaySteps.subList(1, plan.displaySteps.size()))),
                 "Unrelated machine keeps bookmarks");
-        check(!InputHints.matchesPreview(solver.calculate(carried, empty), Collections.singletonList(plan.steps)),
-                "No extraction keeps bookmarks");
+        check(InputHints.matchesPreview(automatic, Collections.singletonList(automatic.steps)),
+                "A carried match also previews at the corresponding machine");
         check(MachineRecipePanel.local(36, 20, 0.5F) == 32 && MachineRecipePanel.local(19, 20, 1F) == -1,
                 "Scaled hover coordinates account for panel origin and outside edges");
         check(solver.calculate(empty, empty, picked).preview == null, "Empty inventory clears the preview");
+    }
+
+    private static void checkQuantityMatch() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.iron_ingot, 2));
+        addPullRecipe(chain, "item.gold_ingot.name", new ItemStack(Items.diamond), 1, new ItemStack(Items.iron_ingot, 8));
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.coal), 1, new ItemStack(Items.emerald));
+        RecipeId small = chain.get(0).recipeId;
+        RecipeId large = chain.get(2).recipeId;
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount empty = new ItemStackAmount();
+        ItemStackAmount carried = ItemStackAmount.of(Collections.singletonList(new ItemStack(Items.gold_ingot)));
+        check(solver.calculate(carried, empty).preview == null, "Unrelated inventory does not focus any recipe");
+        carried.add(new ItemStack(Items.iron_ingot, 7));
+        check(small.equals(solver.calculate(carried, empty).preview), "Craftable wins over closer insufficient stock");
+        carried.add(new ItemStack(Items.iron_ingot));
+        check(large.equals(solver.calculate(carried, empty).preview), "Closest quantity wins for matching kinds");
+        check(small.equals(solver.calculate(carried, empty, small).preview) && large.equals(solver.calculate(carried, empty).preview),
+                "Removing explicit focus restores quantity ranking");
+        check(solver.calculate(empty, carried).preview == null, "Staged stock does not count as carried");
     }
 
     private static void checkTrackerPriority() {
@@ -477,7 +504,7 @@ public final class MachineMarkerChecks {
         check(plan.displaySteps.equals(plan.steps), "Staged items alone preserve tracker order");
         carried.add(iron);
         plan = solver.calculate(carried, staged);
-        check(plan.displaySteps.equals(plan.steps), "An incomplete first craft preserves tracker order");
+        check(plan.displaySteps.get(0) == diamondStep(plan), "A partial match is shown when nothing is craftable");
         carried.add(gold);
         plan = solver.calculate(carried, staged);
         check(plan.displaySteps.get(0) == diamondStep(plan) && plan.steps.get(0).status == Plan.Status.GATHER,
