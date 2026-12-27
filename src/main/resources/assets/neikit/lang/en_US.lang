@@ -116,3 +116,5 @@ neikit.preparation.filter=Filter
 neikit.preparation.all=All machines
 neikit.preparation.filter.tooltip=Left: next, right: previous, middle: all
 neikit.preparation.sort=Sort by recipe
+neikit.preparation.select_tree=Open a crafting tree in NEI, then return to preparation.
+neikit.preparation.no_batch=No complete batch to take. Check the filter, carried items, free space and missing materials.

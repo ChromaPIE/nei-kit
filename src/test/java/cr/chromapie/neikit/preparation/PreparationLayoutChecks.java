@@ -82,6 +82,18 @@ public final class PreparationLayoutChecks {
         check(filtered[0].amount == 4 && filtered[1].amount == 7 && filtered[11] == null,
                 "Machine filtering retains assigned shares and hides loose stock");
 
+        RecipeId press = RecipeId.of(new ItemStack(Items.minecart), "press", Arrays.asList(iron, coal));
+        List<BookmarkItem> mixed = Arrays.asList(ingredient(first, iron, 12), ingredient(press, iron, 7),
+                ingredient(press, coal, 9));
+        Cell[] pressPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "press").get(0);
+        check(press.equals(pressPage[0].recipe) && pressPage[0].source == 1 && pressPage[1].source == 2
+                && pressPage[10] == null, "Filtering before allocation exposes shared inputs to the selected machine");
+        Cell[] craftingPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "crafting").get(0);
+        check(first.equals(craftingPage[0].recipe) && craftingPage[1] == null,
+                "Switching machines hides inputs unique to the previous machine");
+
         stored[1] = StockMoves.copyWithCount(iron, 8);
         page = PreparationLayout.build(stored, 27, ingredients,
                 Collections.singletonList(new PreparationLayout.Credit(first, StockMoves.copyWithCount(iron, 4))))

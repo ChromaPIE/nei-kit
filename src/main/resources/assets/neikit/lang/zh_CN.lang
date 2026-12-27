@@ -116,3 +116,5 @@ neikit.preparation.filter=筛选
 neikit.preparation.all=全部机械
 neikit.preparation.filter.tooltip=左键下一类，右键上一类，中键显示全部
 neikit.preparation.sort=配方排序
+neikit.preparation.select_tree=请先在 NEI 打开要使用的合成树，再回到备料区。
+neikit.preparation.no_batch=当前筛选下没有可提取的完整批次，请检查背包已有材料、剩余空间和缺料提示。

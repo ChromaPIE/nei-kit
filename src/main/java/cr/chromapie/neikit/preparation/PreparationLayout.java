@@ -34,6 +34,7 @@ final class PreparationLayout {
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
             if (input.recipeId == null || input.getMultiplier() <= 0) continue;
+            if (machine != null && !machine.equals(input.recipeId.getHandlerName())) continue;
             groups.computeIfAbsent(input.recipeId, key -> new ArrayList<>());
             if (StackInfo.isFluidDisplayItem(input.itemStack)) continue;
             Ingredient ingredient = new Ingredient(input);
@@ -76,9 +77,7 @@ final class PreparationLayout {
         }
 
         List<Cell> cells = new ArrayList<>();
-        groups.forEach((recipe, group) -> {
-            if (machine == null || machine.equals(recipe.getHandlerName())) cells.addAll(group);
-        });
+        for (List<Cell> group : groups.values()) cells.addAll(group);
         if (machine == null) {
             cells.addAll(loose);
             while (cells.size() < capacity) cells.add(Cell.EMPTY);

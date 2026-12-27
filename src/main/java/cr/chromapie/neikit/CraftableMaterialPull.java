@@ -109,7 +109,10 @@ public final class CraftableMaterialPull {
         }
         ItemStackAmount materials = taking ? selectRecipe(chain, held, source, fluids, machine, gui.mc.thePlayer.inventory.mainInventory)
                 : select(chain, held, source, fluids);
-        if (materials.isEmpty()) return;
+        if (materials.isEmpty()) {
+            if (taking) PreparationClient.notice("no_batch");
+            return;
+        }
         if (taking ? PreparationClient.pullRound(gui, materials)
                 : Preparation.enabled && PreparationClient.pull(gui, materials)) {
             ItemPanels.bookmarkPanel.clearTooltips();

@@ -146,6 +146,10 @@ public final class PreparationClient {
         return gui;
     }
 
+    public static void notice(String key) {
+        Minecraft.getMinecraft().thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + key));
+    }
+
     static void takeCraftable(PreparationContainer container, String machine) {
         if (!available() || container.getPlayer().openContainer != container) return;
         if (container.getPlayer().inventory.getItemStack() != null) return;

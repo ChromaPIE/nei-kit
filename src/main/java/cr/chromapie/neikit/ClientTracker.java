@@ -22,6 +22,7 @@ import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 
+import codechicken.nei.ItemPanels;
 import codechicken.nei.NEIClientConfig;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.bookmark.BookmarkGrid;
@@ -216,6 +217,26 @@ public final class ClientTracker {
         }
     }
 
+    // Opening preparation directly after joining does not fire the crafting-tree GUI event.
+    private void restorePreparationTree() {
+        if (NEIClientConfig.world == null || ItemPanels.bookmarkPanel == null) return;
+        BookmarkGrid grid = ItemPanels.bookmarkPanel.getGrid();
+        if (grid == null) return;
+        int candidate = -1;
+        for (int i = 0; i < grid.size(); i++) {
+            int id = grid.getBookmarkItem(i).groupId;
+            if (id == candidate) continue;
+            BookmarkGroup group = grid.getGroup(id);
+            if (group == null || group.crafting == null) continue;
+            if (candidate != -1) return;
+            candidate = id;
+        }
+        if (candidate != -1) {
+            selection = new Selection(grid, candidate, grid.getGroup(candidate), NEIClientConfig.world);
+            ticksUntilRefresh = 0;
+        }
+    }
+
     private void refreshPlan(Minecraft mc, String language) {
         if (mc.theWorld == null || mc.thePlayer == null) {
             selection = null;
@@ -230,6 +251,12 @@ public final class ClientTracker {
         if (selection == null || selection.world != NEIClientConfig.world
                 || selection.grid.getGroup(selection.groupId) != selection.group) {
             selection = null;
+        }
+        if (Preparation.enabled && PreparationClient.isPreparationScreen(mc.currentScreen)
+                && (selection == null || selection.group.crafting == null)) {
+            restorePreparationTree();
+        }
+        if (selection == null) {
             plan = Plan.NO_TREE;
             return;
         }

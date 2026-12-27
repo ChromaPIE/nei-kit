@@ -120,9 +120,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
 
     private static ButtonWidget<?> filterButton(PackedGrid storage) {
         ButtonWidget<?> button = new ButtonWidget<>().name("machine_filter").pos(58, 4).size(48, 15)
-                .overlay(IKey.dynamic(() -> storage.machine == null
-                        ? net.minecraft.client.resources.I18n.format(KEY + "filter")
-                        : "◆ " + storage.machines.indexOf(storage.machine)))
+                .overlay(IKey.dynamic(storage::filterCaption))
                 .onMousePressed(mouse -> storage.filter(mouse));
         button.tooltipDynamic(tooltip -> tooltip.addLine(IKey.str(storage.filterLabel()))
                 .addLine(IKey.lang(KEY + "filter.tooltip")));
@@ -180,7 +178,8 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             button.tooltip().setAutoUpdate(true);
             button.onMousePressed(mouse -> {
                 if (mouse != 0 || mode() != Transfer.TAKE) return false;
-                PreparationClient.takeCraftable(container, storage.machine);
+                if (storage.machines.size() == 1) PreparationClient.notice("select_tree");
+                else PreparationClient.takeCraftable(container, storage.machine);
                 return true;
             });
         }
@@ -215,10 +214,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             PreparationLayout.Cell material = grid.material(cell);
             PreparationReadiness.Step step = step(material);
             int color = step == null ? 0 : step.color(material.variant);
-            if (step != null) GuiDraw.drawRect(1, 1, 16, 16, step.background());
+            if (color != 0) GuiDraw.drawRect(1, 1, 16, 16, color);
             super.draw(context, theme);
             if (step != null) {
-                if (color != 0) GuiDraw.drawRect(1, 16, 16, 1, color);
+                GuiDraw.drawRect(1, 1, 16, 2, step.background());
                 PreparationLayout.Cell previous = cell == 0 ? null : grid.material(cell - 1);
                 if (previous == null || !material.recipe.equals(previous.recipe)) {
                     GuiDraw.drawRect(0, 1, 1, 16, 0xFFDFD6E8);
@@ -266,6 +265,12 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         private List<String> machines = Collections.singletonList(null);
 
         @SideOnly(Side.CLIENT)
+        private String filterCaption() {
+            if (machine == null) return net.minecraft.client.resources.I18n.format(KEY + "filter");
+            return net.minecraft.client.Minecraft.getMinecraft().fontRenderer.trimStringToWidth(filterLabel(), 44);
+        }
+
+        @SideOnly(Side.CLIENT)
         private String filterLabel() {
             return machine == null ? net.minecraft.client.resources.I18n.format(KEY + "all") : RecipeMachines.title(machine);
         }
@@ -273,6 +278,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @SideOnly(Side.CLIENT)
         private boolean filter(int mouse) {
             if (mouse > 2) return false;
+            if (machines.size() == 1) {
+                PreparationClient.notice("select_tree");
+                return true;
+            }
             int index = machines.indexOf(machine);
             machine = mouse == 2 ? null : machines.get(Math.floorMod(index + (mouse == 0 ? 1 : -1), machines.size()));
             revision = -1;
