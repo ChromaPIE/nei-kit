@@ -23,6 +23,16 @@ final class PreparationInventory {
         }
     }
 
+    // Stock and player slots arrive in separate packets. Do not preview a rejected or partial transfer.
+    static boolean transferred(List<ItemStack> requested, ItemStackAmount carried, ItemStackAmount staged,
+            ItemStackAmount now, ItemStackAmount remaining) {
+        for (ItemStack stack : requested) {
+            if (now.getOrDefault(stack, 0) - carried.getOrDefault(stack, 0) < stack.stackSize
+                    || staged.getOrDefault(stack, 0) - remaining.getOrDefault(stack, 0) < stack.stackSize) return false;
+        }
+        return !requested.isEmpty();
+    }
+
     void addTo(ItemStackAmount inventory) {
         inventory.addAll(items);
     }

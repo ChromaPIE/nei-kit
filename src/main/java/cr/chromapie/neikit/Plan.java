@@ -8,10 +8,11 @@ import java.util.stream.Collectors;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumChatFormatting;
 
+import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 
 public final class Plan {
-    public static int recipeColor(codechicken.nei.recipe.Recipe.RecipeId recipe) {
+    public static int recipeColor(RecipeId recipe) {
         float hue = (recipe.hashCode() & 0xFFFF) / 65536F;
         return java.awt.Color.HSBtoRGB(hue, 0.65F, 1F);
     }
@@ -39,16 +40,20 @@ public final class Plan {
     @com.google.gson.annotations.SerializedName("steps")
     final List<Step> displaySteps;
     final List<Step> blocked;
+    final transient RecipeId preview;
 
     private Plan(State state) {
-        this(state, Collections.emptyList(), Collections.emptyList(), false, Collections.emptyList());
+        this(state, Collections.emptyList(), Collections.emptyList(), false, Collections.emptyList(), null);
     }
 
-    Plan(List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps) {
-        this(State.ACTIVE, steps, blocked, workbenchReady, displaySteps);
+    Plan(List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps,
+            RecipeId preview) {
+        this(State.ACTIVE, steps, blocked, workbenchReady, displaySteps, preview);
     }
 
-    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps) {
+    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps,
+            RecipeId preview) {
+        this.preview = preview;
         this.state = state;
         this.workbenchReady = workbenchReady;
         this.steps = Collections.unmodifiableList(steps);

@@ -53,6 +53,10 @@ final class PlanSolver extends RecipeChainMath {
     }
 
     Plan calculate(ItemStackAmount inventory, ItemStackAmount staged) {
+        return calculate(inventory, staged, null);
+    }
+
+    Plan calculate(ItemStackAmount inventory, ItemStackAmount staged, RecipeId extracted) {
         if (outputRecipes.isEmpty()) {
             return Plan.EMPTY;
         }
@@ -77,7 +81,16 @@ final class PlanSolver extends RecipeChainMath {
         boolean materialsReady = steps.isEmpty();
         List<Plan.Step> blocked = appendInDependencyOrder(steps, crafts);
         boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.keySet());
-        return new Plan(steps, blocked, workbenchReady, displayOrder(steps, crafts, inventory));
+        List<Plan.Step> display = displayOrder(steps, crafts, inventory);
+        Plan.Step focus = crafts.get(extracted);
+        if (focus == null || !display.contains(focus) || inventory.isEmpty()) {
+            extracted = null;
+        } else {
+            display = new ArrayList<>(display);
+            display.remove(focus);
+            display.add(0, focus);
+        }
+        return new Plan(steps, blocked, workbenchReady, display, extracted);
     }
 
     private List<Plan.Step> displayOrder(List<Plan.Step> steps, Map<RecipeId, Plan.Step> crafts,

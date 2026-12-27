@@ -124,6 +124,7 @@ public final class MachineMarkerChecks {
         checkFluidPull();
         checkStagedReadiness();
         checkTrackerPriority();
+        checkExtractedRecipe();
         checkInputHints();
         checkFavorites();
         checkRecipeTabs();
@@ -433,6 +434,24 @@ public final class MachineMarkerChecks {
 
     private static MachineFluids mixer(MachineSnapshot... machines) {
         return new MachineFluids(Collections.singletonMap("mixer", Arrays.asList(machines)));
+    }
+
+    private static void checkExtractedRecipe() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.stick), 1, iron);
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.diamond), 1, iron, new ItemStack(Items.gold_ingot));
+        RecipeId picked = chain.get(2).recipeId;
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.coal), 1, new ItemStack(Items.emerald));
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount carried = ItemStackAmount.of(Collections.singletonList(new ItemStack(Items.iron_ingot, 2)));
+        carried.add(new ItemStack(Items.gold_ingot));
+        ItemStackAmount empty = new ItemStackAmount();
+        check(solver.calculate(carried, empty).preview == null, "Carrying ingredients alone does not open a preview");
+        Plan plan = solver.calculate(carried, empty, picked);
+        check(picked.equals(plan.preview) && plan.displaySteps.get(0) == diamondStep(plan),
+                "An extraction focuses the exact recipe even when two recipes share an input");
+        check(solver.calculate(empty, empty, picked).preview == null, "Empty inventory clears the preview");
     }
 
     private static void checkTrackerPriority() {

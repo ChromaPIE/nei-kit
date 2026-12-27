@@ -45,6 +45,15 @@ public final class PreparationLayoutChecks {
     public static void run() {
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
+        List<ItemStack> request = Arrays.asList(iron, coal);
+        ItemStackAmount empty = new ItemStackAmount();
+        ItemStackAmount both = ItemStackAmount.of(request);
+        check(!PreparationInventory.transferred(request, empty, both, both, both),
+                "Player updates alone cannot confirm an extraction");
+        check(!PreparationInventory.transferred(request, empty, both, ItemStackAmount.of(Collections.singletonList(iron)), empty),
+                "A partial delivery cannot confirm an extraction");
+        check(PreparationInventory.transferred(request, empty, both, both, empty),
+                "An extraction is confirmed when both inventories agree");
         ItemStack[] inventory = new ItemStack[37];
         Arrays.fill(inventory, 0, 36, coal);
         check(StockMoves.playerRoom(inventory, iron, 64) == 0

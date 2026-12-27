@@ -113,6 +113,9 @@ public final class ClientTracker {
                 BookmarkGroup group = grid.getGroup(groupId);
                 if (group != null && (reopening || selection == null || selection.grid != grid || selection.group != group
                         || selection.groupId != groupId || selection.world != NEIClientConfig.world)) {
+                    if (Preparation.enabled && selection != null && selection.group != group) {
+                        PreparationClient.clearExtractedRecipe();
+                    }
                     selection = new Selection(grid, groupId, group, NEIClientConfig.world);
                 }
                 ticksUntilRefresh = 0;

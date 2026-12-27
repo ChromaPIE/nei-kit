@@ -31,6 +31,7 @@ final class CraftingPlanTracker {
     private ItemStackAmount staged;
     private long preparationVersion;
     private String language;
+    private RecipeId extracted;
 
     boolean isComplete() {
         return calculated == Plan.COMPLETE;
@@ -106,8 +107,11 @@ final class CraftingPlanTracker {
             changed = !snapshot.equals(inventory);
             inventory = snapshot;
         }
-        if (changed || stockChanged) calculated = null;
-        return changed || stockChanged;
+        RecipeId latest = Preparation.enabled ? PreparationClient.extractedRecipe(inventory) : null;
+        boolean focusChanged = !Objects.equals(latest, extracted);
+        extracted = latest;
+        if (changed || stockChanged || focusChanged) calculated = null;
+        return changed || stockChanged || focusChanged;
     }
 
     Plan refresh(String currentLanguage, boolean scheduled) {
@@ -116,7 +120,11 @@ final class CraftingPlanTracker {
         }
         if (calculated == null || !currentLanguage.equals(language)) {
             language = currentLanguage;
-            calculated = solver.calculate(inventory, staged);
+            calculated = solver.calculate(inventory, staged, extracted);
+            if (extracted != null && calculated.preview == null) {
+                PreparationClient.clearExtractedRecipe();
+                extracted = null;
+            }
             if (isComplete()) {
                 discardInventory();
             }

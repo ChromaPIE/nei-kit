@@ -45,6 +45,7 @@ public final class CraftableMaterialPull {
     private final BookmarkGroup group;
     private final MaterialChain chain;
     private String machine;
+    private RecipeId selectedRecipe;
 
     private CraftableMaterialPull(BookmarkGrid grid, int groupId, GuiContainer gui) {
         this.gui = gui;
@@ -107,13 +108,15 @@ public final class CraftableMaterialPull {
                 source.addAll(handler.getStorageStacks(gui));
             }
         }
-        ItemStackAmount materials = taking ? selectRecipe(chain, held, source, fluids, machine, gui.mc.thePlayer.inventory.mainInventory)
+        ItemStackAmount materials = taking
+                ? select(chain, held, source, fluids, gui.mc.thePlayer.inventory.mainInventory, machine,
+                        recipe -> selectedRecipe = recipe)
                 : select(chain, held, source, fluids);
         if (materials.isEmpty()) {
             if (taking) PreparationClient.notice("no_batch");
             return;
         }
-        if (taking ? PreparationClient.pullRound(gui, materials)
+        if (taking ? PreparationClient.pullRound(gui, materials, selectedRecipe, held, source)
                 : Preparation.enabled && PreparationClient.pull(gui, materials)) {
             ItemPanels.bookmarkPanel.clearTooltips();
             return;
@@ -154,16 +157,17 @@ public final class CraftableMaterialPull {
 
     static ItemStackAmount selectRecipe(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
             MachineFluids fluids, String machine, ItemStack[] inventory) {
-        return select(chain, player, container, fluids, inventory, machine);
+        return select(chain, player, container, fluids, inventory, machine, null);
     }
 
     static ItemStackAmount select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
             MachineFluids fluids) {
-        return select(chain, player, container, fluids, null, null);
+        return select(chain, player, container, fluids, null, null, null);
     }
 
     private static ItemStackAmount select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
-            MachineFluids fluids, ItemStack[] inventory, String machine) {
+            MachineFluids fluids, ItemStack[] inventory, String machine,
+            java.util.function.Consumer<RecipeId> selected) {
         ItemStackAmount materials = new ItemStackAmount();
         if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
             return materials;
@@ -190,6 +194,7 @@ public final class CraftableMaterialPull {
                     stock.reserve(recipe, pending.get(recipe));
                 } else if ((machine == null || machine.equals(recipe.getHandlerName()))
                         && stock.fitRounds(recipe, pending.get(recipe), inventory)) {
+                    if (selected != null) selected.accept(recipe);
                     break;
                 }
             }

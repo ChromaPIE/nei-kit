@@ -64,6 +64,43 @@ public final class PreparationClient {
     private static Supplier<PullPriority> priority;
     private static final PreparationReadiness READINESS = new PreparationReadiness();
     private static long treeRevision;
+    private static PendingRecipe pendingRecipe;
+    private static RecipeId extracted;
+    private static List<ItemStack> extractedItems;
+
+    public static RecipeId extractedRecipe(ItemStackAmount carried) {
+        if (extracted != null && extractedItems.stream().noneMatch(carried::contains)) clearExtractedRecipe();
+        return extracted;
+    }
+
+    public static void clearExtractedRecipe() {
+        extracted = null;
+        extractedItems = null;
+    }
+
+    private static final class PendingRecipe {
+        final RecipeId recipe;
+        final List<ItemStack> requested;
+        final ItemStackAmount carried;
+        final ItemStackAmount staged;
+        final long sentVersion = version;
+        final long deadline = Minecraft.getSystemTime() + 10000;
+
+        PendingRecipe(RecipeId recipe, List<ItemStack> requested, ItemStackAmount carried, ItemStackAmount staged) {
+            this.recipe = recipe;
+            this.requested = requested;
+            this.carried = carried;
+            this.staged = staged;
+        }
+
+        boolean received(Minecraft mc) {
+            if (sentVersion == version) return false;
+            ItemStackAmount now = ItemStackAmount.of(Arrays.asList(mc.thePlayer.inventory.mainInventory));
+            ItemStackAmount remaining = new ItemStackAmount();
+            addStock(remaining);
+            return PreparationInventory.transferred(requested, carried, staged, now, remaining);
+        }
+    }
 
     private PreparationClient() {}
 
@@ -277,10 +314,13 @@ public final class PreparationClient {
                 gui.mc.thePlayer.inventory.mainInventory))) oversizedRequest(gui.mc);
     }
 
-    public static boolean pullRound(GuiContainer gui, ItemStackAmount requested) {
+    public static boolean pullRound(GuiContainer gui, ItemStackAmount requested, RecipeId recipe,
+            ItemStackAmount carried, ItemStackAmount staged) {
         if (!available() || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
         List<ItemStack> items = new ArrayList<>(requested.values());
-        if (!PreparationNetwork.Pull.sendRound(gui.inventorySlots.windowId, items)) oversizedRequest(gui.mc);
+        PendingRecipe transfer = new PendingRecipe(recipe, items, carried, staged);
+        if (PreparationNetwork.Pull.sendRound(gui.inventorySlots.windowId, items)) pendingRecipe = transfer;
+        else oversizedRequest(gui.mc);
         return true;
     }
 
@@ -378,7 +418,19 @@ public final class PreparationClient {
             if (event.phase != TickEvent.Phase.START) return;
             Minecraft mc = Minecraft.getMinecraft();
             NetworkManager connection = mc.thePlayer != null && available() ? remote : null;
-            if (subscribed == connection) return;
+            if (subscribed == connection) {
+                if (connection != null && pendingRecipe != null) {
+                    if (Minecraft.getSystemTime() > pendingRecipe.deadline) pendingRecipe = null;
+                    else if (pendingRecipe.received(mc)) {
+                        extracted = pendingRecipe.recipe;
+                        extractedItems = pendingRecipe.requested;
+                        pendingRecipe = null;
+                    }
+                }
+                return;
+            }
+            pendingRecipe = null;
+            clearExtractedRecipe();
             subscribed = connection;
             stock = EMPTY;
             incoming = null;
