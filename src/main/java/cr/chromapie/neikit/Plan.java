@@ -61,6 +61,10 @@ public final class Plan {
         this.blocked = Collections.unmodifiableList(blocked);
     }
 
+    Step focusedStep() {
+        return preview == null || displaySteps.isEmpty() ? null : displaySteps.get(0);
+    }
+
     static final class Step {
         final Status status;
         final long crafts;

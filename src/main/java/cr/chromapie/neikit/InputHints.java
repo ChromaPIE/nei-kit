@@ -177,10 +177,10 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     }
 
     static boolean matchesPreview(Plan plan, Iterable<List<Plan.Step>> matches) {
-        if (plan == null || plan.preview == null || plan.displaySteps.isEmpty()) return false;
+        if (plan == null || plan.focusedStep() == null) return false;
         // PlanSolver places the selected recipe first, even for shared inputs.
         for (List<Plan.Step> steps : matches) {
-            if (steps.contains(plan.displaySteps.get(0))) return true;
+            if (steps.contains(plan.focusedStep())) return true;
         }
         return false;
     }
@@ -192,14 +192,14 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
                 && mc.currentScreen instanceof GuiContainer && !(mc.currentScreen instanceof IGuiContainerOverlay)
                 ? (GuiContainer) mc.currentScreen : null;
         inventoryScreen = gui instanceof GuiInventory && Settings.hudEnabled
-                && plan.preview != null ? gui : null;
+                && plan.focusedStep() != null ? gui : null;
         if (backgroundScreen != null && backgroundScreen != mc.currentScreen) {
             backgrounds.clear();
             backgroundScreen = null;
         }
         if (inventoryScreen != null && Settings.inputHints && (inventoryPlan != plan || backgroundScreen == null)) {
             backgroundScreen = inventoryScreen;
-            Plan.Step step = plan.displaySteps.get(0);
+            Plan.Step step = plan.focusedStep();
             for (Object entry : gui.inventorySlots.inventorySlots) {
                 Slot slot = (Slot) entry;
                 ItemStack stack = slot.getStack();
@@ -387,13 +387,13 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
 
     @Override
     public void renderSlotOverlay(GuiContainer gui, Slot slot) {
-        if (window == null || gui != screen || gui != gui.mc.currentScreen || !Settings.inputHints) return;
-        List<Hint> hints = window.currentHints(slot);
-        if (hints == null) return;
-        drawFrame(slot.xDisplayPosition - 1, slot.yDisplayPosition - 1, hints);
+        if (!Settings.inputHints || gui != backgroundScreen || gui != gui.mc.currentScreen
+                || slot instanceof SlotCrafting || slot.getStack() == null) return;
+        List<Integer> colors = backgrounds.colors(slot.getStack(), 0);
+        if (!colors.isEmpty()) drawFrame(slot.xDisplayPosition - 1, slot.yDisplayPosition - 1, colors);
     }
 
-    private static void drawFrame(int x, int y, List<Hint> hints) {
+    private static void drawFrame(int x, int y, List<Integer> colors) {
         double phase = Minecraft.getSystemTime() % 2200L / 2200.0;
         double head = PERIMETER * (phase - 0.065 * Math.sin(phase * 2 * Math.PI));
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_COLOR_BUFFER_BIT);
@@ -406,7 +406,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
             Tessellator tess = Tessellator.instance;
             tess.startDrawingQuads();
             for (int i = 0; i < PERIMETER; i++) {
-                int color = hints.get(i * hints.size() / PERIMETER).color;
+                int color = colors.get(i * colors.size() / PERIMETER);
                 double behind = (head - i + PERIMETER) % PERIMETER;
                 double glow = Math.max(0, 1 - Math.min(behind / 15, (PERIMETER - behind) / 1.6));
                 glow *= glow;
@@ -459,7 +459,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
             int start = 16 * i / colors.size();
             int end = 16 * (i + 1) / colors.size();
             GuiDraw.drawRect(slot.xDisplayPosition + start, slot.yDisplayPosition, end - start, 16,
-                    0x78000000 | (colors.get(i) & 0xFFFFFF));
+                    0xAC000000 | (colors.get(i) & 0xFFFFFF));
         }
     }
 }

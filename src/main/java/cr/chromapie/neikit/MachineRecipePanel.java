@@ -3,6 +3,7 @@ package cr.chromapie.neikit;
 import java.awt.Rectangle;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.ItemStack;
@@ -28,6 +29,8 @@ public final class MachineRecipePanel extends Widget {
     private final RecipeId id;
     private final RecipeHandlerRef ref;
     private final RecipeWidget recipe;
+    static final int HEADER = 14;
+    private String machine;
     private float scale;
 
     private MachineRecipePanel(RecipeId id, RecipeHandlerRef ref) {
@@ -50,6 +53,8 @@ public final class MachineRecipePanel extends Widget {
             if (ref == null) return false;
             active = new MachineRecipePanel(plan.preview, ref);
         }
+        active.machine = plan.focusedStep().handler;
+        if (active.machine.isEmpty()) active.machine = active.ref.handler.getRecipeName();
         return active.recipe.w > 0 && active.recipe.h > 0;
     }
 
@@ -77,8 +82,8 @@ public final class MachineRecipePanel extends Widget {
                     free + columns * slot, usableHeight);
         }
         // Narrow screens keep every bookmark column. NEI repaginates above the preview.
-        int space = Math.min(usableHeight / 2, (int) Math.ceil(height * Math.min(1D, (double) bookmarks.width / width)));
-        if (space < slot || usableHeight - space - gap < 4 * slot) return null;
+        int space = Math.min(usableHeight / 2, HEADER + (int) Math.ceil(height * Math.min(1D, (double) bookmarks.width / width)));
+        if (space < slot + HEADER || usableHeight - space - gap < 4 * slot) return null;
         bookmarks.height = usableHeight - space - gap;
         return new Rectangle(bookmarks.x, bookmarks.y + bookmarks.height + gap, bookmarks.width, space);
     }
@@ -98,10 +103,10 @@ public final class MachineRecipePanel extends Widget {
     }
 
     private boolean fit(int left, int top, int width, int height) {
-        if (width <= 0 || height <= 0 || recipe.w <= 0 || recipe.h <= 0) return false;
-        scale = Math.min(1F, Math.min((float) width / recipe.w, (float) height / recipe.h));
+        if (width <= 0 || height <= HEADER || recipe.w <= 0 || recipe.h <= 0) return false;
+        scale = Math.min(1F, Math.min((float) width / recipe.w, (float) (height - HEADER) / recipe.h));
         w = (int) Math.ceil(recipe.w * scale);
-        h = (int) Math.ceil(recipe.h * scale);
+        h = HEADER + (int) Math.ceil(recipe.h * scale);
         x = left + (width - w) / 2;
         y = top + (height - h) / 2;
         return true;
@@ -125,9 +130,15 @@ public final class MachineRecipePanel extends Widget {
     }
 
     @Override
+    public java.util.List<String> handleTooltip(int mouseX, int mouseY, java.util.List<String> lines) {
+        if (contains(mouseX, mouseY) && mouseY < y + HEADER) lines.add(machine);
+        return lines;
+    }
+
+    @Override
     public ItemStack getStackMouseOver(int mouseX, int mouseY) {
-        return contains(mouseX, mouseY)
-                ? recipe.getStackMouseOver(local(mouseX, x, scale), local(mouseY, y, scale)) : null;
+        return contains(mouseX, mouseY) && mouseY >= y + HEADER
+                ? recipe.getStackMouseOver(local(mouseX, x, scale), local(mouseY, y + HEADER, scale)) : null;
     }
 
     @Override
@@ -135,11 +146,16 @@ public final class MachineRecipePanel extends Widget {
         GL11.glPushMatrix();
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         try {
-            Gui.drawRect(x, y, x + w, y + h, 0xFFCCCCCC);
-            GL11.glTranslatef(x, y, 0);
+            Gui.drawRect(x, y, x + w, y + HEADER, 0xF0161D2A);
+            FontRenderer font = Minecraft.getMinecraft().fontRenderer;
+            String title = HudOverlay.fit(font, machine, w - 4);
+            font.drawStringWithShadow(title, x + (w - font.getStringWidth(title)) / 2,
+                    y + (HEADER - font.FONT_HEIGHT) / 2, 0xFFE09A);
+            Gui.drawRect(x, y + HEADER, x + w, y + h, 0xFFCCCCCC);
+            GL11.glTranslatef(x, y + HEADER, 0);
             GL11.glScalef(scale, scale, 1);
             GuiHelper.useScissor(0, 0, recipe.w, recipe.h,
-                    () -> recipe.draw(local(mouseX, x, scale), local(mouseY, y, scale)));
+                    () -> recipe.draw(local(mouseX, x, scale), local(mouseY, y + HEADER, scale)));
         } finally {
             GL11.glPopAttrib();
             GL11.glPopMatrix();

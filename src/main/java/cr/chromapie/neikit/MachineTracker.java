@@ -36,8 +36,6 @@ final class MachineTracker {
     private final PlainMachineIndex plain = new PlainMachineIndex();
     private final Map<Block, List<RecipeMachines.Category>> byBlock = new HashMap<>();
     private final Map<String, List<Plan.Step>> byCategory = new LinkedHashMap<>();
-    private final Map<List<RecipeMachines.Category>, List<Plan.Step>> combinedSteps = new HashMap<>();
-    private final List<RecipeMachines.Category> matchingCategories = new ArrayList<>();
     private Set<Block> plainBlocks = Collections.emptySet();
     private Set<String> hiddenCategories = Collections.emptySet();
     private Set<String> fluidHandlers = Collections.emptySet();
@@ -48,7 +46,6 @@ final class MachineTracker {
     private List<Marker> candidates = Collections.emptyList();
     private List<Marker> distant = Collections.emptyList();
     private final Map<ChunkPosition, Marker> resolved = new HashMap<>();
-    private final Set<Plan.Step> blocked = new HashSet<>();
     private WorldClient world;
     private Plan plan;
     private int radius;
@@ -106,13 +103,11 @@ final class MachineTracker {
                 fluidHandlers = Collections.emptySet();
                 byCategory.clear();
                 byBlock.clear();
-                combinedSteps.clear();
                 plainBlocks = Collections.emptySet();
                 markers = Collections.emptyList();
                 inputMarkers = Collections.emptyList();
                 candidates = Collections.emptyList();
                 distant = Collections.emptyList();
-                blocked.clear();
                 resolved.clear();
                 plain.watch(null, Collections.emptySet());
             }
@@ -128,16 +123,11 @@ final class MachineTracker {
         if (stepsChanged) {
             Set<String> previousCategories = new HashSet<>(byCategory.keySet());
             byCategory.clear();
-            combinedSteps.clear();
-            blocked.clear();
-            blocked.addAll(current.blocked);
-            List<Plan.Step> allSteps = new ArrayList<>(current.steps);
-            allSteps.addAll(current.blocked);
-            for (Plan.Step step : allSteps) {
-                if (!hidden.contains(step.handlerId) && catalog.get(step.handlerId) != null) {
-                    byCategory.computeIfAbsent(step.handlerId, id -> new ArrayList<>()).add(step);
-                }
+            Plan.Step focus = current.focusedStep();
+            if (focus != null && !hidden.contains(focus.handlerId) && catalog.get(focus.handlerId) != null) {
+                byCategory.put(focus.handlerId, Collections.singletonList(focus));
             }
+            // Other handlers are probed for fluid availability only, never for markers.
             for (String handler : fluidHandlers) {
                 if (catalog.get(handler) != null) byCategory.putIfAbsent(handler, Collections.emptyList());
             }
@@ -280,9 +270,6 @@ final class MachineTracker {
         Map<ChunkPosition, Integer> inputs = new LinkedHashMap<>();
         for (Plan.Step step : source.allSteps) {
             MachineReadiness.Result local = MachineReadiness.evaluate(step, snapshot);
-            if (blocked.contains(step) && !local.status.ready()) {
-                continue;
-            }
             steps.add(step);
             statuses.add(local.status);
             local.routes.forEach((port, kinds) -> {
@@ -363,12 +350,12 @@ final class MachineTracker {
     private void addMarker(List<Marker> found, EntityPlayer player, Block block, ChunkPosition pos, TileEntity tile,
             List<RecipeMachines.Category> candidates) {
         ItemStack stack = RecipeMachines.pick(block, world, player, pos);
-        matchingCategories.clear();
+        List<Plan.Step> visible = Collections.emptyList();
         List<String> fluids = Collections.emptyList();
         for (RecipeMachines.Category category : candidates) {
             if (!category.matches(block, stack)) continue;
             if (favorites.allows(category.id, pos) && !byCategory.get(category.id).isEmpty()) {
-                matchingCategories.add(category);
+                visible = byCategory.get(category.id);
             }
             // Preparation and material pulls still use fluid stock in every compatible machine.
             if (fluidHandlers.contains(category.id)) {
@@ -376,38 +363,12 @@ final class MachineTracker {
                 fluids.add(category.id);
             }
         }
-        if (matchingCategories.isEmpty() && fluids.isEmpty()) return;
-        Marker marker = new Marker(pos, tile, stepsForMatches());
+        if (visible.isEmpty() && fluids.isEmpty()) return;
+        Marker marker = new Marker(pos, tile, visible);
         marker.fluidHandlers = fluids;
         found.add(marker);
     }
 
-    private List<Plan.Step> stepsForMatches() {
-        if (matchingCategories.isEmpty()) return Collections.emptyList();
-        if (matchingCategories.size() == 1) {
-            return byCategory.get(matchingCategories.get(0).id);
-        }
-        List<Plan.Step> steps = combinedSteps.get(matchingCategories);
-        if (steps == null) {
-            Set<String> ids = new HashSet<>();
-            for (RecipeMachines.Category category : matchingCategories) {
-                ids.add(category.id);
-            }
-            steps = new ArrayList<>();
-            for (Plan.Step step : plan.steps) {
-                if (ids.contains(step.handlerId)) {
-                    steps.add(step);
-                }
-            }
-            for (Plan.Step step : plan.blocked) {
-                if (ids.contains(step.handlerId)) {
-                    steps.add(step);
-                }
-            }
-            combinedSteps.put(new ArrayList<>(matchingCategories), steps);
-        }
-        return steps;
-    }
 
     private boolean nearby(EntityPlayer player, int x, int y, int z) {
         int range = radius + SEARCH_PAD;

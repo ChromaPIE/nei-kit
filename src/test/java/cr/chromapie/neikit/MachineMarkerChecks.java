@@ -459,6 +459,10 @@ public final class MachineMarkerChecks {
         Plan plan = solver.calculate(carried, empty, picked);
         check(picked.equals(plan.preview) && plan.displaySteps.get(0) == diamondStep(plan),
                 "An extraction focuses the exact recipe even when two recipes share an input");
+        check(plan.focusedStep() == diamondStep(plan), "Tracker and machine markers share the exact selected step");
+        check(solver.calculate(carried, empty, other).focusedStep().items.get(0).icon.getItem() == Items.stick,
+                "Changing focus switches steps even for the same machine type");
+        check(solver.calculate(empty, carried).focusedStep() == null, "No active recipe means no world markers");
         check(InputHints.inventoryPlan(null) == null, "Closing inventory hides its recipe preview");
         check(InputHints.matchesPreview(plan, Collections.singletonList(Collections.singletonList(diamondStep(plan)))),
                 "Matching machine shows the selected recipe");
@@ -497,6 +501,8 @@ public final class MachineMarkerChecks {
         preview = MachineRecipePanel.reserve(shelf, 310, 18, 166, 90);
         check(!preview.intersects(shelf) && shelf.width == 115 && shelf.height == 320,
                 "Existing left-side gap preserves bookmark size");
+        check(MachineRecipePanel.local(52, 30 + MachineRecipePanel.HEADER, 0.5F) == 16,
+                "Machine title offsets scaled recipe hover coordinates");
         InputHints.Backgrounds colors = new InputHints.Backgrounds();
         ItemStack stack = new ItemStack(net.minecraft.init.Blocks.planks, 8, 0);
         colors.colors(stack, 1);
