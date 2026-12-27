@@ -86,7 +86,7 @@ public final class ClientTracker {
 
     private void register() {
         GuiContainerManager.addDrawHandler(InputHints.INSTANCE);
-        GuiContainerManager.addInputHandler(InputHints.INSTANCE);
+        if (Preparation.enabled) InputHints.INSTANCE.registerSortKey();
         FMLCommonHandler.instance().bus().register(this);
         FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);

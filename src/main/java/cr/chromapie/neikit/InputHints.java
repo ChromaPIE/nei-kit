@@ -13,12 +13,10 @@ import java.util.stream.Stream;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.GuiButton;
-import codechicken.nei.guihook.IContainerInputHandler;
-import cpw.mods.fml.relauncher.ReflectionHelper;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
+import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.Container;
@@ -30,12 +28,15 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkPosition;
 import net.minecraftforge.fluids.IFluidHandler;
 
+import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import codechicken.lib.gui.GuiDraw;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.guihook.IContainerDrawHandler;
+import codechicken.nei.guihook.IContainerInputHandler;
+import cpw.mods.fml.client.registry.ClientRegistry;
 import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineSnapshot.Port;
@@ -60,34 +61,29 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         }
     }
     private GuiContainer screen;
-    private GuiButton sortButton;
+    private KeyBinding sortKey;
+
+    void registerSortKey() {
+        sortKey = new KeyBinding("neikit.preparation.sort", Keyboard.KEY_NONE, "key.categories.neikit");
+        ClientRegistry.registerKeyBinding(sortKey);
+        GuiContainerManager.addInputHandler(this);
+    }
 
     @Override
-    public void postRenderObjects(GuiContainer gui, int mouseX, int mouseY) {
-        sortButton = null;
-        if (screen == null || screen != gui || window == null || window.matching.isEmpty()
-                || !Preparation.enabled || !PreparationClient.available()) return;
-        int x = Integer.MAX_VALUE;
-        int y = Integer.MAX_VALUE;
-        for (Slot slot : window.slots) {
-            if (!slot.isSlotInInventory(screen.mc.thePlayer.inventory, slot.getSlotIndex()) || slot.getSlotIndex() < 9
-                    || slot.getSlotIndex() >= 36 || slot.xDisplayPosition < 0 || slot.yDisplayPosition < 0) continue;
-            x = Math.min(x, slot.xDisplayPosition);
-            y = Math.min(y, slot.yDisplayPosition);
-        }
-        if (x == Integer.MAX_VALUE) return;
-        int left = ReflectionHelper.<Integer, GuiContainer>getPrivateValue(GuiContainer.class, screen,
-                "guiLeft", "field_147003_i") + x + 102;
-        int top = ReflectionHelper.<Integer, GuiContainer>getPrivateValue(GuiContainer.class, screen,
-                "guiTop", "field_147009_r") + y - 16;
-        sortButton = new GuiButton(0, left, top, 58, 14, I18n.format("neikit.preparation.sort"));
-        sortButton.drawButton(screen.mc, mouseX, mouseY);
+    public boolean keyTyped(GuiContainer gui, char key, int code) {
+        return code > 0 && code == sortKey.getKeyCode() && !Keyboard.isRepeatEvent() && sort(gui);
     }
 
     @Override
     public boolean mouseClicked(GuiContainer gui, int x, int y, int button) {
-        if (screen == null || gui != screen || sortButton == null || window == null || window.matching.isEmpty()
-                || button != 0 || !sortButton.mousePressed(gui.mc, x, y)) return false;
+        return button >= 0 && sortKey.getKeyCode() < 0 && button - 100 == sortKey.getKeyCode() && sort(gui);
+    }
+
+    private boolean sort(GuiContainer gui) {
+        if (screen == null || gui != screen || gui.mc.currentScreen != gui || window == null
+                || window.matching.isEmpty() || !PreparationClient.available()
+                || gui.mc.thePlayer == null || gui.mc.thePlayer.openContainer != window.container
+                || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
         Minecraft mc = gui.mc;
         List<Plan.Step> steps = window.matching.values().stream().flatMap(List::stream)
                 .distinct().collect(Collectors.toList());
@@ -128,7 +124,6 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         if (screen != gui || gui != null && window != null && window.container != gui.inventorySlots) {
             screen = gui;
             window = null;
-            sortButton = null;
             if (gui != null) {
                 TileEntity tile = MachineWindow.tile(gui.inventorySlots);
                 if (tile != null || gui.inventorySlots instanceof ContainerWorkbench) {
@@ -341,7 +336,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
 
     @Override public void onPreDraw(GuiContainer gui) {}
     @Override public void renderObjects(GuiContainer gui, int x, int y) {}
-    @Override public boolean keyTyped(GuiContainer gui, char key, int code) { return false; }
+    @Override public void postRenderObjects(GuiContainer gui, int x, int y) {}
     @Override public void onKeyTyped(GuiContainer gui, char key, int code) {}
     @Override public boolean lastKeyTyped(GuiContainer gui, char key, int code) { return false; }
     @Override public void onMouseClicked(GuiContainer gui, int x, int y, int button) {}
