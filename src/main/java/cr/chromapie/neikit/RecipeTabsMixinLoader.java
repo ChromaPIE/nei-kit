@@ -26,6 +26,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("BookmarkPullMixin");
             mixins.add("HotkeyEventMixin");
             mixins.add("InputTooltipMixin");
+            mixins.add("HudBadgeMixin");
             if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
                 mixins.add("ChromaticTooltipMixin");
             }
