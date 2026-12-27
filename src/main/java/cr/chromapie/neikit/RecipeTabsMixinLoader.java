@@ -29,6 +29,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
             mixins.add("AutoCraftingMixin");
+            mixins.add("RecipeFocusMixin");
             mixins.add("BookmarkGridMixin");
             mixins.add("HotkeyEventMixin");
             mixins.add("InputTooltipMixin");

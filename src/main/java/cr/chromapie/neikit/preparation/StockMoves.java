@@ -28,6 +28,14 @@ public final class StockMoves {
         return Math.min(64, stack.getMaxStackSize());
     }
 
+    public static boolean fits(ItemStack[] inventory, Iterable<ItemStack> materials) {
+        ItemStack[] snapshot = inventory.clone();
+        for (ItemStack stack : materials) {
+            if (!storeInPlayer(snapshot, stack, 64)) return false;
+        }
+        return true;
+    }
+
     static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
         int count = 0;
         int limit = Math.min(inventoryLimit, limit(stack));
@@ -45,6 +53,19 @@ public final class StockMoves {
 
     static int playerRoom(InventoryPlayer inventory, ItemStack stack) {
         return playerRoom(inventory.mainInventory, stack, inventory.getInventoryStackLimit());
+    }
+
+    static boolean reorder(ItemStack[] inventory, int[] order, ItemStack[] expected) {
+        boolean[] used = new boolean[27];
+        for (int i = 0; i < order.length; i++) {
+            int source = order[i];
+            if (source < 0 || source >= used.length || used[source]
+                    || !ItemStack.areItemStacksEqual(inventory[9 + i], expected[i])) return false;
+            used[source] = true;
+        }
+        ItemStack[] snapshot = inventory.clone();
+        for (int i = 0; i < order.length; i++) inventory[9 + i] = snapshot[9 + order[i]];
+        return true;
     }
 
     /** Inserts into a snapshot without mutating any of the stack objects shared with the real inventory. */

@@ -145,17 +145,32 @@ public final class TransferOverlay implements IOverlayHandler {
         return !current.isEmpty() && current.get(0).screen == gui;
     }
 
+    private boolean matchesMap(GTNEIDefaultHandler handler) {
+        RecipeMap<?> map = snapshot.recipeMap == null ? null : RecipeMap.ALL_RECIPE_MAPS.get(snapshot.recipeMap);
+        if (map == null) return false;
+        String overlay = handler.getOverlayIdentifier();
+        return map == handler.getRecipeMap()
+                || overlay != null && overlay.equals(map.getFrontend().getUIProperties().neiTransferRectId);
+    }
+
+    public static boolean matches(ChunkPosition controller, IRecipeHandler handler) {
+        List<TransferOverlay> current = targets;
+        if (current.isEmpty() || !(handler instanceof GTNEIDefaultHandler)) return true;
+        for (TransferOverlay target : current) {
+            if (target.controller.equals(controller)) {
+                return target.matchesMap((GTNEIDefaultHandler) handler)
+                        || target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName());
+            }
+        }
+        return false;
+    }
+
     public static TransferOverlay forRecipe(GuiContainer gui, TemplateRecipeHandler handler) {
         if (!active(gui)) return null;
         TransferOverlay compatible = null;
         for (TransferOverlay target : targets) {
             if (target.screen != gui) continue;
-            RecipeMap<?> map = target.snapshot.recipeMap == null ? null : RecipeMap.ALL_RECIPE_MAPS.get(target.snapshot.recipeMap);
-            if (map != null) {
-                String overlay = handler.getOverlayIdentifier();
-                if (map == ((GTNEIDefaultHandler) handler).getRecipeMap()
-                        || overlay != null && overlay.equals(map.getFrontend().getUIProperties().neiTransferRectId)) return target;
-            }
+            if (target.matchesMap((GTNEIDefaultHandler) handler)) return target;
             if (compatible == null && !target.categories.isEmpty()
                     && target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName())) compatible = target;
         }

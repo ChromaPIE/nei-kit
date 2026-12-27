@@ -25,10 +25,16 @@ final class PreparationLayout {
 
     static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
             Map<Integer, Map<RecipeId, Long>> fluidUses) {
+        return build(stock, capacity, ingredients, taken, fluidUses, null);
+    }
+
+    static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
+            Map<Integer, Map<RecipeId, Long>> fluidUses, String machine) {
         Map<RecipeId, List<Cell>> groups = new LinkedHashMap<>();
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
             if (input.recipeId == null || input.getMultiplier() <= 0) continue;
+            if (machine != null && !machine.equals(input.recipeId.getHandlerName())) continue;
             groups.computeIfAbsent(input.recipeId, key -> new ArrayList<>());
             if (StackInfo.isFluidDisplayItem(input.itemStack)) continue;
             Ingredient ingredient = new Ingredient(input);
@@ -38,10 +44,11 @@ final class PreparationLayout {
         }
         for (Credit credit : taken) {
             BookmarkItem stored = BookmarkItem.of(-1, credit.stack);
-            allocate(stored, credit.stack.stackSize, variants.get(variant(stored)), credit.recipe, null);
+            allocate(stored, credit.stack.stackSize, variants.get(variant(stored)), credit.recipe, null, false);
         }
 
         List<Cell> loose = new ArrayList<>();
+        Map<String, Integer> available = new HashMap<>();
         for (int source = 0; source < stock.length; source++) {
             ItemStack stack = stock[source];
             if (stack == null) continue;
@@ -50,6 +57,8 @@ final class PreparationLayout {
             if (uses != null || !variants.isEmpty()) {
                 BookmarkItem stored = BookmarkItem.of(-1, stack);
                 String variant = variant(stored);
+                String key = materialKey(stored, variant);
+                if (machine != null) available.merge(key, amount, Integer::sum);
                 if (uses != null) {
                     for (Map.Entry<RecipeId, Long> use : uses.entrySet()) {
                         List<Cell> group = groups.get(use.getKey());
@@ -61,19 +70,33 @@ final class PreparationLayout {
                     if (amount == 0) continue;
                 }
                 Map<RecipeId, Integer> portions = new LinkedHashMap<>();
-                amount = allocate(stored, amount, variants.get(variant), null, portions);
+                List<Ingredient> matching = variants.get(variant);
+                amount = allocate(stored, amount, matching, null, portions, machine == null);
                 for (Map.Entry<RecipeId, Integer> portion : portions.entrySet()) {
-                    groups.get(portion.getKey()).add(new Cell(source, stack, portion.getValue(), portion.getKey(),
-                            materialKey(stored, variant)));
+                    Cell cell = new Cell(source, stack, portion.getValue(), portion.getKey(), key);
+                    if (machine != null) {
+                        for (Ingredient input : matching) {
+                            if (cell.recipe.equals(input.item.recipeId)
+                                    && MaterialChain.acceptsContainer(input.item, stack)) {
+                                cell.required += input.item.emptyFactor() ? 1 : input.item.getStackSize();
+                            }
+                        }
+                    }
+                    groups.get(cell.recipe).add(cell);
                 }
             }
-            if (amount > 0) loose.add(new Cell(source, stack, amount, null, null));
+            if (amount > 0 && machine == null) loose.add(new Cell(source, stack, amount, null, null));
         }
 
         List<Cell> cells = new ArrayList<>();
         for (List<Cell> group : groups.values()) cells.addAll(group);
-        cells.addAll(loose);
-        while (cells.size() < capacity) cells.add(Cell.EMPTY);
+        if (machine != null) {
+            for (Cell cell : cells) cell.available = available.getOrDefault(cell.variant, 0);
+        }
+        if (machine == null) {
+            cells.addAll(loose);
+            while (cells.size() < capacity) cells.add(Cell.EMPTY);
+        }
         List<Cell[]> pages = new ArrayList<>();
         for (int start = 0; start < cells.size() || start == 0; start += PreparationStock.PAGE_SIZE) {
             Cell[] page = new Cell[PreparationStock.PAGE_SIZE];
@@ -104,7 +127,7 @@ final class PreparationLayout {
     }
 
     private static int allocate(BookmarkItem stored, int amount, List<Ingredient> matching, RecipeId onlyRecipe,
-            Map<RecipeId, Integer> portions) {
+            Map<RecipeId, Integer> portions, boolean includeSurplus) {
         if (matching == null) return amount;
         int units = stored.fluidCellAmount;
         RecipeId matchingRecipe = null;
@@ -121,7 +144,7 @@ final class PreparationLayout {
             amount -= used;
             if (amount == 0) return 0;
         }
-        if (portions != null && matchingRecipe != null && !shared) {
+        if (includeSurplus && matchingRecipe != null && !shared) {
             portions.merge(matchingRecipe, amount, Integer::sum);
             return 0;
         }
@@ -133,6 +156,8 @@ final class PreparationLayout {
         final int source;
         final ItemStack stack;
         int amount;
+        long required;
+        int available;
         final RecipeId recipe;
         final String variant;
         final long fluidUse;

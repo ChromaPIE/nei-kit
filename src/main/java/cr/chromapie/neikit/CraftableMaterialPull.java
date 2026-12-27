@@ -37,6 +37,7 @@ import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.relauncher.ReflectionHelper;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
+import cr.chromapie.neikit.preparation.StockMoves;
 
 public final class CraftableMaterialPull {
     private static CraftableMaterialPull pending;
@@ -46,9 +47,13 @@ public final class CraftableMaterialPull {
     private final int groupId;
     private final BookmarkGroup group;
     private final MaterialChain chain;
+    private final String machine;
+    private final boolean single;
 
-    private CraftableMaterialPull(BookmarkGrid grid, int groupId, GuiContainer gui) {
+    private CraftableMaterialPull(BookmarkGrid grid, int groupId, GuiContainer gui, boolean single) {
         this.gui = gui;
+        this.single = single;
+        machine = Preparation.enabled ? PreparationClient.machineFilter(gui) : null;
         screen = gui.mc.currentScreen;
         this.grid = grid;
         this.groupId = groupId;
@@ -63,7 +68,11 @@ public final class CraftableMaterialPull {
     }
 
     public static void pull(BookmarkGrid grid, int groupId, GuiContainer gui) {
-        pending = new CraftableMaterialPull(grid, groupId, gui);
+        pull(grid, groupId, gui, false);
+    }
+
+    public static void pull(BookmarkGrid grid, int groupId, GuiContainer gui, boolean single) {
+        pending = new CraftableMaterialPull(grid, groupId, gui, single);
         if (pending.chain.fluidHandlers().isEmpty()) finish(MachineFluids.EMPTY, false);
     }
 
@@ -102,9 +111,16 @@ public final class CraftableMaterialPull {
                 source.addAll(handler.getStorageStacks(gui));
             }
         }
-        ItemStackAmount materials = select(chain, held, source, fluids);
-        if (materials.isEmpty()) return;
-        if (Preparation.enabled && PreparationClient.pull(gui, materials)) {
+        Batch selection = select(chain, held, source, fluids, machine,
+                taking && single ? gui.mc.thePlayer.inventory.mainInventory : null);
+        ItemStackAmount materials = selection.materials;
+        if (materials.isEmpty()) {
+            if (taking) PreparationClient.notice("no_batch");
+            return;
+        }
+        boolean sent = taking && single ? PreparationClient.pullBatch(gui, selection)
+                : Preparation.enabled && PreparationClient.pull(gui, materials);
+        if (sent) {
             ItemPanels.bookmarkPanel.clearTooltips();
             return;
         }
@@ -142,11 +158,27 @@ public final class CraftableMaterialPull {
         }
     }
 
+    public static final class Batch {
+        public final RecipeId recipe;
+        public final long crafts;
+        public final ItemStackAmount materials;
+
+        Batch(RecipeId recipe, long crafts, ItemStackAmount materials) {
+            this.recipe = recipe;
+            this.crafts = crafts;
+            this.materials = materials;
+        }
+    }
+
     static ItemStackAmount select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
             MachineFluids fluids) {
-        ItemStackAmount materials = new ItemStackAmount();
+        return select(chain, player, container, fluids, null, null).materials;
+    }
+
+    static Batch select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
+            MachineFluids fluids, String machine, ItemStack[] inventory) {
         if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
-            return materials;
+            return new Batch(null, 0, new ItemStackAmount());
         }
         List<ItemStack> sources = container.values();
         if (!chain.fluidHandlers().isEmpty()) sources.sort(Comparator.comparingInt(CraftableMaterialPull::fluidAmount));
@@ -168,18 +200,16 @@ public final class CraftableMaterialPull {
         StackInfo.pauseItemDamageSound(true);
         try {
             for (RecipeId recipe : order) {
-                stock.reserve(recipe, pending.get(recipe));
+                if (machine != null && !machine.equals(recipe.getHandlerName())) continue;
+                long crafts = stock.reserve(recipe, pending.get(recipe), inventory);
+                if (inventory != null && crafts > 0) {
+                    return new Batch(recipe, crafts, stock.materials(stock.reserved));
+                }
             }
         } finally {
             StackInfo.pauseItemDamageSound(false);
         }
-        for (BookmarkItem item : chain.initialItems) {
-            long amount = stock.reserved.amounts.getOrDefault(item, 0L);
-            if (item.groupId != MaterialChain.ON_HAND && amount > 0) {
-                materials.add(item.getItemStack(amount));
-            }
-        }
-        return materials;
+        return new Batch(null, 0, stock.materials(stock.reserved));
     }
 
     private static int fluidAmount(ItemStack stack) {
@@ -202,35 +232,76 @@ public final class CraftableMaterialPull {
         order.add(recipe);
     }
 
-    private static final class PhysicalStock extends MaterialChain {
+    static final class PhysicalStock extends MaterialChain {
         private Reservation reserved = new Reservation(Collections.emptyMap(), Collections.emptyList(), Collections.emptyList());
         private boolean missing;
+        private Match evaluating;
 
         PhysicalStock(MaterialChain chain) {
             super(chain);
         }
 
-        void reserve(RecipeId recipe, long crafts) {
-            // Probe complete batches against the same stock before committing a reservation.
-            Reservation full = tryReserve(recipe, crafts);
-            if (full != null) {
-                reserved = full;
-                return;
+        PhysicalStock(ItemStackAmount inventory, Map<RecipeId, List<BookmarkItem>> inputs) {
+            super(Collections.emptyList(), Collections.emptySet());
+            countStock(inventory, Collections.emptyList(), MachineFluids.EMPTY);
+            ingredientsByRecipe.putAll(inputs);
+        }
+
+        static final class Match {
+            boolean complete;
+            int kinds;
+            final List<Double> ratios = new ArrayList<>();
+
+            double score(long planned) {
+                int matched = ratios.size();
+                if (matched == 0) return 0;
+                // Compare every input against the same number of whole crafts.
+                double rounds = complete ? Math.max(1, Math.min(planned, Math.floor(Collections.min(ratios)))) : 1;
+                double quantities = 0;
+                for (double ratio : ratios) quantities += Math.min(ratio, rounds) / Math.max(ratio, rounds);
+                return (matched + quantities) * matched / kinds;
             }
-            Reservation best = reserved;
+        }
+
+        Match match(RecipeId recipe) {
+            Match result = new Match();
+            evaluating = result;
+            try {
+                result.complete = !inputs(recipe).isEmpty() && tryReserve(recipe, 1) != null;
+                return result;
+            } finally {
+                evaluating = null;
+            }
+        }
+
+        private ItemStackAmount materials(Reservation reservation) {
+            ItemStackAmount result = new ItemStackAmount();
+            for (BookmarkItem item : initialItems) {
+                long amount = reservation.amounts.getOrDefault(item, 0L);
+                if (item.groupId != MaterialChain.ON_HAND && amount > 0) result.add(item.getItemStack(amount));
+            }
+            return result;
+        }
+
+        long reserve(RecipeId recipe, long crafts, ItemStack[] inventory) {
+            // Aggregate pulls keep earlier reservations. Single pulls also check backpack space.
+            Reservation best = null;
             long low = 0;
             long high = crafts;
-            while (high - low > 1) {
-                long count = low + (high - low) / 2;
+            long count = crafts;
+            while (low < high) {
                 Reservation attempt = tryReserve(recipe, count);
-                if (attempt == null) {
-                    high = count;
+                if (attempt == null || inventory != null && !StockMoves.fits(inventory, materials(attempt).values())) {
+                    high = count - 1;
                 } else {
                     low = count;
                     best = attempt;
                 }
+                count = high - (high - low) / 2;
             }
+            if (best == null || inventory != null && materials(best).isEmpty()) return 0;
             reserved = best;
+            return low;
         }
 
         private Reservation tryReserve(RecipeId recipe, long crafts) {
@@ -250,7 +321,7 @@ public final class CraftableMaterialPull {
 
         @Override
         protected void calculateSuitableRecipe(BookmarkItem input, long crafts, List<RecipeId> visited) {
-            if (!missing) super.calculateSuitableRecipe(input, crafts, visited);
+            if (!missing || evaluating != null) super.calculateSuitableRecipe(input, crafts, visited);
         }
 
         @Override
@@ -261,7 +332,17 @@ public final class CraftableMaterialPull {
         @Override
         protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
                 long containers, long inventory, long outstanding, long produced) {
-            missing = outstanding > 0;
+            missing |= outstanding > 0;
+            if (evaluating == null || requested <= 0) return;
+            evaluating.kinds++;
+            long held = requested - outstanding;
+            if (held <= 0) return;
+            for (BookmarkItem item : initialItems) {
+                if (item.containsItems(ingredient)) {
+                    held += Math.max(0L, item.getAmount() - requiredAmount.getOrDefault(item, 0L));
+                }
+            }
+            evaluating.ratios.add((double) held / requested);
         }
     }
 

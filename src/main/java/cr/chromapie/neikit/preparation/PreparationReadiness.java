@@ -23,6 +23,7 @@ import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.CraftableMaterialPull;
 import cr.chromapie.neikit.MachineFluids;
 import cr.chromapie.neikit.MaterialChain;
+import cr.chromapie.neikit.Plan;
 
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
@@ -42,6 +43,7 @@ final class PreparationReadiness {
     void update(PreparationContainer current, BookmarkGrid grid, int groupId, long treeRevision, MachineFluids fluids) {
         BookmarkGroup active = grid == null ? null : grid.getGroup(groupId);
         if (active == null || active.crafting == null) {
+            if (group != null) PreparationClient.resetBatches();
             container = null;
             this.grid = null;
             group = null;
@@ -62,6 +64,7 @@ final class PreparationReadiness {
             }
             if (grid != this.grid || groupId != this.groupId || active != group
                     || !sameIngredients(updated)) {
+                PreparationClient.resetBatches();
                 ingredients = updated;
                 taken.clear();
             }
@@ -132,9 +135,9 @@ final class PreparationReadiness {
         return container == null ? Collections.emptySet() : demand.fluidHandlers();
     }
 
-    void takeCraftable(PreparationContainer current, PreparationScreen screen) {
+    void takeCraftable(PreparationContainer current, PreparationScreen screen, boolean single) {
         if (container == current && grid != null && grid.getGroup(groupId) == group && group.crafting != null) {
-            CraftableMaterialPull.pull(grid, groupId, screen);
+            CraftableMaterialPull.pull(grid, groupId, screen, single);
         }
     }
 
@@ -143,12 +146,14 @@ final class PreparationReadiness {
     static final class Step {
         final RecipeId recipe;
         final ItemStack result;
+        final int background;
         private final Map<String, Step> producers = new HashMap<>();
         private final Map<String, Long> shortages = new HashMap<>();
         private boolean shortOfMaterials;
 
-        Step(RecipeId recipe, ItemStack output) {
+        Step(RecipeId recipe, ItemStack output, int color) {
             this.recipe = recipe;
+            background = 0x90000000 | (color & 0xFFFFFF);
             ItemStack primary = recipe.getResult();
             result = StockMoves.copyWithCount(primary == null ? output : primary, 1);
         }
@@ -192,9 +197,10 @@ final class PreparationReadiness {
 
         Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes) {
             super(chain, collapsedRecipes);
+            Map<RecipeId, Integer> colors = Plan.recipeColors(recipeResults);
             for (BookmarkItem output : recipeResults) {
                 if (!output.emptyFactor()) {
-                    steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack));
+                    steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack, colors.get(recipe)));
                 }
             }
             // Keep the tree's producer links even when stock covers an entire intermediate step.

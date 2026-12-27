@@ -5,12 +5,16 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.ShapedRecipes;
@@ -36,15 +40,40 @@ import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
 import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Step;
+import ganymedes01.etfuturum.inventory.ContainerChestGeneric;
 
 public final class PreparationLayoutChecks {
     private static int checks;
 
     private PreparationLayoutChecks() {}
 
+    private static void checkBarrel() {
+        Container barrel = new ContainerChestGeneric();
+        check(PreparationSources.supports(barrel, "codechicken.nei.DefaultBookmarkContainerHandler"),
+                "NEI default barrel pulls route through preparation");
+        check(!PreparationSources.supports(barrel, "unknown"), "Unknown barrel handlers retain their own routing");
+        Predicate<Slot> storage = PreparationSources.storageSlots(barrel);
+        InventoryBasic contents = new InventoryBasic("barrel", false, 27);
+        check(storage != null && storage.test(new Slot(contents, 0, 0, 0)),
+                "The server can extract barrel storage slots");
+        check(!storage.test(new Slot(new InventoryPlayer(null), 0, 0, 0)),
+                "Barrel pulls never extract player slots");
+    }
+
     public static void run() {
+        checkBarrel();
+        checkReorder();
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
+        ItemStack[] staged = {iron, coal};
+        check(!PreparationStock.planBatch(staged.clone(), new ItemStack[1], 64, Arrays.asList(iron, coal))
+                && staged[0] == iron && iron.stackSize == 1, "A full backpack leaves both real stacks intact");
+        check(!PreparationStock.planBatch(staged.clone(), new ItemStack[2], 64, Arrays.asList(iron, iron)),
+                "Overlapping requests cannot spend staged items twice");
+        ItemStack[] bag = new ItemStack[2];
+        check(PreparationStock.planBatch(staged, bag, 64, Arrays.asList(iron, coal))
+                && staged[0] == null && staged[1] == null && StockMoves.sameItem(bag[0], iron)
+                && StockMoves.sameItem(bag[1], coal), "A complete batch moves both inputs");
         ItemStack[] inventory = new ItemStack[37];
         Arrays.fill(inventory, 0, 36, coal);
         check(StockMoves.playerRoom(inventory, iron, 64) == 0
@@ -76,6 +105,27 @@ public final class PreparationLayoutChecks {
                 "A recipe continues across the end of the row");
         check(page[11].source == 0 && page[12].source == 1 && page[12].amount == 1 && page[12].recipe == null,
                 "Unassigned stock follows the recipe groups");
+
+        Cell[] filtered = PreparationLayout.build(stored, 27, ingredients, Collections.emptyList(),
+                Collections.emptyMap(), first.getHandlerName()).get(0);
+        check(filtered[0].amount == 4 && filtered[1].amount == 7 && filtered[11] == null,
+                "Machine filtering retains assigned shares and hides loose stock");
+
+        RecipeId press = RecipeId.of(new ItemStack(Items.minecart), "press", Arrays.asList(iron, coal));
+        List<BookmarkItem> mixed = Arrays.asList(ingredient(first, iron, 4), ingredient(press, iron, 7),
+                ingredient(press, coal, 9));
+        stored[1] = StockMoves.copyWithCount(iron, 11);
+        Cell[] pressPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "press").get(0);
+        check(press.equals(pressPage[0].recipe) && pressPage[0].source == 1 && pressPage[1].source == 2
+                && pressPage[10] == null, "Filtering before allocation exposes shared inputs to the selected machine");
+        check(pressPage[0].amount == 7 && pressPage[0].required == 7 && pressPage[0].available == 11,
+                "The selected recipe shows only its share alongside total stock");
+        Cell[] craftingPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "crafting").get(0);
+        check(first.equals(craftingPage[0].recipe) && craftingPage[0].amount == 4
+                && craftingPage[0].available == 11 && craftingPage[1] == null,
+                "Switching machines hides inputs unique to the previous machine");
 
         stored[1] = StockMoves.copyWithCount(iron, 8);
         page = PreparationLayout.build(stored, 27, ingredients,
@@ -112,6 +162,23 @@ public final class PreparationLayoutChecks {
         checkSharedIntermediate();
         checkFluidContainers();
         System.out.println(checks + " preparation checks passed");
+    }
+
+    private static void checkReorder() {
+        ItemStack[] bag = new ItemStack[37];
+        ItemStack iron = new ItemStack(Items.iron_ingot);
+        ItemStack coal = new ItemStack(Items.coal);
+        bag[0] = bag[35] = iron;
+        bag[9] = bag[36] = coal;
+        int[] order = new int[27];
+        for (int i = 0; i < order.length; i++) order[i] = 26 - i;
+        ItemStack[] expected = Arrays.copyOfRange(bag, 9, 36);
+        check(StockMoves.reorder(bag, order, expected) && bag[9] == iron && bag[35] == coal
+                && bag[0] == iron && bag[36] == coal, "Sorting is confined to the 27 backpack slots");
+        check(!StockMoves.reorder(bag, order, expected) && bag[9] == iron, "Stale sort requests are rejected");
+        order[26] = order[0];
+        check(!StockMoves.reorder(bag, order, Arrays.copyOfRange(bag, 9, 36)) && bag[9] == iron,
+                "Duplicate sort indices leave the backpack intact");
     }
 
     private static void checkChainInventory() {

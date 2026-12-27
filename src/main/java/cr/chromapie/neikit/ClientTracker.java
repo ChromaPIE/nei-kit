@@ -22,10 +22,12 @@ import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 
+import codechicken.nei.ItemPanels;
 import codechicken.nei.NEIClientConfig;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
+import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import codechicken.nei.config.ConfigSet;
 import codechicken.nei.guihook.GuiContainerManager;
@@ -85,6 +87,7 @@ public final class ClientTracker {
 
     private void register() {
         GuiContainerManager.addDrawHandler(InputHints.INSTANCE);
+        if (Preparation.enabled) InputHints.INSTANCE.registerSortKey();
         FMLCommonHandler.instance().bus().register(this);
         FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
@@ -111,6 +114,9 @@ public final class ClientTracker {
                 BookmarkGroup group = grid.getGroup(groupId);
                 if (group != null && (reopening || selection == null || selection.grid != grid || selection.group != group
                         || selection.groupId != groupId || selection.world != NEIClientConfig.world)) {
+                    if (Preparation.enabled && selection != null && selection.group != group) {
+                        PreparationClient.resetBatches();
+                    }
                     selection = new Selection(grid, groupId, group, NEIClientConfig.world);
                 }
                 ticksUntilRefresh = 0;
@@ -122,6 +128,7 @@ public final class ClientTracker {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onGuiOpen(GuiOpenEvent event) {
+        if (event.gui != Minecraft.getMinecraft().currentScreen) InputHints.INSTANCE.closeScreen();
         openingTree = event.gui instanceof GuiCraftingTree && event.gui != Minecraft.getMinecraft().currentScreen
                 ? (GuiCraftingTree) event.gui : null;
     }
@@ -184,7 +191,7 @@ public final class ClientTracker {
         recipeTabs.tick(language.getLanguageCode());
         refreshOpenTree(mc);
         refreshPlan(mc, language.getLanguageCode());
-        InputHints.INSTANCE.update(mc, selection == null || plan.state != Plan.State.ACTIVE
+        Plan shown = InputHints.INSTANCE.update(mc, selection == null || plan.state != Plan.State.ACTIVE
                 ? Plan.NO_TREE : selection.tracker.current(), machines.catalog, machineProbe);
         Set<String> preparationHandlers = Collections.emptySet();
         if (Preparation.enabled) {
@@ -195,7 +202,7 @@ public final class ClientTracker {
             preparationHandlers = PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
                     selection == null ? -1 : selection.groupId, machines.fluids);
         }
-        lan.publish(plan, language);
+        lan.publish(shown.state == Plan.State.ACTIVE ? shown : plan, language);
         machines.tick(mc, plan, preparationHandlers, CraftableMaterialPull.fluidHandlers());
         CraftableMaterialPull.finish(machines.fluids, machines.awaitingFluids);
     }
@@ -215,6 +222,28 @@ public final class ClientTracker {
         }
     }
 
+    // Opening preparation directly after joining does not fire the crafting-tree GUI event.
+    private void restorePreparationTree() {
+        if (NEIClientConfig.world == null || ItemPanels.bookmarkPanel == null) return;
+        BookmarkGrid grid = ItemPanels.bookmarkPanel.getGrid();
+        if (grid == null) return;
+        int candidate = -1;
+        for (int i = 0; i < grid.size(); i++) {
+            BookmarkItem item = grid.getBookmarkItem(i);
+            if (item.recipeId == null || item.type != BookmarkItem.BookmarkItemType.RESULT) continue;
+            int id = item.groupId;
+            if (id == candidate) continue;
+            BookmarkGroup group = grid.getGroup(id);
+            if (group == null || group.crafting == null) continue;
+            if (candidate != -1) return;
+            candidate = id;
+        }
+        if (candidate != -1) {
+            selection = new Selection(grid, candidate, grid.getGroup(candidate), NEIClientConfig.world);
+            ticksUntilRefresh = 0;
+        }
+    }
+
     private void refreshPlan(Minecraft mc, String language) {
         if (mc.theWorld == null || mc.thePlayer == null) {
             selection = null;
@@ -229,6 +258,15 @@ public final class ClientTracker {
         if (selection == null || selection.world != NEIClientConfig.world
                 || selection.grid.getGroup(selection.groupId) != selection.group) {
             selection = null;
+        }
+        if (Preparation.enabled && PreparationClient.isPreparationScreen(mc.currentScreen)
+                && (selection == null || selection.group.crafting == null)) {
+            if (ticksUntilRefresh-- <= 0) {
+                ticksUntilRefresh = REFRESH_TICKS - 1;
+                restorePreparationTree();
+            }
+        }
+        if (selection == null) {
             plan = Plan.NO_TREE;
             return;
         }
@@ -238,7 +276,8 @@ public final class ClientTracker {
             plan = snapshotEnabled ? Plan.EMPTY : Plan.SNAPSHOT_OFF;
             return;
         }
-        boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers || Settings.inputHints || lan.isOpen());
+        boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers
+                || InputHints.INSTANCE.enabled() || lan.isOpen());
         boolean scheduled = ticksUntilRefresh-- <= 0;
         scheduled |= tracking && (!language.equals(selection.language) || plan == Plan.SNAPSHOT_OFF);
         if (scheduled) {

@@ -57,7 +57,7 @@ public final class RecipeMachines {
                 continue;
             }
             List<PositionedStack> catalysts = RecipeCatalysts.getRecipeCatalysts(handler);
-            Category category = new Category(info.getHandlerName(), catalysts);
+            Category category = new Category(info.getHandlerName(), catalysts, handler);
             if (!category.blocks.isEmpty() && categories.putIfAbsent(category.id, category) == null) {
                 addAlias(handler.getHandlerId(), category);
                 addAlias(handler.getOverlayIdentifier(), category);
@@ -114,11 +114,13 @@ public final class RecipeMachines {
 
     static final class Category {
         final String id;
+        final ICraftingHandler handler;
         final Set<Block> blocks = new LinkedHashSet<>();
         private final List<PositionedStack> catalysts;
 
-        Category(String id, List<PositionedStack> catalysts) {
+        Category(String id, List<PositionedStack> catalysts, ICraftingHandler handler) {
             this.id = id;
+            this.handler = handler;
             this.catalysts = catalysts;
             for (PositionedStack catalyst : catalysts) {
                 for (ItemStack stack : catalyst.items) {

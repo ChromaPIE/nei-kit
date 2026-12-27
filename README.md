@@ -16,7 +16,7 @@ Run `/neikit` for settings or `/neikit help` for commands.
 
 ## Track a crafting tree
 
-Open an NEI bookmark group’s crafting tree and enable **Inventory Snapshot**. The HUD lists the remaining steps in dependency order and shows which materials are ready. World markers point to nearby compatible machines. Enable **Share crafting plan** to follow progress on another device on your local network.
+Open an NEI bookmark group’s crafting tree and enable **Inventory Snapshot**. The HUD shows the remaining steps and materials, prioritizing the focused recipe and steps you can craft from carried items. World markers point to nearby compatible machines. Enable **Share crafting plan** to follow progress on another device on your local network.
 
 ![GregTech assembly line outlined through a glass wall, with item and fluid inputs marked](docs/images/multiblock-outline.png)
 
@@ -28,11 +28,19 @@ In a supported container, hover over a bookmarked crafting chain and press `Ctrl
 
 Click the chest above NEI’s settings button to open the Preparation Area. Ctrl-click it to choose whether pulled materials go there or to your inventory first. The Preparation Area groups materials by recipe and supplies them directly for crafting and machine filling.
 
+When the current bookmark page has a single crafting tree, opening the Preparation Area restores it automatically. Use the dropdown above your inventory to filter recipes by machine.
+
+- Click **Take** or press `Ctrl+V` over a crafting chain to collect materials for all craftable recipes matching the filter.
+- Hold Ctrl and click **Batch** to collect as many whole crafts as will fit for the first eligible recipe in dependency order. The HUD and web tracker show the batch size alongside the remaining craft count.
+- Shift-click to fill your inventory or Ctrl-Shift-click to empty the Preparation Area. Both include hidden items. Emptying drops any excess on the ground.
+
 ![The Preparation Area in game, with recipe icons, color-coded material slots, and a shortage tooltip](docs/images/preparation-area.png)
 
 ## Fill a GregTech machine
 
 Open a machine while tracking a crafting tree to see which recipes are ready and what to insert. Input hints count items and fluids in your inventory and the machine.
+
+The recipe reference appears beside or below bookmarks in your inventory and matching machines. Use NEI’s bookmark toggle on small screens or turn off the reference in `/neikit`. Tints persist for the current window. Animated borders show what to load now. Bind **Sort by recipe** in Controls to arrange the 27 backpack slots in recipe input order while a machine is open.
 
 ![The extruder highlights two sets of materials and requests 12 steel ingots for steel gears](docs/images/machine-input-hints.png)
 

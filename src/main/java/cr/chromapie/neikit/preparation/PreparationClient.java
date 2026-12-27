@@ -46,6 +46,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
 import cpw.mods.fml.relauncher.Side;
+import cr.chromapie.neikit.CraftableMaterialPull.Batch;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineFluids;
 import cr.chromapie.neikit.NeiKit;
@@ -58,6 +59,7 @@ public final class PreparationClient {
     private static final Map<Integer, PendingTake> TAKES = new HashMap<>();
     private static int takeId;
     private static volatile NetworkManager remote;
+    private static volatile NetworkManager batchRemote;
     private static volatile PreparationInventory stock = EMPTY;
     private static volatile long version;
     private static ItemStack[] incoming;
@@ -66,6 +68,23 @@ public final class PreparationClient {
     private static Supplier<PullPriority> priority;
     private static final PreparationReadiness READINESS = new PreparationReadiness();
     private static long treeRevision;
+    private static int batchId;
+    private static long batchDeadline;
+    private static Batch pendingBatch;
+    private static Batch extracted;
+
+    public static void clearExtractedRecipe() {
+        extracted = null;
+    }
+
+    public static void resetBatches() {
+        pendingBatch = null;
+        extracted = null;
+    }
+
+    public static Batch extractedRecipe() {
+        return extracted;
+    }
 
     private PreparationClient() {}
 
@@ -93,6 +112,10 @@ public final class PreparationClient {
 
     static boolean available() {
         return remote != null && connected(Minecraft.getMinecraft().getNetHandler());
+    }
+
+    public static boolean supportsBatches() {
+        return available() && batchRemote == remote;
     }
 
     private static boolean connected(NetHandlerPlayClient net) {
@@ -155,11 +178,26 @@ public final class PreparationClient {
         return gui;
     }
 
-    static void takeCraftable(PreparationContainer container) {
+    public static void notice(String key) {
+        GuiScreen gui = Minecraft.getMinecraft().currentScreen;
+        if (gui instanceof PreparationScreen) ((PreparationScreen) gui).notice(key);
+    }
+
+    public static void drawNotice(GuiContainer gui) {
+        if (gui instanceof PreparationScreen) ((PreparationScreen) gui).drawNotice();
+    }
+
+    public static String machineFilter(GuiContainer gui) {
+        if (!(gui instanceof PreparationScreen)) return null;
+        PreparationUi.PackedGrid storage = ((PreparationScreen) gui).storage;
+        return storage == null ? null : storage.machine;
+    }
+
+    static void takeCraftable(PreparationContainer container, boolean single) {
         if (!available() || container.getPlayer().openContainer != container) return;
         if (container.getPlayer().inventory.getItemStack() != null) return;
         GuiScreen screen = Minecraft.getMinecraft().currentScreen;
-        if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen);
+        if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen, single);
     }
 
     public static ItemStackAmount workbenchInventory(GuiContainer gui) {
@@ -276,6 +314,34 @@ public final class PreparationClient {
         return gui;
     }
 
+    public static void sortInventory(GuiContainer gui, List<Integer> order) {
+        if (!supportsBatches() || gui.mc.thePlayer.inventory.getItemStack() != null) return;
+        if (!PreparationNetwork.sendBatchAction(new PreparationNetwork.SortInventory(gui.inventorySlots.windowId, order,
+                gui.mc.thePlayer.inventory.mainInventory))) oversizedRequest(gui.mc);
+    }
+
+    public static boolean pullBatch(GuiContainer gui, Batch batch) {
+        if (!supportsBatches() || gui.mc.thePlayer.inventory.getItemStack() != null || pendingBatch != null) return false;
+        pendingBatch = batch;
+        batchDeadline = Minecraft.getSystemTime() + 10000;
+        if (!PreparationNetwork.sendBatchAction(new PreparationNetwork.Batch(gui.inventorySlots.windowId, ++batchId,
+                batch.materials.values()))) {
+            pendingBatch = null;
+            oversizedRequest(gui.mc);
+            return false;
+        }
+        return true;
+    }
+
+    static void batchResult(NetHandlerPlayClient handler, int id, boolean moved) {
+        Minecraft.getMinecraft().func_152344_a(() -> {
+            if (!connected(handler) || pendingBatch == null || id != batchId) return;
+            if (moved) extracted = pendingBatch;
+            else notice("no_batch");
+            pendingBatch = null;
+        });
+    }
+
     public static boolean pull(GuiContainer gui, ItemStackAmount requested) {
         boolean taking = gui instanceof PreparationScreen;
         if (taking) {
@@ -355,14 +421,16 @@ public final class PreparationClient {
     public static final class Events {
         @SubscribeEvent
         public void registration(FMLNetworkEvent.CustomPacketRegistrationEvent<?> event) {
-            if (event.side == Side.CLIENT && event.registrations.contains(PreparationNetwork.NAME)) {
-                remote = "REGISTER".equals(event.operation) ? event.manager : null;
-            }
+            if (event.side != Side.CLIENT) return;
+            NetworkManager connection = "REGISTER".equals(event.operation) ? event.manager : null;
+            if (event.registrations.contains(PreparationNetwork.NAME)) remote = connection;
+            if (event.registrations.contains(PreparationNetwork.BATCH_NAME)) batchRemote = connection;
         }
 
         @SubscribeEvent
         public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
             if (remote == event.manager) remote = null;
+            if (batchRemote == event.manager) batchRemote = null;
         }
 
         @SubscribeEvent
@@ -370,7 +438,12 @@ public final class PreparationClient {
             if (event.phase != TickEvent.Phase.START) return;
             Minecraft mc = Minecraft.getMinecraft();
             NetworkManager connection = mc.thePlayer != null && available() ? remote : null;
+            if (pendingBatch != null && Minecraft.getSystemTime() > batchDeadline) {
+                pendingBatch = null;
+                notice("timeout");
+            }
             if (subscribed == connection) return;
+            resetBatches();
             subscribed = connection;
             stock = EMPTY;
             incoming = null;

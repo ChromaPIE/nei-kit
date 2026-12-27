@@ -28,6 +28,7 @@ function makeStep(step, index) {
     content.append(element("div", "product", primary.name));
     if (!gather) {
         const details = [step.handler + step.circuitSuffix, amount(primary)];
+        if (step.batchCrafts > 0) details.push(`${copy.batch} ×${step.batchCrafts}`);
         for (const product of step.items.slice(1)) {
             details.push(`${product.name} ${amount(product)}`);
         }

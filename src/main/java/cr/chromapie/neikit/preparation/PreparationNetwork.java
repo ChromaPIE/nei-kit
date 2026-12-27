@@ -20,9 +20,11 @@ import io.netty.buffer.Unpooled;
 
 public final class PreparationNetwork {
     static final String NAME = "neikit:prep2";
+    static final String BATCH_NAME = "neikit:batch1";
     private static final int STOCK_BATCH = 16;
     private static final int CLIENT_PAYLOAD_LIMIT = 32766;
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
+    private static final NetworkChannel BATCH_CHANNEL = new NetworkChannel(BATCH_NAME);
 
     private PreparationNetwork() {}
 
@@ -34,6 +36,9 @@ public final class PreparationNetwork {
         CHANNEL.toClient(new WorkbenchResult());
         CHANNEL.toServer(new Take());
         CHANNEL.toClient(new TakeResult());
+        BATCH_CHANNEL.toServer(new Batch());
+        BATCH_CHANNEL.toClient(new BatchResult());
+        BATCH_CHANNEL.toServer(new SortInventory());
     }
 
     static boolean send(IPacket packet) {
@@ -79,6 +84,153 @@ public final class PreparationNetwork {
         }
     }
 
+    static boolean sendBatchAction(IPacket packet) {
+        return send(BATCH_CHANNEL, packet);
+    }
+
+    public static final class Batch implements IPacket {
+        private int window;
+        private int requestId;
+        private List<ItemStack> requests;
+
+        public Batch() {}
+
+        Batch(int window, int requestId, List<ItemStack> requests) {
+            this.window = window;
+            this.requestId = requestId;
+            this.requests = requests;
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            buf.writeByte(window).writeInt(requestId);
+            writeItems(buf, requests);
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            window = buf.readUnsignedByte();
+            requestId = buf.readInt();
+            requests = readItems(buf, 255);
+        }
+
+        @Override
+        public IPacket executeServer(NetHandlerPlayServer handler) {
+            EntityPlayerMP player = handler.playerEntity;
+            Container open = player.openContainer;
+            boolean moved = open instanceof PreparationContainer && open.windowId == window && player.isEntityAlive()
+                    && player.inventory.getItemStack() == null && open.canInteractWith(player)
+                    && open.isPlayerNotUsingContainer(player)
+                    && ((PreparationContainer) open).stock.transferBatch(player, requests);
+            if (moved) {
+                open.detectAndSendChanges();
+                ((PreparationContainer) open).stock.sync(player);
+            }
+            BATCH_CHANNEL.sendTo(new BatchResult(requestId, moved), player);
+            return null;
+        }
+    }
+
+    public static final class BatchResult implements IPacket {
+        private int requestId;
+        private boolean moved;
+
+        public BatchResult() {}
+
+        private BatchResult(int requestId, boolean moved) {
+            this.requestId = requestId;
+            this.moved = moved;
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) {
+            buf.writeInt(requestId).writeBoolean(moved);
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) {
+            requestId = buf.readInt();
+            moved = buf.readBoolean();
+        }
+
+        @Override
+        @SideOnly(Side.CLIENT)
+        public IPacket executeClient(NetHandlerPlayClient handler) {
+            PreparationClient.batchResult(handler, requestId, moved);
+            return null;
+        }
+    }
+
+    public static final class SortInventory implements IPacket {
+        private int window;
+        private final int[] order = new int[27];
+        private final ItemStack[] expected = new ItemStack[27];
+
+        public SortInventory() {}
+
+        SortInventory(int window, List<Integer> indices, ItemStack[] inventory) {
+            this.window = window;
+            for (int i = 0; i < order.length; i++) {
+                order[i] = indices.get(i);
+                expected[i] = inventory[i + 9];
+            }
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            buf.writeByte(window);
+            for (int i = 0; i < order.length; i++) {
+                buf.writeByte(order[i]);
+                buf.writeItemStackToBuffer(expected[i]);
+            }
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            window = buf.readUnsignedByte();
+            for (int i = 0; i < order.length; i++) {
+                order[i] = buf.readUnsignedByte();
+                expected[i] = buf.readItemStackFromBuffer();
+            }
+        }
+
+        @Override
+        public IPacket executeServer(NetHandlerPlayServer handler) {
+            EntityPlayerMP player = handler.playerEntity;
+            Container container = player.openContainer;
+            if (container.windowId != window || !player.isEntityAlive() || player.inventory.getItemStack() != null
+                    || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return null;
+            if (StockMoves.reorder(player.inventory.mainInventory, order, expected)) {
+                player.inventory.markDirty();
+                container.detectAndSendChanges();
+            }
+            return null;
+        }
+    }
+
+    private static void writeItems(PacketBuffer buf, List<ItemStack> requests) throws IOException {
+        if (requests.size() > 255) throw new IOException("Too many preparation items");
+        buf.writeByte(requests.size());
+        for (ItemStack stack : requests) {
+            buf.writeItemStackToBuffer(stack);
+            buf.writeInt(stack.stackSize);
+        }
+    }
+
+    private static List<ItemStack> readItems(PacketBuffer buf, int limit) throws IOException {
+        int count = buf.readUnsignedByte();
+        if (count > limit) throw new IOException("Invalid preparation pull");
+        List<ItemStack> items = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            ItemStack stack = buf.readItemStackFromBuffer();
+            int amount = buf.readInt();
+            if (stack == null || amount <= 0) throw new IOException("Invalid preparation item");
+            stack.stackSize = amount;
+            items.add(stack);
+        }
+        return items;
+    }
+
     public static final class Pull implements IPacket {
         private static final int BATCH = 12;
         private int window;
@@ -111,29 +263,17 @@ public final class PreparationNetwork {
 
         @Override
         public void encode(PacketBuffer buf) throws IOException {
-            buf.writeByte(window).writeByte(priority.ordinal()).writeByte(requests.size());
-            for (ItemStack stack : requests) {
-                buf.writeItemStackToBuffer(stack);
-                buf.writeInt(stack.stackSize);
-            }
+            buf.writeByte(window).writeByte(priority.ordinal());
+            writeItems(buf, requests);
         }
 
         @Override
         public void decode(PacketBuffer buf) throws IOException {
             window = buf.readUnsignedByte();
             int mode = buf.readUnsignedByte();
-            int count = buf.readUnsignedByte();
-            if (mode >= PullPriority.values().length || count > BATCH) throw new IOException("Invalid preparation pull");
+            if (mode >= PullPriority.values().length) throw new IOException("Invalid preparation pull");
             priority = PullPriority.values()[mode];
-            requests = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) {
-                ItemStack stack = buf.readItemStackFromBuffer();
-                int amount = buf.readInt();
-                if (stack != null && amount > 0) {
-                    stack.stackSize = amount;
-                    requests.add(stack);
-                }
-            }
+            requests = readItems(buf, BATCH);
         }
 
         @Override

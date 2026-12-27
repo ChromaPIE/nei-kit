@@ -18,6 +18,7 @@ import net.minecraft.item.ItemStack;
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import cr.chromapie.neikit.CraftableMaterialPull.Batch;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
 
@@ -31,6 +32,7 @@ final class CraftingPlanTracker {
     private ItemStackAmount staged;
     private long preparationVersion;
     private String language;
+    private Batch extracted;
 
     boolean isComplete() {
         return calculated == Plan.COMPLETE;
@@ -106,8 +108,15 @@ final class CraftingPlanTracker {
             changed = !snapshot.equals(inventory);
             inventory = snapshot;
         }
-        if (changed || stockChanged) calculated = null;
-        return changed || stockChanged;
+        Batch latest = Preparation.enabled ? PreparationClient.extractedRecipe() : null;
+        if (!changed && !stockChanged && latest == extracted) return false;
+        extracted = latest;
+        if (extracted != null && extracted.materials.values().stream().noneMatch(inventory::contains)) {
+            PreparationClient.clearExtractedRecipe();
+            extracted = null;
+        }
+        calculated = null;
+        return true;
     }
 
     Plan refresh(String currentLanguage, boolean scheduled) {
@@ -116,7 +125,11 @@ final class CraftingPlanTracker {
         }
         if (calculated == null || !currentLanguage.equals(language)) {
             language = currentLanguage;
-            calculated = solver.calculate(inventory, staged);
+            calculated = solver.calculate(inventory, staged, extracted);
+            if (extracted != null && !extracted.recipe.equals(calculated.preview)) {
+                PreparationClient.clearExtractedRecipe();
+                extracted = null;
+            }
             if (isComplete()) {
                 discardInventory();
             }

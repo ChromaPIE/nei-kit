@@ -166,6 +166,7 @@ final class MachineReadiness {
         final List<ItemStack> items = new ArrayList<>();
         final List<FluidStack> fluids = new ArrayList<>();
         final long requested;
+        final long manual;
         final long shortfall;
         final long staged;
         final ItemStack originalItem;
@@ -177,12 +178,14 @@ final class MachineReadiness {
             originalItem = items.isEmpty() ? null : items.get(0);
             originalFluid = fluids.isEmpty() ? null : fluids.get(0);
             this.requested = requested;
+            this.manual = requested;
             this.shortfall = shortfall;
             this.staged = 0;
         }
 
-        Demand(BookmarkItem ingredient, long requested, long shortfall, long staged) {
+        Demand(BookmarkItem ingredient, long requested, long shortfall, long staged, long batch) {
             this.requested = ingredient.getStackSize(requested);
+            manual = batch == 0 ? this.requested : ingredient.getStackSize(ingredient.getAmount(batch));
             this.shortfall = ingredient.getStackSize(shortfall);
             this.staged = Math.max(0, Math.min(this.requested - this.shortfall, ingredient.getStackSize(staged)));
             originalFluid = StackInfo.isFluidDisplayItem(ingredient.itemStack) ? StackInfo.getFluid(ingredient.itemStack) : null;

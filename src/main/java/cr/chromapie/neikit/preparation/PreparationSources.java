@@ -109,6 +109,7 @@ final class PreparationSources {
     private static boolean isChest(Container container) {
         String name = container.getClass().getName();
         return container instanceof ContainerChest || name.equals("cpw.mods.ironchest.ContainerIronChest")
+                || name.equals("ganymedes01.etfuturum.inventory.ContainerChestGeneric")
                 || name.equals("wanion.avaritiaddons.block.chest.compressed.ContainerCompressedChest");
     }
 

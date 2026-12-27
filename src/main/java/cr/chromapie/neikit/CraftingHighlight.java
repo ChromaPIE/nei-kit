@@ -13,16 +13,20 @@ import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 
 public final class CraftingHighlight {
     private static final Color TEAL = new Color(0x17DFBE);
     private static WeakReference<BookmarkGroup> running;
+    private static volatile RecipeHandlerRef executing;
+    private static RecipeHandlerRef selected;
 
     private CraftingHighlight() {}
 
     public static void track(RecipeChainMath math) {
         running = null;
+        executing = null;
         if (math == null) return;
         for (BookmarkItem item : math.recipeResults) {
             if (item.groupId > 0) {
@@ -30,6 +34,20 @@ public final class CraftingHighlight {
                 return;
             }
         }
+    }
+
+    public static void select(RecipeHandlerRef recipe) {
+        selected = recipe;
+    }
+
+    public static void executing(RecipeHandlerRef recipe) {
+        executing = recipe;
+    }
+
+    static RecipeHandlerRef preferred() {
+        RecipeHandlerRef task = executing;
+        if (task != null && AutoCraftingManager.processing()) return task;
+        return selected;
     }
 
     public static boolean active(BookmarkGroup group) {

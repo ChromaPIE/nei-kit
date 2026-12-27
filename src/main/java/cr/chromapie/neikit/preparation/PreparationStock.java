@@ -129,6 +129,35 @@ final class PreparationStock implements IExtendedEntityProperties {
         for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, dropOverflow);
     }
 
+    boolean transferBatch(EntityPlayer player, List<ItemStack> requests) {
+        ItemStack[] inventory = player.inventory.mainInventory.clone();
+        ItemStack[] available = slots();
+        if (!planBatch(available, inventory, player.inventory.getInventoryStackLimit(), requests)) return false;
+        for (int i = 0; i < available.length; i++) {
+            if (available[i] != items.getStackInSlot(i)) items.setInventorySlotContents(i, available[i]);
+        }
+        System.arraycopy(inventory, 0, player.inventory.mainInventory, 0, inventory.length);
+        player.inventory.markDirty();
+        return true;
+    }
+
+    // Both arrays are snapshots. Replace stacks so a failed batch can be discarded intact.
+    static boolean planBatch(ItemStack[] available, ItemStack[] inventory, int limit, List<ItemStack> requests) {
+        for (ItemStack request : requests) {
+            if (request.stackSize <= 0 || !StockMoves.storeInPlayer(inventory, request, limit)) return false;
+            int remaining = request.stackSize;
+            for (int i = 0; i < available.length && remaining > 0; i++) {
+                ItemStack stack = available[i];
+                if (!StockMoves.sameItem(request, stack)) continue;
+                int count = Math.min(stack.stackSize, remaining);
+                remaining -= count;
+                available[i] = count == stack.stackSize ? null : StockMoves.copyWithCount(stack, stack.stackSize - count);
+            }
+            if (remaining != 0) return false;
+        }
+        return !requests.isEmpty();
+    }
+
     void transferToPlayer(EntityPlayer player, Iterable<ItemStack> requests) {
         for (ItemStack request : requests) {
             int remaining = Math.min(request.stackSize, StockMoves.playerRoom(player.inventory, request));
