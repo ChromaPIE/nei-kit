@@ -5,12 +5,16 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.ShapedRecipes;
@@ -36,13 +40,28 @@ import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
 import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Step;
+import ganymedes01.etfuturum.inventory.ContainerChestGeneric;
 
 public final class PreparationLayoutChecks {
     private static int checks;
 
     private PreparationLayoutChecks() {}
 
+    private static void checkBarrel() {
+        Container barrel = new ContainerChestGeneric();
+        check(PreparationSources.supports(barrel, "codechicken.nei.DefaultBookmarkContainerHandler"),
+                "NEI default barrel pulls route through preparation");
+        check(!PreparationSources.supports(barrel, "unknown"), "Unknown barrel handlers retain their own routing");
+        Predicate<Slot> storage = PreparationSources.storageSlots(barrel);
+        InventoryBasic contents = new InventoryBasic("barrel", false, 27);
+        check(storage != null && storage.test(new Slot(contents, 0, 0, 0)),
+                "The server can extract barrel storage slots");
+        check(!storage.test(new Slot(new InventoryPlayer(null), 0, 0, 0)),
+                "Barrel pulls never extract player slots");
+    }
+
     public static void run() {
+        checkBarrel();
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
         List<ItemStack> request = Arrays.asList(iron, coal);

@@ -73,6 +73,7 @@ check.dependsOn tasks.named('checkMachineMarkers')
 tasks.named('test') {
     exclude '**/MachineMarkerChecks*.class'
     exclude '**/PreparationLayoutChecks*.class'
+    exclude 'ganymedes01/etfuturum/inventory/ContainerChestGeneric.class'
 }
 
 if (providers.gradleProperty('testInstance').isPresent()) {

@@ -109,6 +109,8 @@ final class PreparationSources {
     private static boolean isChest(Container container) {
         String name = container.getClass().getName();
         return container instanceof ContainerChest || name.equals("cpw.mods.ironchest.ContainerIronChest")
+                // Et Futurum's GuiBarrel uses this container on both sides, not ContainerChest.
+                || name.equals("ganymedes01.etfuturum.inventory.ContainerChestGeneric")
                 || name.equals("wanion.avaritiaddons.block.chest.compressed.ContainerCompressedChest");
     }
 
