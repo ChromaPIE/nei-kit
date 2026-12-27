@@ -31,7 +31,8 @@ public final class MachineRecipePanel extends Widget {
     }
 
     public static boolean install(GuiContainer gui) {
-        Plan plan = InputHints.matchingPlan(gui);
+        Plan inventory = InputHints.inventoryPlan(gui);
+        Plan plan = inventory != null ? inventory : InputHints.matchingPlan(gui);
         Widget area = LayoutManager.bookmarkPanel;
         if (plan == null || area == null || area.w <= 0 || area.h <= 0) {
             active = null;
@@ -42,19 +43,23 @@ public final class MachineRecipePanel extends Widget {
             if (ref == null) return false;
             active = new MachineRecipePanel(plan.preview, ref);
         }
-        if (!active.fit(area)) return false;
+        // The backpack retains its bookmarks. Only matching machines replace the left panel.
+        if (inventory != null) {
+            // Vanilla player inventory occupies 176 x 166 GUI pixels.
+            if (!active.fit((gui.width - 176) / 2, 2, 176, (gui.height - 166) / 2 - 4)) return false;
+        } else if (!active.fit(area.x, area.y, area.w, area.h)) return false;
+        active.z = area.z;
         LayoutManager.addWidget(active);
-        return true;
+        return inventory == null;
     }
 
-    private boolean fit(Widget area) {
-        if (recipe.w <= 0 || recipe.h <= 0) return false;
-        scale = Math.min(1F, Math.min((float) area.w / recipe.w, (float) area.h / recipe.h));
+    private boolean fit(int left, int top, int width, int height) {
+        if (width <= 0 || height <= 0 || recipe.w <= 0 || recipe.h <= 0) return false;
+        scale = Math.min(1F, Math.min((float) width / recipe.w, (float) height / recipe.h));
         w = (int) Math.ceil(recipe.w * scale);
         h = (int) Math.ceil(recipe.h * scale);
-        x = area.x + (area.w - w) / 2;
-        y = area.y + (area.h - h) / 2;
-        z = area.z;
+        x = left + (width - w) / 2;
+        y = top + (height - h) / 2;
         return true;
     }
 

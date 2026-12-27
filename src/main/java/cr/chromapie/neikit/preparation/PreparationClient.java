@@ -184,7 +184,12 @@ public final class PreparationClient {
     }
 
     public static void notice(String key) {
-        Minecraft.getMinecraft().thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + key));
+        GuiScreen gui = Minecraft.getMinecraft().currentScreen;
+        if (gui instanceof PreparationScreen) ((PreparationScreen) gui).notice(key);
+    }
+
+    public static void drawNotice(GuiContainer gui) {
+        if (gui instanceof PreparationScreen) ((PreparationScreen) gui).drawNotice();
     }
 
     static void takeCraftable(PreparationContainer container, String machine) {

@@ -112,6 +112,13 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         return indices;
     }
     private Window window;
+    private GuiContainer inventoryScreen;
+    private Plan inventoryPlan;
+
+    static Plan inventoryPlan(GuiContainer gui) {
+        return gui != null && gui == INSTANCE.inventoryScreen && gui == Minecraft.getMinecraft().currentScreen
+                ? INSTANCE.inventoryPlan : null;
+    }
 
     static Plan matchingPlan(GuiContainer gui) {
         Window current = INSTANCE.window;
@@ -134,6 +141,9 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         GuiContainer gui = (Settings.inputHints || Preparation.enabled) && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
                 && mc.currentScreen instanceof GuiContainer && !(mc.currentScreen instanceof IGuiContainerOverlay)
                 ? (GuiContainer) mc.currentScreen : null;
+        inventoryScreen = gui instanceof net.minecraft.client.gui.inventory.GuiInventory && Settings.hudEnabled
+                && plan.preview != null ? gui : null;
+        inventoryPlan = inventoryScreen == null ? null : plan;
         if (gui != null && (gui.inventorySlots != mc.thePlayer.openContainer
                 || gui.inventorySlots == mc.thePlayer.inventoryContainer)) gui = null;
         if (screen != gui || gui != null && window != null && window.container != gui.inventorySlots) {
@@ -351,7 +361,9 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
 
     @Override public void onPreDraw(GuiContainer gui) {}
     @Override public void renderObjects(GuiContainer gui, int x, int y) {}
-    @Override public void postRenderObjects(GuiContainer gui, int x, int y) {}
+    @Override public void postRenderObjects(GuiContainer gui, int x, int y) {
+        if (Preparation.enabled && gui == Minecraft.getMinecraft().currentScreen) PreparationClient.drawNotice(gui);
+    }
     @Override public void onKeyTyped(GuiContainer gui, char key, int code) {}
     @Override public boolean lastKeyTyped(GuiContainer gui, char key, int code) { return false; }
     @Override public void onMouseClicked(GuiContainer gui, int x, int y, int button) {}

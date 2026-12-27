@@ -1,6 +1,5 @@
 package cr.chromapie.neikit;
 
-import java.awt.Dimension;
 import java.awt.Rectangle;
 
 import net.minecraft.client.gui.FontRenderer;
@@ -11,10 +10,7 @@ import net.minecraft.client.resources.I18n;
 import org.lwjgl.opengl.GL11;
 
 import codechicken.nei.guihook.GuiContainerManager;
-import codechicken.nei.recipe.RecipeTooltipLineHandler;
-import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.util.ReadableNumberConverter;
-import net.minecraft.item.ItemStack;
 
 final class HudOverlay {
     private static final int PAD = 5;
@@ -27,49 +23,7 @@ final class HudOverlay {
     private static final int WAITING = 0xF8D484;
     private static final int WORKBENCH = 0x8FC5FF;
 
-    private static RecipeTooltipLineHandler preview;
-
     private HudOverlay() {}
-
-    private static Dimension previewSize(Plan plan, int width) {
-        if (plan.preview == null) {
-            preview = null;
-            return new Dimension();
-        }
-        if (preview == null || !plan.preview.equals(preview.getRecipeId())) {
-            preview = new RecipeTooltipLineHandler(plan.preview);
-        }
-        Dimension size = preview.getSize();
-        if (size.width > 0 && size.height > 0) return size;
-        // Some handlers expose only bookmark ingredients, without a drawable NEI recipe.
-        int columns = Math.max(1, width / OverlayItems.PITCH);
-        int rows = (plan.preview.getIngredients().size() + columns - 1) / columns;
-        return new Dimension(width, rows * OverlayItems.PITCH);
-    }
-
-    private static void drawPreview(Plan plan, int x, int y, int width, Dimension size, float scale) {
-        if (preview.getSize().width == 0) {
-            int columns = Math.max(1, width / OverlayItems.PITCH);
-            int index = 0;
-            for (ItemStack input : plan.preview.getIngredients()) {
-                long count = StackInfo.getAmount(input);
-                String label = count > 1 ? ReadableNumberConverter.INSTANCE.toWideReadableForm(count) : "";
-                OverlayItems.draw(x + index % columns * OverlayItems.PITCH, y + index / columns * OverlayItems.PITCH,
-                        input, true, label);
-                index++;
-            }
-            return;
-        }
-        GL11.glPushMatrix();
-        try {
-            GL11.glTranslatef(x + (width - size.width * scale) / 2, y, 0);
-            GL11.glScalef(scale, scale, 1);
-            preview.draw(0, 0);
-        } finally {
-            GL11.glPopMatrix();
-        }
-        GuiContainerManager.enable2DRender();
-    }
 
     static Rectangle draw(FontRenderer font, ScaledResolution resolution, Plan plan) {
         int width = Math.min(Settings.maxWidth, resolution.getScaledWidth());
@@ -78,14 +32,6 @@ final class HudOverlay {
         int headerHeight = lineHeight + 2 * PAD;
         int footerHeight = plan.blocked.isEmpty() ? 0 : lineHeight;
         int height = headerHeight + footerHeight;
-        int contentWidth = width - 2 * PAD;
-        Dimension size = previewSize(plan, contentWidth);
-        int available = plan.displaySteps.isEmpty() ? 0
-                : screenHeight - height - lineHeight - rowHeight(font, plan.displaySteps.get(0)) - PAD;
-        float scale = size.height == 0 ? 0 : Math.max(0, Math.min(1F,
-                Math.min((float) contentWidth / size.width, (float) available / size.height)));
-        int previewHeight = scale > 0 ? (int) Math.ceil(size.height * scale) + PAD : 0;
-        height += previewHeight;
         int rows = 0;
         int limit = Math.min(plan.displaySteps.size(), Settings.maxRows);
         while (rows < limit) {
@@ -124,10 +70,6 @@ final class HudOverlay {
                 int rowHeight = rowHeight(font, step);
                 drawStep(font, step, x, rowY, width, rowHeight, plan.workbenchReady);
                 rowY += rowHeight;
-                if (i == 0 && previewHeight > 0) {
-                    drawPreview(plan, x + PAD, rowY, contentWidth, size, scale);
-                    rowY += previewHeight;
-                }
             }
             if (overflow) {
                 text(font, I18n.format("neikit.hud.more", plan.displaySteps.size() - rows), x + PAD, rowY + 1,

@@ -451,6 +451,7 @@ public final class MachineMarkerChecks {
         Plan plan = solver.calculate(carried, empty, picked);
         check(picked.equals(plan.preview) && plan.displaySteps.get(0) == diamondStep(plan),
                 "An extraction focuses the exact recipe even when two recipes share an input");
+        check(InputHints.inventoryPlan(null) == null, "Closing inventory hides its recipe preview");
         check(InputHints.matchesPreview(plan, Collections.singletonList(Collections.singletonList(diamondStep(plan)))),
                 "Matching machine shows the selected recipe");
         check(!InputHints.matchesPreview(plan, Collections.singletonList(plan.displaySteps.subList(1, plan.displaySteps.size()))),
