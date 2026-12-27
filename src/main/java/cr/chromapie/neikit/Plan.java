@@ -35,21 +35,24 @@ public final class Plan {
 
     final State state;
     final boolean workbenchReady;
-    final List<Step> steps;
+    final transient List<Step> steps;
+    @com.google.gson.annotations.SerializedName("steps")
+    final List<Step> displaySteps;
     final List<Step> blocked;
 
     private Plan(State state) {
-        this(state, Collections.emptyList(), Collections.emptyList(), false);
+        this(state, Collections.emptyList(), Collections.emptyList(), false, Collections.emptyList());
     }
 
-    Plan(List<Step> steps, List<Step> blocked, boolean workbenchReady) {
-        this(State.ACTIVE, steps, blocked, workbenchReady);
+    Plan(List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps) {
+        this(State.ACTIVE, steps, blocked, workbenchReady, displaySteps);
     }
 
-    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady) {
+    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps) {
         this.state = state;
         this.workbenchReady = workbenchReady;
         this.steps = Collections.unmodifiableList(steps);
+        this.displaySteps = Collections.unmodifiableList(displaySteps);
         this.blocked = Collections.unmodifiableList(blocked);
     }
 

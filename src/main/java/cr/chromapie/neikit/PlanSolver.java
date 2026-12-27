@@ -77,7 +77,27 @@ final class PlanSolver extends RecipeChainMath {
         boolean materialsReady = steps.isEmpty();
         List<Plan.Step> blocked = appendInDependencyOrder(steps, crafts);
         boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.keySet());
-        return new Plan(steps, blocked, workbenchReady);
+        return new Plan(steps, blocked, workbenchReady, displayOrder(steps, crafts, inventory));
+    }
+
+    private List<Plan.Step> displayOrder(List<Plan.Step> steps, Map<RecipeId, Plan.Step> crafts,
+            ItemStackAmount inventory) {
+        // Probe each recipe independently. A large order may be missing materials beyond its first craft.
+        Set<Plan.Step> craftable = new HashSet<>();
+        CraftableMaterialPull.PhysicalStock carried = null;
+        for (Map.Entry<RecipeId, Plan.Step> entry : crafts.entrySet()) {
+            Plan.Step step = entry.getValue();
+            if (step.status == Plan.Status.READY) {
+                craftable.add(step);
+            } else if (step.crafts > 1 && !inventory.isEmpty()) {
+                if (carried == null) carried = new CraftableMaterialPull.PhysicalStock(inventory, ingredientsByRecipe);
+                if (carried.canCraftOnce(entry.getKey())) craftable.add(step);
+            }
+        }
+        if (craftable.isEmpty()) return steps;
+        List<Plan.Step> ordered = new ArrayList<>(steps);
+        ordered.sort(java.util.Comparator.comparing(step -> !craftable.contains(step)));
+        return ordered;
     }
 
     private void addStock(ItemStackAmount stock, int source) {

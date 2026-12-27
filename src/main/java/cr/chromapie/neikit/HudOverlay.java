@@ -33,20 +33,20 @@ final class HudOverlay {
         int footerHeight = plan.blocked.isEmpty() ? 0 : lineHeight;
         int height = headerHeight + footerHeight;
         int rows = 0;
-        int limit = Math.min(plan.steps.size(), Settings.maxRows);
+        int limit = Math.min(plan.displaySteps.size(), Settings.maxRows);
         while (rows < limit) {
-            int nextHeight = rowHeight(font, plan.steps.get(rows));
+            int nextHeight = rowHeight(font, plan.displaySteps.get(rows));
             if (height + nextHeight > screenHeight) {
                 break;
             }
             height += nextHeight;
             rows++;
         }
-        boolean overflow = rows < plan.steps.size();
+        boolean overflow = rows < plan.displaySteps.size();
         if (overflow) {
             height += lineHeight;
             while (rows > 0 && height > screenHeight) {
-                height -= rowHeight(font, plan.steps.get(--rows));
+                height -= rowHeight(font, plan.displaySteps.get(--rows));
             }
         }
         int xInset = Math.min(Settings.offsetX, resolution.getScaledWidth() - width);
@@ -66,13 +66,13 @@ final class HudOverlay {
             text(font, heading, x + PAD, y + PAD, width - 2 * PAD, TEXT);
             int rowY = y + headerHeight - PAD;
             for (int i = 0; i < rows; i++) {
-                Plan.Step step = plan.steps.get(i);
+                Plan.Step step = plan.displaySteps.get(i);
                 int rowHeight = rowHeight(font, step);
                 drawStep(font, step, x, rowY, width, rowHeight, plan.workbenchReady);
                 rowY += rowHeight;
             }
             if (overflow) {
-                text(font, I18n.format("neikit.hud.more", plan.steps.size() - rows), x + PAD, rowY + 1,
+                text(font, I18n.format("neikit.hud.more", plan.displaySteps.size() - rows), x + PAD, rowY + 1,
                         width - 2 * PAD, MUTED);
                 rowY += lineHeight;
             }

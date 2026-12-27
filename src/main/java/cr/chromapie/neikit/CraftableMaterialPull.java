@@ -213,12 +213,22 @@ public final class CraftableMaterialPull {
         order.add(recipe);
     }
 
-    private static final class PhysicalStock extends MaterialChain {
+    static final class PhysicalStock extends MaterialChain {
         private Reservation reserved = new Reservation(Collections.emptyMap(), Collections.emptyList(), Collections.emptyList());
         private boolean missing;
 
         PhysicalStock(MaterialChain chain) {
             super(chain);
+        }
+
+        PhysicalStock(ItemStackAmount inventory, Map<RecipeId, List<BookmarkItem>> inputs) {
+            super(Collections.emptyList(), Collections.emptySet());
+            countStock(inventory, Collections.emptyList(), MachineFluids.EMPTY);
+            ingredientsByRecipe.putAll(inputs);
+        }
+
+        boolean canCraftOnce(RecipeId recipe) {
+            return !inputs(recipe).isEmpty() && tryReserve(recipe, 1) != null;
         }
 
         private ItemStackAmount materials(Reservation reservation) {

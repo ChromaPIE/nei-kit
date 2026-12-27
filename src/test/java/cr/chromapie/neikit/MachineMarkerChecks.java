@@ -123,6 +123,7 @@ public final class MachineMarkerChecks {
         checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
+        checkTrackerPriority();
         checkInputHints();
         checkFavorites();
         checkRecipeTabs();
@@ -432,6 +433,36 @@ public final class MachineMarkerChecks {
 
     private static MachineFluids mixer(MachineSnapshot... machines) {
         return new MachineFluids(Collections.singletonMap("mixer", Arrays.asList(machines)));
+    }
+
+    private static void checkTrackerPriority() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack iron = new ItemStack(Items.iron_ingot, 2);
+        ItemStack gold = new ItemStack(Items.gold_ingot);
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.emerald));
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.diamond), 8, iron, gold);
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount carried = new ItemStackAmount();
+        ItemStackAmount staged = ItemStackAmount.of(Arrays.asList(new ItemStack(Items.iron_ingot, 16),
+                new ItemStack(Items.gold_ingot, 8)));
+        Plan plan = solver.calculate(carried, staged);
+        check(plan.displaySteps.equals(plan.steps), "Staged items alone preserve tracker order");
+        carried.add(iron);
+        plan = solver.calculate(carried, staged);
+        check(plan.displaySteps.equals(plan.steps), "An incomplete first craft preserves tracker order");
+        carried.add(gold);
+        plan = solver.calculate(carried, staged);
+        check(plan.displaySteps.get(0) == diamondStep(plan) && plan.steps.get(0).status == Plan.Status.GATHER,
+                "One carried batch moves ahead of missing items without changing allocation order");
+        plan = solver.calculate(carried, new ItemStackAmount());
+        check(plan.displaySteps.get(0) == diamondStep(plan) && diamondStep(plan).status == Plan.Status.WAITING,
+                "A partial order remains craftable even without staged stock");
+        carried.add(new ItemStack(Items.iron_ingot, 14));
+        carried.add(new ItemStack(Items.gold_ingot, 7));
+        plan = solver.calculate(carried, staged);
+        check(plan.displaySteps.get(0).status == Plan.Status.READY, "A fully carried order is listed first");
+        plan = solver.calculate(new ItemStackAmount(), staged);
+        check(plan.displaySteps.equals(plan.steps), "Removing carried ingredients restores the original order");
     }
 
     private static void checkStagedReadiness() {
