@@ -472,6 +472,19 @@ public final class MachineMarkerChecks {
     }
 
     private static void checkInventoryDisplay() {
+        codechicken.nei.Widget background = new codechicken.nei.Widget() {
+            @Override public void draw(int x, int y) {}
+        };
+        codechicken.nei.Widget popup = new codechicken.nei.Widget() {
+            @Override public void draw(int x, int y) {}
+        };
+        background.z = MachineRecipePanel.BACKGROUND_LAYER;
+        popup.z = -1;
+        check(new codechicken.nei.WidgetZOrder(false).compare(background, popup) < 0,
+                "The recipe renders behind even a negative-layer control");
+        check(new codechicken.nei.WidgetZOrder(true).compare(background, popup) > 0,
+                "Controls receive mouse events before the recipe");
+
         java.awt.Rectangle shelf = new java.awt.Rectangle(2, 2, 115, 236);
         java.awt.Rectangle preview = MachineRecipePanel.reserve(shelf, 120, 18, 166, 90);
         check(preview != null && !preview.intersects(shelf) && preview.getMaxX() <= 120

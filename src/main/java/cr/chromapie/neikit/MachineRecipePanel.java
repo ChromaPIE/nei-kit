@@ -2,6 +2,7 @@ package cr.chromapie.neikit;
 
 import java.awt.Rectangle;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.ItemStack;
@@ -12,6 +13,7 @@ import codechicken.lib.vec.Rectangle4i;
 import codechicken.nei.ItemsGrid;
 import codechicken.nei.LayoutManager;
 import codechicken.nei.Widget;
+import codechicken.nei.api.GuiInfo;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.widget.RecipeWidget;
@@ -19,6 +21,8 @@ import codechicken.nei.scroll.GuiHelper;
 
 /** Shares the left side with bookmarks in the inventory and replaces them at matching machines. */
 public final class MachineRecipePanel extends Widget {
+    // NEI draws lower z first and checks input in the opposite order.
+    static final int BACKGROUND_LAYER = Integer.MIN_VALUE;
     private static MachineRecipePanel active;
     private static Rectangle inventoryArea;
     private final RecipeId id;
@@ -27,6 +31,7 @@ public final class MachineRecipePanel extends Widget {
     private float scale;
 
     private MachineRecipePanel(RecipeId id, RecipeHandlerRef ref) {
+        z = BACKGROUND_LAYER;
         this.id = id;
         this.ref = ref;
         recipe = new RecipeWidget(ref);
@@ -86,8 +91,9 @@ public final class MachineRecipePanel extends Widget {
             Rectangle box = inventoryArea;
             if (box == null || active == null || !active.fit(box.x, box.y, box.width, box.height)) return false;
         } else if (!prepare(InputHints.matchingPlan(gui)) || !active.fit(area.x, area.y, area.w, area.h)) return false;
-        active.z = area.z;
-        LayoutManager.addWidget(active);
+        // Container buttons and ModularUI popups can be drawn before the NEI pass.
+        // Honor their exclusion areas for both rendering and hit testing on every layout.
+        if (!GuiInfo.hideItemPanelSlot(gui, active.bounds())) LayoutManager.addWidget(active);
         return !inventory;
     }
 
@@ -109,6 +115,13 @@ public final class MachineRecipePanel extends Widget {
 
     static int local(int coordinate, int origin, float scale) {
         return (int) Math.floor((coordinate - origin) / scale);
+    }
+
+    @Override
+    public boolean handleClick(int mouseX, int mouseY, int button) {
+        // A click outside the container with a carried stack would drop it on the ground.
+        Minecraft mc = Minecraft.getMinecraft();
+        return mc.thePlayer != null && mc.thePlayer.inventory.getItemStack() != null;
     }
 
     @Override
