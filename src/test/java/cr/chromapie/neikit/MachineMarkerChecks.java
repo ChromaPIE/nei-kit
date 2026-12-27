@@ -123,6 +123,7 @@ public final class MachineMarkerChecks {
         checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
+        checkInventoryDisplay();
         checkQuantityMatch();
         checkTrackerPriority();
         checkExtractedRecipe();
@@ -468,6 +469,31 @@ public final class MachineMarkerChecks {
         check(MachineRecipePanel.local(36, 20, 0.5F) == 32 && MachineRecipePanel.local(19, 20, 1F) == -1,
                 "Scaled hover coordinates account for panel origin and outside edges");
         check(solver.calculate(empty, empty, picked).preview == null, "Empty inventory clears the preview");
+    }
+
+    private static void checkInventoryDisplay() {
+        java.awt.Rectangle shelf = new java.awt.Rectangle(2, 2, 115, 236);
+        java.awt.Rectangle preview = MachineRecipePanel.reserve(shelf, 120, 18, 166, 90);
+        check(preview != null && !preview.intersects(shelf) && preview.getMaxX() <= 120
+                && preview.getMaxY() <= 194 && shelf.width == 115, "Narrow layout keeps bookmark columns and buttons");
+        shelf = new java.awt.Rectangle(2, 2, 349, 440);
+        preview = MachineRecipePanel.reserve(shelf, 353, 18, 166, 90);
+        check(!preview.intersects(shelf) && preview.x > shelf.x && preview.getMaxX() <= 353
+                && shelf.height == 440 && (349 - shelf.width) % 18 == 0, "Wide layout uses whole bookmark columns");
+        shelf = new java.awt.Rectangle(2, 2, 115, 320);
+        preview = MachineRecipePanel.reserve(shelf, 310, 18, 166, 90);
+        check(!preview.intersects(shelf) && shelf.width == 115 && shelf.height == 320,
+                "Existing left-side gap preserves bookmark size");
+        InputHints.Backgrounds colors = new InputHints.Backgrounds();
+        ItemStack stack = new ItemStack(net.minecraft.init.Blocks.planks, 8, 0);
+        colors.colors(stack, 1);
+        check(colors.colors(new ItemStack(net.minecraft.init.Blocks.planks, 2, 0), 0).equals(Collections.singletonList(1)),
+                "Split stacks retain their background after the live hint disappears");
+        check(colors.colors(new ItemStack(net.minecraft.init.Blocks.planks, 2, 1), 0).isEmpty(), "Different variants do not inherit a tint");
+        colors.colors(stack, 1);
+        check(colors.colors(stack, 2).equals(Arrays.asList(1, 2)), "Shared colors are unique");
+        colors.clear();
+        check(colors.colors(stack, 0).isEmpty(), "Closing the screen clears stored colors");
     }
 
     private static void checkQuantityMatch() {

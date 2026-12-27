@@ -127,6 +127,7 @@ public final class ClientTracker {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onGuiOpen(GuiOpenEvent event) {
+        if (event.gui != Minecraft.getMinecraft().currentScreen) InputHints.INSTANCE.closeScreen();
         openingTree = event.gui instanceof GuiCraftingTree && event.gui != Minecraft.getMinecraft().currentScreen
                 ? (GuiCraftingTree) event.gui : null;
     }

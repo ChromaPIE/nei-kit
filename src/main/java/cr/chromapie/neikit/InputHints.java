@@ -4,6 +4,7 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,7 @@ import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.settings.KeyBinding;
@@ -23,6 +25,8 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerFurnace;
 import net.minecraft.inventory.ContainerWorkbench;
 import net.minecraft.inventory.Slot;
+import net.minecraft.inventory.SlotCrafting;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkPosition;
@@ -112,8 +116,54 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         return indices;
     }
     private Window window;
+    private final Backgrounds backgrounds = new Backgrounds();
+    private GuiContainer backgroundScreen;
     private GuiContainer inventoryScreen;
     private Plan inventoryPlan;
+
+    static final class Backgrounds {
+        private final Map<Item, List<Tint>> byItem = new IdentityHashMap<>();
+
+        private static final class Tint {
+            final ItemStack item;
+            final List<Integer> colors = new ArrayList<>();
+
+            Tint(ItemStack stack) {
+                item = stack.copy();
+                item.stackSize = 1;
+            }
+        }
+
+        List<Integer> colors(ItemStack stack, int color) {
+            List<Tint> variants = byItem.get(stack.getItem());
+            if (variants == null) {
+                if (color == 0) return Collections.emptyList();
+                variants = new ArrayList<>();
+                byItem.put(stack.getItem(), variants);
+            }
+            for (Tint tint : variants) {
+                if (!StackInfo.equalItemAndNBT(tint.item, stack, true)) continue;
+                if (color != 0 && !tint.colors.contains(color)) tint.colors.add(color);
+                return tint.colors;
+            }
+            if (color == 0) return Collections.emptyList();
+            Tint tint = new Tint(stack);
+            tint.colors.add(color);
+            variants.add(tint);
+            return tint.colors;
+        }
+
+        void clear() {
+            byItem.clear();
+        }
+    }
+
+    void closeScreen() {
+        backgrounds.clear();
+        backgroundScreen = null;
+        inventoryScreen = null;
+        inventoryPlan = null;
+    }
 
     static Plan inventoryPlan(GuiContainer gui) {
         return gui != null && gui == INSTANCE.inventoryScreen && gui == Minecraft.getMinecraft().currentScreen
@@ -141,8 +191,27 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         GuiContainer gui = (Settings.inputHints || Preparation.enabled) && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
                 && mc.currentScreen instanceof GuiContainer && !(mc.currentScreen instanceof IGuiContainerOverlay)
                 ? (GuiContainer) mc.currentScreen : null;
-        inventoryScreen = gui instanceof net.minecraft.client.gui.inventory.GuiInventory && Settings.hudEnabled
+        inventoryScreen = gui instanceof GuiInventory && Settings.hudEnabled
                 && plan.preview != null ? gui : null;
+        if (backgroundScreen != null && backgroundScreen != mc.currentScreen) {
+            backgrounds.clear();
+            backgroundScreen = null;
+        }
+        if (inventoryScreen != null && Settings.inputHints && (inventoryPlan != plan || backgroundScreen == null)) {
+            backgroundScreen = inventoryScreen;
+            Plan.Step step = plan.displaySteps.get(0);
+            for (Object entry : gui.inventorySlots.inventorySlots) {
+                Slot slot = (Slot) entry;
+                ItemStack stack = slot.getStack();
+                if (stack == null || slot instanceof SlotCrafting) continue;
+                for (List<ItemStack> variants : step.sortInputs) {
+                    if (variants.stream().anyMatch(item -> StackInfo.equalItemAndNBT(item, stack, true))) {
+                        backgrounds.colors(stack, step.recipeColor);
+                        break;
+                    }
+                }
+            }
+        }
         inventoryPlan = inventoryScreen == null ? null : plan;
         if (gui != null && (gui.inventorySlots != mc.thePlayer.openContainer
                 || gui.inventorySlots == mc.thePlayer.inventoryContainer)) gui = null;
@@ -373,14 +442,24 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     @Override public void onMouseDragged(GuiContainer gui, int x, int y, int button, long time) {}
     @Override
     public void renderSlotUnderlay(GuiContainer gui, Slot slot) {
-        if (window == null || gui != screen || gui != gui.mc.currentScreen || !Settings.inputHints) return;
-        List<Hint> hints = window.currentHints(slot);
-        if (hints == null || hints.isEmpty()) return;
-        for (int i = 0; i < hints.size(); i++) {
-            int start = 16 * i / hints.size();
-            int end = 16 * (i + 1) / hints.size();
+        if (!Settings.inputHints || gui != gui.mc.currentScreen || slot instanceof SlotCrafting) return;
+        ItemStack stack = slot.getStack();
+        if (stack == null) return;
+        // Remember only colors. Quantities and hover hints still use the live allocation.
+        if (window != null && gui == screen) {
+            List<Hint> hints = window.currentHints(slot);
+            if (hints != null) {
+                backgroundScreen = gui;
+                for (Hint hint : hints) backgrounds.colors(stack, hint.color);
+            }
+        }
+        if (gui != backgroundScreen) return;
+        List<Integer> colors = backgrounds.colors(stack, 0);
+        for (int i = 0; i < colors.size(); i++) {
+            int start = 16 * i / colors.size();
+            int end = 16 * (i + 1) / colors.size();
             GuiDraw.drawRect(slot.xDisplayPosition + start, slot.yDisplayPosition, end - start, 16,
-                    0x78000000 | (hints.get(i).color & 0xFFFFFF));
+                    0x78000000 | (colors.get(i) & 0xFFFFFF));
         }
     }
 }
