@@ -73,6 +73,7 @@ check.dependsOn tasks.named('checkMachineMarkers')
 tasks.named('test') {
     exclude '**/MachineMarkerChecks*.class'
     exclude '**/PreparationLayoutChecks*.class'
+    exclude '**/TransferChecks*.class'
 }
 
 if (providers.gradleProperty('testInstance').isPresent()) {

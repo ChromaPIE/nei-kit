@@ -1,5 +1,6 @@
 package cr.chromapie.neikit;
 
+import java.awt.Dimension;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -38,6 +39,8 @@ import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineSnapshot.Port;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
+import cr.chromapie.neikit.transfer.TransferNetwork;
+import cr.chromapie.neikit.transfer.TransferOverlay;
 
 public final class InputHints implements IContainerDrawHandler {
     static final InputHints INSTANCE = new InputHints();
@@ -58,28 +61,35 @@ public final class InputHints implements IContainerDrawHandler {
     }
     private GuiContainer screen;
     private Window window;
+    private boolean tracking;
 
     private InputHints() {}
 
     void update(Minecraft mc, Plan plan, RecipeMachines catalog, MachineProbeClient probe) {
-        GuiContainer gui = Settings.inputHints && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
-                && mc.currentScreen instanceof GuiContainer && !(mc.currentScreen instanceof IGuiContainerOverlay)
+        boolean hints = Settings.inputHints && plan.state == Plan.State.ACTIVE;
+        boolean transfer = NeiKit.machineTransfer && mc.thePlayer != null && mc.getNetHandler() != null
+                && TransferNetwork.connected(mc.getNetHandler().getNetworkManager());
+        GuiContainer gui = (hints || transfer) && mc.thePlayer != null && mc.currentScreen instanceof GuiContainer
                 ? (GuiContainer) mc.currentScreen : null;
+        if (gui instanceof IGuiContainerOverlay) gui = transfer ? ((IGuiContainerOverlay) gui).getFirstScreen() : null;
         if (gui != null && (gui.inventorySlots != mc.thePlayer.openContainer
                 || gui.inventorySlots == mc.thePlayer.inventoryContainer)) gui = null;
-        if (screen != gui || gui != null && window != null && window.container != gui.inventorySlots) {
+        if (screen != gui || tracking != hints || gui != null && window != null && window.container != gui.inventorySlots) {
+            tracking = hints;
             screen = gui;
             window = null;
             if (gui != null) {
                 TileEntity tile = MachineWindow.tile(gui.inventorySlots);
-                if (tile != null || gui.inventorySlots instanceof ContainerWorkbench) {
+                if (MachineWindow.isGregTech(tile) || hints && (tile != null || gui.inventorySlots instanceof ContainerWorkbench)) {
                     window = new Window(gui.inventorySlots, tile);
                 }
             }
         }
         if (window != null && window.tile != null && window.tile.isInvalid()) window = null;
         boolean changed = probe.watch(mc, window != null && window.watch ? window.container : null);
-        if (window != null) window.update(mc.thePlayer, plan, catalog, probe.inputs, changed);
+        if (NeiKit.machineTransfer) TransferOverlay.watch(transfer && window != null ? gui : null,
+                window == null ? null : window.tile, probe.inputs, catalog, changed);
+        if (window != null && hints) window.update(mc.thePlayer, plan, catalog, probe.inputs, changed);
     }
 
     private static final class Window {
@@ -225,13 +235,44 @@ public final class InputHints implements IContainerDrawHandler {
         }
         List<String> lines = new ArrayList<>();
         int width = 0;
+        int height = -2;
         for (Hint hint : hints) {
-            String line = I18n.format("neikit.machine.load", hint.amount) + "  "
-                    + I18n.format("neikit.preparation.used_for") + " " + hint.name;
-            lines.add(line);
-            width = Math.max(width, font.getStringWidth(line));
+            String load = I18n.format("neikit.machine.load", hint.quantity());
+            String product = I18n.format("neikit.preparation.used_for") + " " + hint.name;
+            String line = hint.circuits.isEmpty() ? load + "  " + product : load;
+            if (hint.fluidIcon == null && hint.circuits.isEmpty()) {
+                lines.add(line);
+                width = Math.max(width, font.getStringWidth(line));
+                height += 10;
+            } else {
+                String circuit = I18n.format("neikit.machine.circuit");
+                int pitch = OverlayItems.PITCH;
+                int lineWidth = font.getStringWidth(line) + (hint.fluidIcon == null ? 0 : pitch);
+                if (!hint.circuits.isEmpty()) {
+                    lineWidth = Math.max(lineWidth, font.getStringWidth(product));
+                    lineWidth = Math.max(lineWidth, font.getStringWidth(circuit) + 2 + pitch * hint.circuits.size());
+                }
+                Dimension size = new Dimension(lineWidth, hint.circuits.isEmpty() ? pitch : pitch * 2 + 10);
+                lines.add("§x" + GuiDraw.getTipLineId(new GuiDraw.ITooltipLineHandler() {
+                    @Override public Dimension getSize() { return size; }
+
+                    @Override
+                    public void draw(int x, int y) {
+                        int end = font.drawStringWithShadow(line, x, y + 4, hint.color);
+                        if (hint.fluidIcon != null) OverlayItems.draw(end + 2, y, hint.fluidIcon, true, "");
+                        if (hint.circuits.isEmpty()) return;
+                        font.drawStringWithShadow(product, x, y + pitch, 0xFFFFFF);
+                        int iconX = font.drawStringWithShadow(circuit, x, y + pitch + 14, 0xFFFFFF) + 2;
+                        for (ItemStack stack : hint.circuits) {
+                            OverlayItems.draw(iconX, y + pitch + 10, stack, true, "");
+                            iconX += pitch;
+                        }
+                    }
+                }));
+                width = Math.max(width, size.width);
+                height += size.height;
+            }
         }
-        int height = lines.size() * 10 - 2;
         area.x = Math.max(8, Math.min(area.x, GuiDraw.displaySize().width - width - 8));
         area.y = Math.max(area.y, height + 17);
         GuiDraw.drawMultilineTip(font, area.x, area.y - height - 9, lines);

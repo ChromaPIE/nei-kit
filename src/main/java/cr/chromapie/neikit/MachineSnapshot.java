@@ -2,26 +2,30 @@ package cr.chromapie.neikit;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.ChunkPosition;
 import net.minecraftforge.fluids.FluidStack;
 
-final class MachineSnapshot {
-    static final int ITEM = 1;
-    static final int FLUID = 2;
-    static final int BOTH = ITEM | FLUID;
-    static final int STOCKING_LOCAL_SLOTS = -2;
-    static final int CONTROLLER_SLOT = -3;
-    static final int DIRECT_DUAL_INPUT = -4;
+public final class MachineSnapshot {
+    public static final int ITEM = 1;
+    public static final int FLUID = 2;
+    public static final int BOTH = ITEM | FLUID;
+    public static final int STOCKING_LOCAL_SLOTS = -2;
+    public static final int CONTROLLER_SLOT = -3;
+    public static final int DIRECT_DUAL_INPUT = -4;
 
-    final boolean formed;
-    final boolean separated;
-    final boolean ordered;
+    public final boolean formed;
+    public final boolean separated;
+    public final boolean ordered;
     final int structureVersion;
     final List<ChunkPosition> structure;
-    final List<Port> ports;
+    public final List<Port> ports;
+    public final String recipeMap;
 
     MachineSnapshot(boolean formed, boolean separated, List<ChunkPosition> structure, List<Port> ports) {
         this(formed, separated, false, structure, ports);
@@ -33,6 +37,12 @@ final class MachineSnapshot {
 
     MachineSnapshot(boolean formed, boolean separated, boolean ordered, int structureVersion,
             List<ChunkPosition> structure, List<Port> ports) {
+        this(formed, separated, ordered, structureVersion, structure, ports, null);
+    }
+
+    MachineSnapshot(boolean formed, boolean separated, boolean ordered, int structureVersion,
+            List<ChunkPosition> structure, List<Port> ports, String recipeMap) {
+        this.recipeMap = recipeMap;
         this.formed = formed;
         this.separated = separated;
         this.ordered = ordered;
@@ -42,24 +52,26 @@ final class MachineSnapshot {
     }
 
     MachineSnapshot withStructure(List<ChunkPosition> members) {
-        return new MachineSnapshot(formed, separated, ordered, structureVersion, members, ports);
+        return new MachineSnapshot(formed, separated, ordered, structureVersion, members, ports, recipeMap);
     }
 
     MachineSnapshot withOpenItems(ChunkPosition opened, List<ItemStack> items) {
         List<Port> updated = new ArrayList<>(ports.size());
         for (Port port : ports) {
-            if (port.pos.equals(opened) && !port.networked && (port.canRoute(ITEM) || port.index == CONTROLLER_SLOT)) {
+            boolean sharedSlots = port.index == DIRECT_DUAL_INPUT && !port.items.isEmpty();
+            if (port.pos.equals(opened) && !sharedSlots && !port.networked && (port.canRoute(ITEM) || port.index == CONTROLLER_SLOT)) {
                 List<ItemStack> local = ordered && !items.isEmpty() ? Collections.singletonList(items.get(0)) : items;
                 port = new Port(port.pos, port.kinds, port.color, port.buffered, false, port.index, port.fluidSlots,
                         local, port.fluids);
             }
             updated.add(port);
         }
-        return new MachineSnapshot(formed, separated, ordered, structureVersion, structure, updated);
+        return new MachineSnapshot(formed, separated, ordered, structureVersion, structure, updated, recipeMap);
     }
 
     boolean sameContents(MachineSnapshot other) {
         if (formed != other.formed || separated != other.separated || ordered != other.ordered
+                || !Objects.equals(recipeMap, other.recipeMap)
                 || structureVersion != other.structureVersion || ports.size() != other.ports.size()) {
             return false;
         }
@@ -71,16 +83,78 @@ final class MachineSnapshot {
         return true;
     }
 
-    static final class Port {
-        final ChunkPosition pos;
-        final int kinds;
-        final int color;
-        final boolean buffered;
-        final boolean networked;
-        final int index;
-        final int fluidSlots;
-        final List<ItemStack> items;
-        final List<FluidStack> fluids;
+    public List<List<Port>> inputGroups(ChunkPosition opened) {
+        if (!formed) return Collections.emptyList();
+        List<List<Port>> groups = ordered ? Collections.singletonList(ports) : groups();
+        if (opened == null) return groups;
+        List<List<Port>> matches = new ArrayList<>();
+        for (List<Port> group : groups) {
+            if (group.stream().anyMatch(port -> port.pos.equals(opened))) matches.add(group);
+        }
+        return matches;
+    }
+
+    private List<List<Port>> groups() {
+        List<List<Port>> groups = new ArrayList<>();
+        List<Port> standard = new ArrayList<>();
+        Set<Integer> colors = new LinkedHashSet<>();
+        for (Port port : ports) {
+            if (port.buffered) {
+                groups.add(Collections.singletonList(port));
+            } else {
+                standard.add(port);
+                if (port.color != -1) {
+                    colors.add(port.color);
+                }
+            }
+        }
+        if (colors.isEmpty()) {
+            colors.add(-1);
+        }
+        for (int color : colors) {
+            List<Port> shared = new ArrayList<>();
+            List<Port> itemBuses = new ArrayList<>();
+            for (Port port : standard) {
+                if (port.color != -1 && port.color != color) {
+                    continue;
+                }
+                if (separated && port.kinds == 0 && port.index == STOCKING_LOCAL_SLOTS) {
+                    continue;
+                }
+                if (separated && port.canRoute(ITEM)) {
+                    itemBuses.add(port);
+                } else {
+                    shared.add(port);
+                }
+            }
+            if (itemBuses.isEmpty()) {
+                groups.add(shared);
+            } else {
+                for (Port itemBus : itemBuses) {
+                    List<Port> group = new ArrayList<>(shared);
+                    group.add(itemBus);
+                    for (Port port : standard) {
+                        if (port.index == STOCKING_LOCAL_SLOTS && itemBus.pos.equals(port.pos)) {
+                            group.add(port);
+                        }
+                    }
+                    groups.add(group);
+                }
+            }
+        }
+        return groups;
+    }
+
+    public static final class Port {
+        public final ChunkPosition pos;
+        public final int kinds;
+        public final int color;
+        public final boolean buffered;
+        public final boolean networked;
+        public final int index;
+        public final int fluidSlots;
+        public final List<ItemStack> items;
+        public final List<FluidStack> fluids;
 
         Port(ChunkPosition pos, int kinds, int color, boolean buffered, List<ItemStack> items, List<FluidStack> fluids) {
             this(pos, kinds, color, buffered, false, -1, 1, items, fluids);
@@ -99,7 +173,7 @@ final class MachineSnapshot {
             this.fluids = fluids;
         }
 
-        boolean canRoute(int kind) {
+        public boolean canRoute(int kind) {
             return (kinds & kind) != 0 && (!buffered || index == DIRECT_DUAL_INPUT);
         }
 

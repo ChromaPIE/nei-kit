@@ -296,7 +296,8 @@ public final class MachineProbeNetwork {
                 }
                 ports.add(new MachineSnapshot.Port(portPos, kinds, color, buffered, networked, index, fluidSlots, items, fluids));
             }
-            snapshot = new MachineSnapshot(formed, separated, ordered, structureVersion, structure, ports);
+            String recipeMap = buf.isReadable() ? ByteBufUtils.readUTF8String(buf) : null;
+            snapshot = new MachineSnapshot(formed, separated, ordered, structureVersion, structure, ports, recipeMap);
         }
 
         @Override
@@ -335,6 +336,7 @@ public final class MachineProbeNetwork {
                     ByteBufUtils.writeTag(buf, fluid.writeToNBT(new NBTTagCompound()));
                 }
             }
+            if (snapshot.recipeMap != null) ByteBufUtils.writeUTF8String(buf, snapshot.recipeMap);
         }
     }
 

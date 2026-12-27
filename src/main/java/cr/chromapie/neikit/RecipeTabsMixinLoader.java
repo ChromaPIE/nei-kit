@@ -15,6 +15,10 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
         return "mixins.neikit.json";
     }
 
+    static boolean needsMachineTransfer() {
+        return RecipeTabsMixinLoader.class.getClassLoader().getResource("gregtech/nei/transfer/RecipeTransferContainer.class") == null;
+    }
+
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         List<String> mixins = new ArrayList<>();
@@ -24,6 +28,8 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("RecipeTabsMixin");
             mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
+            mixins.add("AutoCraftingMixin");
+            mixins.add("BookmarkGridMixin");
             mixins.add("HotkeyEventMixin");
             mixins.add("InputTooltipMixin");
             if (loadedMods.contains("chromatictooltips") && loadedMods.contains("chromatictooltipscompat")) {
@@ -35,11 +41,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 mixins.add("PreparationChainTooltipMixin");
                 mixins.add("PreparationRecipeTooltipMixin");
                 mixins.add("PreparationTooltipCacheMixin");
-                mixins.add("PreparationCraftingMixin");
                 mixins.add("PreparationInventoryMixin");
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
-                mixins.add("PreparationGridMixin");
                 mixins.add("PreparationSorterMixin");
                 if (terminals) {
                     mixins.add("TerminalCacheMixin");
@@ -56,6 +60,12 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("TerminalExtractionMixin");
         }
         if (loadedMods.contains("gregtech")) {
+            if (needsMachineTransfer()) {
+                mixins.add("GregTechMoltenCellMixin");
+                if (loadedMods.contains("modularui2") && FMLLaunchHandler.side().isClient()) {
+                    mixins.add("GregTechTransferMixin");
+                }
+            }
             mixins.add("GregTechStructureCheckMixin");
             mixins.add("GregTechStructurePieceMixin");
             mixins.add("GregTechAssemblyLineMixin");

@@ -2,9 +2,12 @@ package cr.chromapie.neikit;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerFurnace;
 import net.minecraft.inventory.ContainerWorkbench;
@@ -14,15 +17,19 @@ import net.minecraft.inventory.SlotCrafting;
 import net.minecraft.inventory.SlotFurnace;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.ChunkPosition;
 
 import com.cleanroommc.modularui.factory.GuiData;
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.value.sync.IntSyncValue;
 import com.cleanroommc.modularui.value.sync.ModularSyncManager;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot;
 
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.relauncher.Side;
+import cpw.mods.fml.relauncher.SideOnly;
 import cr.chromapie.neikit.mixin.GregTechInventoryAccess;
 import cr.chromapie.neikit.preparation.Preparation;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -36,13 +43,13 @@ import gregtech.api.modularui2.ProxiedMteGui.ProxiedMteGuiData;
 import gregtech.common.tileentities.machines.IDualInputHatch;
 import gregtech.common.tileentities.machines.MTEHatchInputBusME;
 
-final class MachineWindow {
+public final class MachineWindow {
     private static final boolean GT = Loader.isModLoaded("gregtech");
     private static final boolean MUI = Loader.isModLoaded("modularui");
 
     private MachineWindow() {}
 
-    static TileEntity tile(Container container) {
+    public static TileEntity tile(Container container) {
         if (Preparation.enabled && Modular.isModular(container)) return Modular.tile(container);
         TileEntity found = null;
         for (Object entry : container.inventorySlots) {
@@ -60,13 +67,25 @@ final class MachineWindow {
         return GT && GregTechMachineProbe.isGregTech(tile);
     }
 
+    public static Map<ChunkPosition, MachineSnapshot> controllers(TileEntity tile, EntityPlayerMP player) {
+        Map<ChunkPosition, MachineSnapshot> machines = new LinkedHashMap<>();
+        if (isGregTech(tile) && !tile.isInvalid() && tile.getWorldObj() == player.worldObj) {
+            GregTechMachineProbe.window(tile, player, machines);
+        }
+        return machines;
+    }
+
     static boolean multiblock(TileEntity tile) {
         return isGregTech(tile) && GregTech.multiblock(tile);
     }
 
-    static List<ItemStack> virtualMolds(Container container) {
-        if (!Preparation.enabled || !Modular.hasMoldSelector(container)) return Collections.emptyList();
+    public static List<ItemStack> virtualMolds(Container container) {
+        if (!Preparation.enabled || Modular.moldSelector(container) == null) return Collections.emptyList();
         return GtnrMolds.CATALOG;
+    }
+
+    public static boolean hasManualMoldSlots(Object bus) {
+        return bus.getClass().getName().equals("com.xyp.gtneverreset.common.machine.hatch.SuperMTEHatchCraftingInputME");
     }
 
     private static final class GtnrMolds {
@@ -82,12 +101,14 @@ final class MachineWindow {
         }
     }
 
+    @SideOnly(Side.CLIENT)
     static boolean interactive(Slot slot, EntityPlayer player) {
         return slot.func_111238_b() && !(slot instanceof SlotCrafting || slot instanceof SlotFurnace)
                 && (!Preparation.enabled || Modular.real(slot)) && (!MUI || Legacy.real(slot))
                 && slot.canTakeStack(player);
     }
 
+    @SideOnly(Side.CLIENT)
     static boolean input(Container container, TileEntity tile, Slot slot, ItemStack stack) {
         int index = slot.getSlotIndex();
         if (container instanceof ContainerFurnace) return index == 0 && slot.inventory == tile;
@@ -99,19 +120,19 @@ final class MachineWindow {
         return slot.isItemValid(stack) && ((IInventory) tile).isItemValidForSlot(index, stack);
     }
 
-    private static final class Modular {
+    public static final class Modular {
         static boolean isModular(Container container) {
             return container instanceof ModularContainer;
         }
 
-        static boolean hasMoldSelector(Container container) {
-            if (!isModular(container) || !Loader.isModLoaded("gtneverreset")) return false;
+        public static IntSyncValue moldSelector(Container container) {
+            if (!isModular(container) || !Loader.isModLoaded("gtneverreset")) return null;
             ModularContainer modular = (ModularContainer) container;
-            if (modular.isClientOnly()) return false;
+            if (modular.isClientOnly()) return null;
             ModularSyncManager sync = modular.getSyncManager();
-            // GTNR registers these on single machines and crafting input hatches respectively.
-            return sync.findSyncHandlerNullable("gtnrVirtualMold") != null
-                    || sync.findSyncHandlerNullable("ghostMoldIndex") != null;
+            Object selector = sync.findSyncHandlerNullable("gtnrVirtualMold");
+            if (selector == null) selector = sync.findSyncHandlerNullable("ghostMoldIndex");
+            return selector instanceof IntSyncValue ? (IntSyncValue) selector : null;
         }
 
         static TileEntity tile(Container container) {
@@ -143,7 +164,7 @@ final class MachineWindow {
         }
     }
 
-    private static final class GregTech {
+    public static final class GregTech {
         static boolean multiblock(TileEntity tile) {
             IMetaTileEntity meta = ((IGregTechTileEntity) tile).getMetaTileEntity();
             return meta instanceof MTEMultiBlockBase || meta instanceof MTEHatch;
@@ -172,20 +193,27 @@ final class MachineWindow {
             return (TileEntity) ((GregTechInventoryAccess) inventory).neikit$machine().getBaseMetaTileEntity();
         }
 
+        public static boolean itemSlot(MetaTileEntity owner, int index) {
+            if (owner instanceof MTEBasicMachine) {
+                MTEBasicMachine basic = (MTEBasicMachine) owner;
+                return index >= basic.getInputSlot() && index < basic.getInputSlot() + basic.mInputSlotCount;
+            }
+            if (owner instanceof MTEHatchInputBusME) return index == ((MTEHatchInputBusME) owner).getManualSlot();
+            if (!(owner instanceof MTEHatchInputBus)) return false;
+            MTEHatchInputBus bus = (MTEHatchInputBus) owner;
+            int circuit = bus.getCircuitSlot();
+            if (hasManualMoldSlots(bus)) return index > circuit && index <= circuit + 9;
+            return index != circuit && bus.isValidSlot(index);
+        }
+
         static boolean input(TileEntity tile, Slot slot, int index) {
             IMetaTileEntity meta = ((IGregTechTileEntity) tile).getMetaTileEntity();
             if (!(meta instanceof MetaTileEntity)) return false;
             Object handler = slot instanceof ModularSlot ? ((ModularSlot) slot).getItemHandler()
                     : slot instanceof BaseSlot ? ((BaseSlot) slot).getItemHandler() : null;
             if (slot.inventory != tile && handler != ((MetaTileEntity) meta).getInventoryHandler()) return false;
-            if (meta instanceof MTEBasicMachine) {
-                MTEBasicMachine basic = (MTEBasicMachine) meta;
-                return index >= basic.getInputSlot() && index < basic.getInputSlot() + basic.mInputSlotCount
-                        || index == basic.getSpecialSlotIndex();
-            }
-            if (meta instanceof MTEHatchInputBusME) return index == ((MTEHatchInputBusME) meta).getManualSlot();
-            if (meta instanceof MTEHatchInputBus) return ((MTEHatchInputBus) meta).isValidSlot(index)
-                    && index != ((MTEHatchInputBus) meta).getCircuitSlot();
+            if (meta instanceof MTEBasicMachine && index == ((MTEBasicMachine) meta).getSpecialSlotIndex()) return true;
+            if (meta instanceof MTEHatchInputBus || meta instanceof MTEBasicMachine) return itemSlot((MetaTileEntity) meta, index);
             if (meta instanceof MTEMultiBlockBase) return index == ((MTEMultiBlockBase) meta).getControllerSlotIndex();
             return meta instanceof IDualInputHatch;
         }

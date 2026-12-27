@@ -3,10 +3,8 @@ package cr.chromapie.neikit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.ChunkPosition;
@@ -30,7 +28,7 @@ final class MachineReadiness {
             return orderedInputs(step, machine.ports);
         }
         Choice best = null;
-        for (List<MachineSnapshot.Port> group : groups(machine)) {
+        for (List<MachineSnapshot.Port> group : machine.inputGroups(null)) {
             Choice choice = new Choice(step.machineDemands, group);
             if (best == null || choice.betterThan(best)) {
                 best = choice;
@@ -162,57 +160,6 @@ final class MachineReadiness {
             networkUsed.add(stock);
             return stock.remaining;
         }
-    }
-
-    static List<List<MachineSnapshot.Port>> groups(MachineSnapshot machine) {
-        List<List<MachineSnapshot.Port>> groups = new ArrayList<>();
-        List<MachineSnapshot.Port> standard = new ArrayList<>();
-        Set<Integer> colors = new LinkedHashSet<>();
-        for (MachineSnapshot.Port port : machine.ports) {
-            if (port.buffered) {
-                groups.add(Collections.singletonList(port));
-            } else {
-                standard.add(port);
-                if (port.color != -1) {
-                    colors.add(port.color);
-                }
-            }
-        }
-        if (colors.isEmpty()) {
-            colors.add(-1);
-        }
-        for (int color : colors) {
-            List<MachineSnapshot.Port> shared = new ArrayList<>();
-            List<MachineSnapshot.Port> itemBuses = new ArrayList<>();
-            for (MachineSnapshot.Port port : standard) {
-                if (port.color != -1 && port.color != color) {
-                    continue;
-                }
-                if (machine.separated && port.kinds == 0 && port.index == MachineSnapshot.STOCKING_LOCAL_SLOTS) {
-                    continue;
-                }
-                if (machine.separated && (port.kinds & MachineSnapshot.ITEM) != 0) {
-                    itemBuses.add(port);
-                } else {
-                    shared.add(port);
-                }
-            }
-            if (itemBuses.isEmpty()) {
-                groups.add(shared);
-            } else {
-                for (MachineSnapshot.Port itemBus : itemBuses) {
-                    List<MachineSnapshot.Port> group = new ArrayList<>(shared);
-                    group.add(itemBus);
-                    for (MachineSnapshot.Port port : standard) {
-                        if (port.index == MachineSnapshot.STOCKING_LOCAL_SLOTS && itemBus.pos.equals(port.pos)) {
-                            group.add(port);
-                        }
-                    }
-                    groups.add(group);
-                }
-            }
-        }
-        return groups;
     }
 
     static final class Demand {

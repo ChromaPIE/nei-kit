@@ -37,6 +37,10 @@ public final class PreparationNetwork {
     }
 
     static boolean send(IPacket packet) {
+        return send(CHANNEL, packet);
+    }
+
+    public static boolean send(NetworkChannel channel, IPacket packet) {
         // Legacy C17 packets reserve one byte for the SimpleImpl discriminator.
         PacketBuffer buffer = new PacketBuffer(Unpooled.buffer());
         try {
@@ -47,7 +51,7 @@ public final class PreparationNetwork {
         } finally {
             buffer.release();
         }
-        CHANNEL.sendToServer(packet);
+        channel.sendToServer(packet);
         return true;
     }
 

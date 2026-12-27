@@ -56,6 +56,7 @@ import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.FMLInjectionData;
 import cpw.mods.fml.relauncher.ReflectionHelper;
 import cr.chromapie.neikit.preparation.PreparationLayoutChecks;
+import cr.chromapie.neikit.transfer.TransferChecks;
 import io.netty.buffer.ByteBuf;
 
 public final class MachineMarkerChecks {
@@ -122,11 +123,13 @@ public final class MachineMarkerChecks {
         checkFluidPull();
         checkStagedReadiness();
         checkInputHints();
+        checkSharedFluidHints();
         checkFavorites();
         checkRecipeTabs();
         checkInputIcons();
         System.out.println(checks + " crafting tracker and machine marker checks passed");
         PreparationLayoutChecks.run();
+        TransferChecks.run();
     }
 
     public static final class NeiTestAccess implements IClassTransformer {
@@ -341,6 +344,13 @@ public final class MachineMarkerChecks {
                 MachineFluids.EMPTY);
         check(result.getOrDefault(gold, 0) == 2 && result.getOrDefault(can, 0) == 1,
                 "Two complete recipes share one partially filled canister and request it once");
+        ItemStack low = can.copy();
+        canister.drain(low, 400, true);
+        source.put(low, 1);
+        result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source, MachineFluids.EMPTY);
+        check(result.getOrDefault(low, 0) == 1 && !result.contains(can),
+                "Pull the least full matching cell before opening another");
+        source.remove(low);
         source.remove(can);
         source.put(bucket, 1);
         check(CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()), held, source,
@@ -553,6 +563,9 @@ public final class MachineMarkerChecks {
         check(physical.hints.size() == 3 && !physical.hints.containsKey(setting)
                 && physical.hints.get(die).get(0).amount == 1 && physical.hints.containsKey(lens),
                 "The circuit is virtual and repeated tools are suggested once even when HUD icons are off");
+        List<ItemStack> circuits = physical.hints.get(gold).get(0).circuits;
+        check(circuits.size() == 1 && circuits.get(0).getItemDamage() == 7 && circuits.get(0).getItem() == circuit,
+                "The hint keeps the programmed circuit setting separate from reusable tools");
         InputAllocation selector = new InputAllocation(inventory, null, Collections.singletonList(mold));
         selector.allocate(machine, LEFT, Collections.singletonList(step));
         check(selector.hints.size() == 2 && selector.hints.containsKey(gold) && selector.hints.containsKey(lens),
@@ -638,8 +651,14 @@ public final class MachineMarkerChecks {
         ItemStack bucket = new ItemStack(Items.water_bucket);
         InputAllocation fluid = new InputAllocation(Arrays.asList(iron, bucket), null);
         fluid.allocate(machine(bus, port(RIGHT, -1, false, stock(FluidRegistry.WATER, 200))), null, Collections.singletonList(wet));
-        check(fluid.hints.get(bucket).get(0).amount == 1 && fluid.hints.get(iron).get(0).amount == 6,
-                "A physical bucket and a sibling tank satisfy the exact fluid amount");
+        check(fluid.hints.get(bucket).get(0).quantity().equals("1000 L") && fluid.hints.get(iron).get(0).quantity().equals("6"),
+                "A bucket contributes litres while ingots retain their item count");
+        InputAllocation topUp = new InputAllocation(Arrays.asList(iron, bucket), null);
+        topUp.allocate(machine(bus, port(RIGHT, -1, false, stock(FluidRegistry.WATER, 1056))), null,
+                Collections.singletonList(wet));
+        InputAllocation.Hint pour = topUp.hints.get(bucket).get(0);
+        check(pour.quantity().equals("144 L") && StackInfo.getFluid(pour.fluidIcon).isFluidStackIdentical(stock(FluidRegistry.WATER, 144)),
+                "The fluid icon and quantity show the exact shortfall even for a whole bucket");
         Plan.Step ordered = hintStep(Items.diamond, Arrays.asList(exact, metal), Arrays.asList(
                 new MachineReadiness.OrderedInput(0, iron, Collections.singletonList(iron)),
                 new MachineReadiness.OrderedInput(1, gold, Collections.singletonList(gold))));
@@ -690,6 +709,37 @@ public final class MachineMarkerChecks {
         installed.allocate(empty.withOpenItems(LEFT, Arrays.asList(new ItemStack(Items.iron_ingot, 2), gold)), LEFT,
                 Collections.singletonList(hintStep(Items.stick, Arrays.asList(flexible, metal), Collections.emptyList())));
         check(installed.hints.isEmpty(), "Compatible inputs already in the machine take precedence over carried variants");
+    }
+
+    private static void checkSharedFluidHints() {
+        MachineSnapshot dual = machine(directDualPort(LEFT, Collections.emptyList(), Collections.emptyList()));
+        ItemStack bucket = new ItemStack(Items.water_bucket);
+        ItemStack iron = new ItemStack(Items.iron_ingot, 4);
+        MachineReadiness.Demand metal = new MachineReadiness.Demand(Collections.singletonList(iron), Collections.emptyList(), 1, 1);
+        MachineReadiness.Demand whole = new MachineReadiness.Demand(Collections.singletonList(bucket), Collections.emptyList(), 1, 1);
+        Plan.Step filledBucket = hintStep(Items.stick, Collections.singletonList(whole), Collections.emptyList());
+        List<Plan.Step> steps = Arrays.asList(
+                hintStep(Items.diamond, Arrays.asList(metal, demand(144, 144, FluidRegistry.WATER)), Collections.emptyList()),
+                filledBucket,
+                hintStep(Items.emerald, Arrays.asList(metal, demand(576, 576, FluidRegistry.WATER)), Collections.emptyList()),
+                hintStep(Items.gold_ingot, Arrays.asList(metal, demand(280, 280, FluidRegistry.WATER)), Collections.emptyList()),
+                hintStep(Items.brick, Arrays.asList(metal, demand(1, 1, FluidRegistry.WATER)), Collections.emptyList()));
+        InputAllocation allocation = new InputAllocation(Arrays.asList(iron, bucket), null);
+        allocation.allocate(dual, LEFT, steps);
+        List<InputAllocation.Hint> fluid = allocation.hints.get(bucket);
+        check(fluid.size() == 3 && fluid.get(0).amount == 144 && fluid.get(1).amount == 576 && fluid.get(2).amount == 280
+                && allocation.hints.get(iron).size() == 3, "Three recipes share exactly one bucket by volume");
+        check(fluid.get(0).color != fluid.get(1).color && fluid.get(2).color == allocation.hints.get(iron).get(2).color,
+                "Each portion keeps the color of its recipe");
+        InputAllocation poured = new InputAllocation(Collections.singletonList(iron), null);
+        poured.allocate(machine(directDualPort(LEFT, Collections.emptyList(),
+                Collections.singletonList(stock(FluidRegistry.WATER, 1000)))), LEFT, steps);
+        check(poured.hints.get(iron).size() == 3 && poured.hints.get(iron).get(2).product == fluid.get(2).product,
+                "Pouring the container into the hatch keeps the same recipes highlighted");
+        InputAllocation physical = new InputAllocation(Arrays.asList(iron, bucket), null);
+        physical.allocate(dual, LEFT, Arrays.asList(filledBucket, steps.get(0)));
+        check(physical.hints.size() == 1 && physical.hints.get(bucket).get(0).fluidIcon == null,
+                "A bucket reserved as a physical item supplies no fluid");
     }
 
     private static Plan.Step hintStep(Item product, List<MachineReadiness.Demand> demands,
@@ -924,6 +974,19 @@ public final class MachineMarkerChecks {
                     "Window updates are scoped to one container session");
         } finally {
             request.release();
+        }
+        MachineSnapshot window = new MachineSnapshot(true, false, false, 0, Collections.emptyList(), original.ports,
+                "gt.recipe.extruder");
+        ByteBuf windowBytes = ((FMLProxyPacket) network.windows.getPacketFrom(
+                new MachineProbeNetwork.Reply(-7, 937, LEFT, window))).payload();
+        try {
+            windowBytes.readUnsignedByte();
+            MachineProbeNetwork.Reply decoded = new MachineProbeNetwork.Reply();
+            decoded.fromBytes(windowBytes);
+            check(window.sameContents(decoded.snapshot) && !windowBytes.isReadable(),
+                    "The open machine reports its active recipe map");
+        } finally {
+            windowBytes.release();
         }
         FMLProxyPacket packet = (FMLProxyPacket) network.channel.getPacketFrom(
                 new MachineProbeNetwork.Reply(-7, 113, LEFT, original));
