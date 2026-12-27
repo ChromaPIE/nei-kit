@@ -31,11 +31,14 @@ import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
 import com.cleanroommc.modularui.theme.WidgetThemeEntry;
 import com.cleanroommc.modularui.utils.Alignment;
 import com.cleanroommc.modularui.utils.item.InvWrapper;
+import com.cleanroommc.modularui.value.StringValue;
 import com.cleanroommc.modularui.value.sync.InteractionSyncHandler;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.widget.ParentWidget;
 import com.cleanroommc.modularui.widgets.ButtonWidget;
 import com.cleanroommc.modularui.widgets.SlotGroupWidget;
+import com.cleanroommc.modularui.widgets.menu.DropdownWidget;
+import com.cleanroommc.modularui.widgets.menu.Menu;
 import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import codechicken.nei.NEIClientConfig;
@@ -82,7 +85,6 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                 .child(pageButton("‹", PREVIOUS_PAGE_X, -1, storage))
                 .child(pageButton("›", NEXT_PAGE_X, 1, storage))
                 .child(storage)
-                .child(filterButton(storage))
                 .child(label("container.inventory", 7, 136))
                 .child(SlotGroupWidget.playerInventory(false).pos(7, 148))
                 .child(label(KEY + "chests", 179, 8))
@@ -96,6 +98,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         for (int i = 0; i < 9; i++) {
             panel.child(new ItemSlot().slot(matrix, i).pos(GRID_X + i % 3 * 18, GRID_Y + i / 3 * 18));
         }
+        if (data.isClient()) MachineFilter.attach(panel, storage);
         return panel;
     }
 
@@ -118,14 +121,54 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                 .onMousePressed(button -> button == 0 && storage.movePage(direction));
     }
 
-    private static ButtonWidget<?> filterButton(PackedGrid storage) {
-        ButtonWidget<?> button = new ButtonWidget<>().name("machine_filter").pos(58, 4).size(48, 15)
-                .overlay(IKey.dynamic(storage::filterCaption))
-                .onMousePressed(mouse -> storage.filter(mouse));
-        button.tooltipDynamic(tooltip -> tooltip.addLine(IKey.str(storage.filterLabel()))
-                .addLine(IKey.lang(KEY + "filter.tooltip")));
-        button.tooltip().setAutoUpdate(true);
-        return button;
+    @SideOnly(Side.CLIENT)
+    private static final class MachineFilter extends DropdownWidget<String, MachineFilter> {
+        private final PackedGrid storage;
+        private List<String> menuOptions;
+
+        static void attach(ModularPanel panel, PackedGrid storage) {
+            panel.child(new MachineFilter(storage));
+        }
+
+        private MachineFilter(PackedGrid storage) {
+            super("machine_filter", String.class);
+            this.storage = storage;
+            pos(58, 4).size(48, 15);
+            directionDown();
+            maxVerticalMenuSize(144);
+            value(new StringValue.Dynamic(() -> storage.machine, storage::selectMachine));
+            optionToWidget((id, selected) -> {
+                if (selected) {
+                    return IKey.dynamic(storage::filterCaption).asWidget().textAlign(Alignment.Center).size(48, 15);
+                }
+                String label = PackedGrid.machineLabel(id);
+                String caption = net.minecraft.client.Minecraft.getMinecraft().fontRenderer.trimStringToWidth(label, 124);
+                return IKey.dynamic(() -> java.util.Objects.equals(id, storage.machine) ? "> " + caption : caption)
+                        .asWidget().textAlign(Alignment.Center).widthRel(1).height(18)
+                        .tooltip(tip -> tip.addLine(IKey.str(label)));
+            });
+            tooltipDynamic(tip -> tip.addLine(IKey.str(PackedGrid.machineLabel(storage.machine)))
+                    .addLine(IKey.lang(KEY + "filter.tooltip")));
+            tooltip().setAutoUpdate(true);
+        }
+
+        @Override
+        public void openMenu(boolean soft) {
+            if (storage.machines.size() == 1) {
+                PreparationClient.notice("select_tree");
+                return;
+            }
+            if (menuOptions != storage.machines) deleteMenu();
+            super.openMenu(soft);
+        }
+
+        @Override
+        protected Menu<?> createMenu() {
+            clearOptions();
+            menuOptions = storage.machines;
+            options(menuOptions);
+            return super.createMenu().width(148);
+        }
     }
 
     private static ButtonWidget<?> transferButton(GuiData data, PreparationContainer container, PackedGrid storage) {
@@ -266,27 +309,22 @@ final class PreparationUi implements IGuiHolder<GuiData> {
 
         @SideOnly(Side.CLIENT)
         private String filterCaption() {
-            if (machine == null) return net.minecraft.client.resources.I18n.format(KEY + "filter");
-            return net.minecraft.client.Minecraft.getMinecraft().fontRenderer.trimStringToWidth(filterLabel(), 44);
+            String label = machine == null ? net.minecraft.client.resources.I18n.format(KEY + "filter")
+                    : machineLabel(machine);
+            return net.minecraft.client.Minecraft.getMinecraft().fontRenderer.trimStringToWidth(label, 34) + " ▼";
         }
 
         @SideOnly(Side.CLIENT)
-        private String filterLabel() {
-            return machine == null ? net.minecraft.client.resources.I18n.format(KEY + "all") : RecipeMachines.title(machine);
+        private static String machineLabel(String id) {
+            return id == null ? net.minecraft.client.resources.I18n.format(KEY + "all") : RecipeMachines.title(id);
         }
 
         @SideOnly(Side.CLIENT)
-        private boolean filter(int mouse) {
-            if (mouse > 2) return false;
-            if (machines.size() == 1) {
-                PreparationClient.notice("select_tree");
-                return true;
-            }
-            int index = machines.indexOf(machine);
-            machine = mouse == 2 ? null : machines.get(Math.floorMod(index + (mouse == 0 ? 1 : -1), machines.size()));
+        private void selectMachine(String id) {
+            if (!machines.contains(id)) return;
+            machine = id;
             revision = -1;
             page = 0;
-            return true;
         }
 
         PackedGrid(PreparationContainer container) {
@@ -334,7 +372,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                         if (input.recipeId != null) names.add(input.recipeId.getHandlerName());
                     }
                     machines = new ArrayList<>(names);
-                    if (!machines.contains(machine)) machine = null;
+                    if (!machines.contains(machine)) selectMachine(null);
                 }
                 ingredients = activeIngredients;
                 fluidUses = activeFluids;
