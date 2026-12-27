@@ -58,7 +58,7 @@ public final class InputAllocation {
             if (best == null) continue;
             best.reserved.forEach((stack, amount) -> used.merge(stack, amount, Long::sum));
             // A shared hatch may report more than one controller for the same step.
-            int color = Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
+            int color = step.recipeColor != 0 ? step.recipeColor : Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
             assigned.add(step);
             best.toLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
                     .add(new Hint(step, color, amount)));

@@ -130,6 +130,20 @@ final class PreparationStock implements IExtendedEntityProperties {
     }
 
     void transferToPlayer(EntityPlayer player, Iterable<ItemStack> requests) {
+        ItemStack[] inventory = player.inventory.mainInventory.clone();
+        ItemStack[] available = slots().clone();
+        for (ItemStack request : requests) {
+            if (!StockMoves.storeInPlayer(inventory, request, player.inventory.getInventoryStackLimit())) return;
+            int remaining = request.stackSize;
+            for (int i = 0; i < available.length && remaining > 0; i++) {
+                ItemStack stack = available[i];
+                if (!StockMoves.sameItem(request, stack)) continue;
+                int count = Math.min(stack.stackSize, remaining);
+                remaining -= count;
+                available[i] = count == stack.stackSize ? null : StockMoves.copyWithCount(stack, stack.stackSize - count);
+            }
+            if (remaining != 0) return;
+        }
         for (ItemStack request : requests) {
             int remaining = Math.min(request.stackSize, StockMoves.playerRoom(player.inventory, request));
             for (int i = 0; i < SIZE && remaining > 0; i++) {

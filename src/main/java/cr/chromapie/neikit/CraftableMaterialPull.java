@@ -44,6 +44,7 @@ public final class CraftableMaterialPull {
     private final int groupId;
     private final BookmarkGroup group;
     private final MaterialChain chain;
+    private String machine;
 
     private CraftableMaterialPull(BookmarkGrid grid, int groupId, GuiContainer gui) {
         this.gui = gui;
@@ -62,6 +63,12 @@ public final class CraftableMaterialPull {
 
     public static void pull(BookmarkGrid grid, int groupId, GuiContainer gui) {
         pending = new CraftableMaterialPull(grid, groupId, gui);
+        if (pending.chain.fluidHandlers().isEmpty()) finish(MachineFluids.EMPTY, false);
+    }
+
+    public static void pullRecipe(BookmarkGrid grid, int groupId, GuiContainer gui, String machine) {
+        pending = new CraftableMaterialPull(grid, groupId, gui);
+        pending.machine = machine;
         if (pending.chain.fluidHandlers().isEmpty()) finish(MachineFluids.EMPTY, false);
     }
 
@@ -100,9 +107,11 @@ public final class CraftableMaterialPull {
                 source.addAll(handler.getStorageStacks(gui));
             }
         }
-        ItemStackAmount materials = select(chain, held, source, fluids);
+        ItemStackAmount materials = taking ? selectRecipe(chain, held, source, fluids, machine, gui.mc.thePlayer.inventory.mainInventory)
+                : select(chain, held, source, fluids);
         if (materials.isEmpty()) return;
-        if (Preparation.enabled && PreparationClient.pull(gui, materials)) {
+        if (taking ? PreparationClient.pullRound(gui, materials)
+                : Preparation.enabled && PreparationClient.pull(gui, materials)) {
             ItemPanels.bookmarkPanel.clearTooltips();
             return;
         }
@@ -140,8 +149,18 @@ public final class CraftableMaterialPull {
         }
     }
 
+    static ItemStackAmount selectRecipe(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
+            MachineFluids fluids, String machine, ItemStack[] inventory) {
+        return select(chain, player, container, fluids, inventory, machine);
+    }
+
     static ItemStackAmount select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
             MachineFluids fluids) {
+        return select(chain, player, container, fluids, null, null);
+    }
+
+    private static ItemStackAmount select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
+            MachineFluids fluids, ItemStack[] inventory, String machine) {
         ItemStackAmount materials = new ItemStackAmount();
         if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
             return materials;
@@ -164,18 +183,17 @@ public final class CraftableMaterialPull {
         StackInfo.pauseItemDamageSound(true);
         try {
             for (RecipeId recipe : order) {
-                stock.reserve(recipe, pending.get(recipe));
+                if (inventory == null) {
+                    stock.reserve(recipe, pending.get(recipe));
+                } else if ((machine == null || machine.equals(recipe.getHandlerName()))
+                        && stock.fitRounds(recipe, pending.get(recipe), inventory)) {
+                    break;
+                }
             }
         } finally {
             StackInfo.pauseItemDamageSound(false);
         }
-        for (BookmarkItem item : chain.initialItems) {
-            long amount = stock.reserved.amounts.getOrDefault(item, 0L);
-            if (item.groupId != MaterialChain.ON_HAND && amount > 0) {
-                materials.add(item.getItemStack(amount));
-            }
-        }
-        return materials;
+        return stock.materials(stock.reserved);
     }
 
     private static void addInDependencyOrder(RecipeId recipe, MaterialChain chain, Map<RecipeId, Long> pending,
@@ -198,6 +216,35 @@ public final class CraftableMaterialPull {
 
         PhysicalStock(MaterialChain chain) {
             super(chain);
+        }
+
+        private ItemStackAmount materials(Reservation reservation) {
+            ItemStackAmount result = new ItemStackAmount();
+            for (BookmarkItem item : initialItems) {
+                long amount = reservation.amounts.getOrDefault(item, 0L);
+                if (item.groupId != MaterialChain.ON_HAND && amount > 0) result.add(item.getItemStack(amount));
+            }
+            return result;
+        }
+
+        // Each probe starts from the same stock and includes only whole crafts of this recipe.
+        boolean fitRounds(RecipeId recipe, long maximum, ItemStack[] inventory) {
+            long low = 1;
+            long high = maximum;
+            Reservation candidate = null;
+            while (low <= high) {
+                long count = low + (high - low) / 2;
+                Reservation attempt = tryReserve(recipe, count);
+                if (attempt == null || !cr.chromapie.neikit.preparation.StockMoves.fits(inventory, materials(attempt))) {
+                    high = count - 1;
+                } else {
+                    candidate = attempt;
+                    low = count + 1;
+                }
+            }
+            if (candidate == null || materials(candidate).isEmpty()) return false;
+            reserved = candidate;
+            return true;
         }
 
         void reserve(RecipeId recipe, long crafts) {

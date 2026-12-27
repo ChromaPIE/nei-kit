@@ -89,7 +89,7 @@ public final class PreparationClient {
         });
     }
 
-    static boolean available() {
+    public static boolean available() {
         return remote != null && connected(Minecraft.getMinecraft().getNetHandler());
     }
 
@@ -146,11 +146,11 @@ public final class PreparationClient {
         return gui;
     }
 
-    static void takeCraftable(PreparationContainer container) {
+    static void takeCraftable(PreparationContainer container, String machine) {
         if (!available() || container.getPlayer().openContainer != container) return;
         if (container.getPlayer().inventory.getItemStack() != null) return;
         GuiScreen screen = Minecraft.getMinecraft().currentScreen;
-        if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen);
+        if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen, machine);
     }
 
     public static ItemStackAmount workbenchInventory(GuiContainer gui) {
@@ -265,6 +265,19 @@ public final class PreparationClient {
             if (first != gui && (first instanceof PreparationScreen || canPull(first))) return first;
         }
         return gui;
+    }
+
+    public static void sortInventory(GuiContainer gui, List<Integer> order) {
+        if (!available() || gui.mc.thePlayer.inventory.getItemStack() != null) return;
+        if (!PreparationNetwork.send(new PreparationNetwork.SortInventory(gui.inventorySlots.windowId, order,
+                gui.mc.thePlayer.inventory.mainInventory))) oversizedRequest(gui.mc);
+    }
+
+    public static boolean pullRound(GuiContainer gui, ItemStackAmount requested) {
+        if (!available() || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
+        List<ItemStack> items = new ArrayList<>(requested.values());
+        if (!PreparationNetwork.Pull.sendRound(gui.inventorySlots.windowId, items)) oversizedRequest(gui.mc);
+        return true;
     }
 
     public static boolean pull(GuiContainer gui, ItemStackAmount requested) {

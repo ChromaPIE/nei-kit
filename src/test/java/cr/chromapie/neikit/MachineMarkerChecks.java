@@ -119,6 +119,8 @@ public final class MachineMarkerChecks {
         checkSilhouettes();
         checkCraftingCompletion();
         checkCraftableMaterialPull();
+        checkRecipeBatches();
+        checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
         checkInputHints();
@@ -227,6 +229,42 @@ public final class MachineMarkerChecks {
         reopened.updateInventory(container);
         check(reopened.refresh("en_US", true).state == Plan.State.ACTIVE,
                 "Reopening the same tree starts a new session after the output was consumed");
+    }
+
+    private static void checkInventoryOrder() {
+        ItemStack[] inventory = new ItemStack[37];
+        inventory[0] = new ItemStack(Items.iron_ingot);
+        inventory[9] = new ItemStack(Items.coal);
+        inventory[11] = new ItemStack(Items.gold_ingot);
+        inventory[12] = new ItemStack(Items.iron_ingot);
+        Plan.Step recipe = new Plan.Step(Plan.Status.READY, 1, "press", "", Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                Arrays.asList(Collections.singletonList(inventory[12]), Collections.singletonList(inventory[11])), 0);
+        List<Integer> order = InputHints.order(inventory, Collections.singletonList(recipe));
+        check(order.size() == 27 && order.subList(0, 4).equals(Arrays.asList(3, 2, 0, 1)),
+                "Recipe inputs precede unrelated stacks and empty slots in the backpack");
+    }
+
+    private static void checkRecipeBatches() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack iron = new ItemStack(Items.iron_ingot, 3);
+        ItemStack gold = new ItemStack(Items.gold_ingot, 2);
+        addPullRecipe(chain, "press", new ItemStack(Items.diamond), 100, iron, gold);
+        addPullRecipe(chain, "mixer", new ItemStack(Items.emerald), 4, new ItemStack(Items.stick));
+        ItemStack[] inventory = new ItemStack[36];
+        Arrays.fill(inventory, new ItemStack(Items.coal, 64));
+        inventory[9] = null;
+        inventory[10] = null;
+        ItemStackAmount stock = ItemStackAmount.of(Arrays.asList(new ItemStack(Items.iron_ingot, 300),
+                new ItemStack(Items.gold_ingot, 200), new ItemStack(Items.stick, 20)));
+        ItemStackAmount result = CraftableMaterialPull.selectRecipe(new MaterialChain(chain, Collections.emptySet()),
+                ItemStackAmount.of(Arrays.asList(inventory)), stock, MachineFluids.EMPTY, "press", inventory);
+        check(result.size() == 2 && result.getOrDefault(iron, 0) == 63 && result.getOrDefault(gold, 0) == 42,
+                "Two free slots fit exactly 21 complete rounds of the press recipe");
+        result = CraftableMaterialPull.selectRecipe(new MaterialChain(chain, Collections.emptySet()),
+                ItemStackAmount.of(Arrays.asList(inventory)), stock, MachineFluids.EMPTY, "mixer", inventory);
+        check(result.size() == 1 && result.getOrDefault(new ItemStack(Items.stick), 0) == 4,
+                "The filter selects only the mixer recipe");
     }
 
     private static void checkCraftableMaterialPull() {

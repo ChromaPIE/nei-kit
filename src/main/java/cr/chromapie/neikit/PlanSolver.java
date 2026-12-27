@@ -216,9 +216,22 @@ final class PlanSolver extends RecipeChainMath {
                     : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe)));
+                    circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe), sortInputs(recipe), Plan.recipeColor(recipe)));
         });
         return crafts;
+    }
+
+    private List<List<ItemStack>> sortInputs(RecipeId recipe) {
+        List<List<ItemStack>> inputs = new ArrayList<>();
+        for (MachineReadiness.OrderedInput input : orderedInputs(recipe)) {
+            if (input.item != null) inputs.add(input.alternatives);
+        }
+        if (inputs.isEmpty()) {
+            for (BookmarkItem input : ingredientsByRecipe.getOrDefault(recipe, Collections.emptyList())) {
+                inputs.add(new ArrayList<>(input.permutations.values()));
+            }
+        }
+        return inputs;
     }
 
     private List<MachineReadiness.OrderedInput> orderedInputs(RecipeId recipe) {

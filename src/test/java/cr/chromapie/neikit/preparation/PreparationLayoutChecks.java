@@ -77,6 +77,11 @@ public final class PreparationLayoutChecks {
         check(page[11].source == 0 && page[12].source == 1 && page[12].amount == 1 && page[12].recipe == null,
                 "Unassigned stock follows the recipe groups");
 
+        Cell[] filtered = PreparationLayout.build(stored, 27, ingredients, Collections.emptyList(),
+                Collections.emptyMap(), first.getHandlerName()).get(0);
+        check(filtered[0].amount == 4 && filtered[1].amount == 7 && filtered[11] == null,
+                "Machine filtering retains assigned shares and hides loose stock");
+
         stored[1] = StockMoves.copyWithCount(iron, 8);
         page = PreparationLayout.build(stored, 27, ingredients,
                 Collections.singletonList(new PreparationLayout.Credit(first, StockMoves.copyWithCount(iron, 4))))

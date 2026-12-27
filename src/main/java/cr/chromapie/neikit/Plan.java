@@ -10,7 +10,12 @@ import net.minecraft.util.EnumChatFormatting;
 
 import codechicken.nei.recipe.StackInfo;
 
-final class Plan {
+public final class Plan {
+    public static int recipeColor(codechicken.nei.recipe.Recipe.RecipeId recipe) {
+        float hue = (recipe.hashCode() & 0xFFFF) / 65536F;
+        return java.awt.Color.HSBtoRGB(hue, 0.65F, 1F);
+    }
+
     enum State {
         NO_TREE, SNAPSHOT_OFF, EMPTY, ACTIVE, COMPLETE
     }
@@ -58,16 +63,19 @@ final class Plan {
         private final transient List<ItemStack> inputIcons;
         final transient List<MachineReadiness.Demand> machineDemands;
         final transient List<MachineReadiness.OrderedInput> orderedInputs;
+        final transient List<List<ItemStack>> sortInputs;
+        final transient int recipeColor;
         final List<Product> items;
 
         Step(Product item) {
             this(Status.GATHER, 0, null, "", Collections.emptyList(), Collections.emptyList(),
-                    Collections.singletonList(item), Collections.emptyList(), Collections.emptyList());
+                    Collections.singletonList(item), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), 0);
         }
 
         Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
                 List<ItemStack> reusableItems, List<Product> items,
-                List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs) {
+                List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
+                List<List<ItemStack>> sortInputs, int recipeColor) {
             this.status = status;
             this.crafts = crafts;
             this.handlerId = handlerId;
@@ -86,6 +94,15 @@ final class Plan {
             this.items = Collections.unmodifiableList(items);
             this.machineDemands = Collections.unmodifiableList(machineDemands);
             this.orderedInputs = Collections.unmodifiableList(orderedInputs);
+            this.sortInputs = sortInputs;
+            this.recipeColor = recipeColor;
+        }
+
+        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
+                List<ItemStack> reusableItems, List<Product> items, List<MachineReadiness.Demand> machineDemands,
+                List<MachineReadiness.OrderedInput> orderedInputs) {
+            this(status, crafts, handlerId, handler, circuits, reusableItems, items, machineDemands, orderedInputs,
+                    Collections.emptyList(), 0);
         }
 
         List<ItemStack> inputIcons() {

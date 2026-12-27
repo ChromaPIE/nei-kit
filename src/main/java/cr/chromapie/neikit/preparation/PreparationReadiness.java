@@ -132,9 +132,9 @@ final class PreparationReadiness {
         return container == null ? Collections.emptySet() : demand.fluidHandlers();
     }
 
-    void takeCraftable(PreparationContainer current, PreparationScreen screen) {
+    void takeCraftable(PreparationContainer current, PreparationScreen screen, String machine) {
         if (container == current && grid != null && grid.getGroup(groupId) == group && group.crafting != null) {
-            CraftableMaterialPull.pull(grid, groupId, screen);
+            CraftableMaterialPull.pullRecipe(grid, groupId, screen, machine);
         }
     }
 
@@ -174,6 +174,10 @@ final class PreparationReadiness {
             Step producer = producers.get(variant);
             if (producer == null) return MaterialStatus.BASE;
             return producer.shortOfMaterials ? MaterialStatus.MISSING : MaterialStatus.READY;
+        }
+
+        int background() {
+            return 0x90000000 | (cr.chromapie.neikit.Plan.recipeColor(recipe) & 0xFFFFFF);
         }
 
         int color(String variant) {

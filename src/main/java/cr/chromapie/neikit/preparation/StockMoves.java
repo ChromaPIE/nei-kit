@@ -7,7 +7,7 @@ import net.minecraft.item.ItemStack;
 
 import codechicken.nei.NEIServerUtils;
 
-final class StockMoves {
+public final class StockMoves {
     // Backhand appends the offhand after the hotbar and three inventory rows.
     private static final int PLAYER_STORAGE_SLOTS = 36;
 
@@ -26,6 +26,14 @@ final class StockMoves {
 
     static int limit(ItemStack stack) {
         return Math.min(64, stack.getMaxStackSize());
+    }
+
+    public static boolean fits(ItemStack[] inventory, codechicken.nei.ItemStackAmount materials) {
+        ItemStack[] snapshot = inventory.clone();
+        for (ItemStack stack : materials.values()) {
+            if (!StockMoves.storeInPlayer(snapshot, stack, 64)) return false;
+        }
+        return true;
     }
 
     static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit) {

@@ -25,6 +25,11 @@ final class PreparationLayout {
 
     static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
             Map<Integer, Map<RecipeId, Long>> fluidUses) {
+        return build(stock, capacity, ingredients, taken, fluidUses, null);
+    }
+
+    static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
+            Map<Integer, Map<RecipeId, Long>> fluidUses, String machine) {
         Map<RecipeId, List<Cell>> groups = new LinkedHashMap<>();
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
@@ -71,9 +76,13 @@ final class PreparationLayout {
         }
 
         List<Cell> cells = new ArrayList<>();
-        for (List<Cell> group : groups.values()) cells.addAll(group);
-        cells.addAll(loose);
-        while (cells.size() < capacity) cells.add(Cell.EMPTY);
+        groups.forEach((recipe, group) -> {
+            if (machine == null || machine.equals(recipe.getHandlerName())) cells.addAll(group);
+        });
+        if (machine == null) {
+            cells.addAll(loose);
+            while (cells.size() < capacity) cells.add(Cell.EMPTY);
+        }
         List<Cell[]> pages = new ArrayList<>();
         for (int start = 0; start < cells.size() || start == 0; start += PreparationStock.PAGE_SIZE) {
             Cell[] page = new Cell[PreparationStock.PAGE_SIZE];

@@ -33,6 +33,7 @@ public final class PreparationNetwork {
         CHANNEL.toClient(new Stock());
         CHANNEL.toClient(new WorkbenchResult());
         CHANNEL.toServer(new Take());
+        CHANNEL.toServer(new SortInventory());
         CHANNEL.toClient(new TakeResult());
     }
 
@@ -75,8 +76,73 @@ public final class PreparationNetwork {
         }
     }
 
+    public static final class SortInventory implements IPacket {
+        private int window;
+        private final int[] order = new int[27];
+        private final ItemStack[] expected = new ItemStack[27];
+
+        public SortInventory() {}
+
+        SortInventory(int window, List<Integer> indices, ItemStack[] inventory) {
+            this.window = window;
+            for (int i = 0; i < order.length; i++) {
+                order[i] = indices.get(i);
+                expected[i] = inventory[i + 9];
+            }
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            buf.writeByte(window);
+            for (int i = 0; i < order.length; i++) {
+                buf.writeByte(order[i]);
+                buf.writeItemStackToBuffer(expected[i]);
+            }
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            window = buf.readUnsignedByte();
+            for (int i = 0; i < order.length; i++) {
+                order[i] = buf.readUnsignedByte();
+                expected[i] = buf.readItemStackFromBuffer();
+            }
+        }
+
+        @Override
+        public IPacket executeServer(NetHandlerPlayServer handler) {
+            EntityPlayerMP player = handler.playerEntity;
+            Container container = player.openContainer;
+            if (container.windowId != window || !player.isEntityAlive() || player.inventory.getItemStack() != null
+                    || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return null;
+            if (reorder(player.inventory.mainInventory, order, expected)) {
+                player.inventory.markDirty();
+                container.detectAndSendChanges();
+            }
+            return null;
+        }
+
+        static boolean reorder(ItemStack[] inventory, int[] order, ItemStack[] expected) {
+            boolean[] used = new boolean[27];
+            for (int i = 0; i < order.length; i++) {
+                int source = order[i];
+                if (source >= used.length || used[source]
+                        || !ItemStack.areItemStacksEqual(inventory[9 + i], expected[i])) return false;
+                used[source] = true;
+            }
+            ItemStack[] snapshot = inventory.clone();
+            for (int i = 0; i < order.length; i++) inventory[9 + i] = snapshot[9 + order[i]];
+            return true;
+        }
+    }
+
     public static final class Pull implements IPacket {
         private static final int BATCH = 12;
+        private static final int ROUND = 255;
+
+        static boolean sendRound(int window, List<ItemStack> requests) {
+            return requests.size() <= ROUND && send(new Pull(window, PullPriority.PLAYER_ONLY, requests));
+        }
         private int window;
         private PullPriority priority;
         private List<ItemStack> requests;
@@ -119,7 +185,9 @@ public final class PreparationNetwork {
             window = buf.readUnsignedByte();
             int mode = buf.readUnsignedByte();
             int count = buf.readUnsignedByte();
-            if (mode >= PullPriority.values().length || count > BATCH) throw new IOException("Invalid preparation pull");
+            if (mode >= PullPriority.values().length || count > BATCH && mode != PullPriority.PLAYER_ONLY.ordinal()) {
+                throw new IOException("Invalid preparation pull");
+            }
             priority = PullPriority.values()[mode];
             requests = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
