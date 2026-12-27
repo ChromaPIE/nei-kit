@@ -451,6 +451,14 @@ public final class MachineMarkerChecks {
         Plan plan = solver.calculate(carried, empty, picked);
         check(picked.equals(plan.preview) && plan.displaySteps.get(0) == diamondStep(plan),
                 "An extraction focuses the exact recipe even when two recipes share an input");
+        check(InputHints.matchesPreview(plan, Collections.singletonList(Collections.singletonList(diamondStep(plan)))),
+                "Matching machine shows the selected recipe");
+        check(!InputHints.matchesPreview(plan, Collections.singletonList(plan.displaySteps.subList(1, plan.displaySteps.size()))),
+                "Unrelated machine keeps bookmarks");
+        check(!InputHints.matchesPreview(solver.calculate(carried, empty), Collections.singletonList(plan.steps)),
+                "No extraction keeps bookmarks");
+        check(MachineRecipePanel.local(36, 20, 0.5F) == 32 && MachineRecipePanel.local(19, 20, 1F) == -1,
+                "Scaled hover coordinates account for panel origin and outside edges");
         check(solver.calculate(empty, empty, picked).preview == null, "Empty inventory clears the preview");
     }
 

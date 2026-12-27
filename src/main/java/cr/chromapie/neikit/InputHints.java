@@ -113,6 +113,21 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     }
     private Window window;
 
+    static Plan matchingPlan(GuiContainer gui) {
+        Window current = INSTANCE.window;
+        if (gui != INSTANCE.screen || current == null || current.container != gui.inventorySlots) return null;
+        return matchesPreview(current.plan, current.matching.values()) ? current.plan : null;
+    }
+
+    static boolean matchesPreview(Plan plan, Iterable<List<Plan.Step>> matches) {
+        if (plan == null || plan.preview == null || plan.displaySteps.isEmpty()) return false;
+        // PlanSolver places the exact extracted recipe first, even for shared inputs.
+        for (List<Plan.Step> steps : matches) {
+            if (steps.contains(plan.displaySteps.get(0))) return true;
+        }
+        return false;
+    }
+
     private InputHints() {}
 
     void update(Minecraft mc, Plan plan, RecipeMachines catalog, MachineProbeClient probe) {
