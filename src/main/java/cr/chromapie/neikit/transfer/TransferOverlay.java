@@ -36,16 +36,18 @@ import codechicken.nei.api.IRecipeOverlayRenderer;
 import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.FurnaceRecipeHandler;
 import codechicken.nei.recipe.GuiOverlayButton.ItemOverlayState;
 import codechicken.nei.recipe.GuiRecipeTab;
 import codechicken.nei.recipe.IRecipeHandler;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
-import codechicken.nei.recipe.TemplateRecipeHandler;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import cr.chromapie.neikit.MachineSnapshot;
 import cr.chromapie.neikit.MachineSnapshot.Port;
 import cr.chromapie.neikit.MachineWindow;
+import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.RecipeMachines;
 import cr.chromapie.neikit.preparation.PreparationClient;
 import cr.chromapie.neikit.preparation.StockMoves;
@@ -56,6 +58,9 @@ import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.api.recipe.RecipeMap;
+import gregtech.api.recipe.RecipeMaps;
+import gregtech.api.util.GTModHandler;
+import gregtech.api.util.GTOreDictUnificator;
 import gregtech.api.util.GTUtility;
 import gregtech.api.util.item.GhostCircuitItemStackHandler;
 import gregtech.nei.GTNEIDefaultHandler;
@@ -64,8 +69,8 @@ import gregtech.nei.GTNEIDefaultHandler.FixedPositionedStack;
 @SideOnly(Side.CLIENT)
 public final class TransferOverlay implements IOverlayHandler {
     private static final AtomicInteger IDS = new AtomicInteger();
-    private static final Map<Integer, BlockingQueue<Integer>> REPLIES = new ConcurrentHashMap<>();
-    private static final ThreadLocal<ItemStackAmount> MULTIBLOCK_OUTPUTS = new ThreadLocal<>();
+    private static final Map<Integer, ProcessingRequest> REPLIES = new ConcurrentHashMap<>();
+    private static final long REPLY_TIMEOUT = TimeUnit.SECONDS.toNanos(20);
     private static volatile List<TransferOverlay> targets = Collections.emptyList();
 
     private final GuiContainer screen;
@@ -119,6 +124,8 @@ public final class TransferOverlay implements IOverlayHandler {
 
     public static void watch(GuiContainer gui, TileEntity tile, Map<ChunkPosition, MachineSnapshot> machines,
             RecipeMachines catalog, boolean changed) {
+        if (!REPLIES.isEmpty()) REPLIES.values().removeIf(request -> request.job != null
+                && (!MeContinuation.tracking(request.job) || System.nanoTime() - request.lastReply >= REPLY_TIMEOUT));
         if (gui == null || !(tile instanceof IGregTechTileEntity) || machines.isEmpty()) {
             targets = Collections.emptyList();
             return;
@@ -145,11 +152,17 @@ public final class TransferOverlay implements IOverlayHandler {
         return !current.isEmpty() && current.get(0).screen == gui;
     }
 
-    private boolean matchesMap(GTNEIDefaultHandler handler) {
-        RecipeMap<?> map = snapshot.recipeMap == null ? null : RecipeMap.ALL_RECIPE_MAPS.get(snapshot.recipeMap);
+    private RecipeMap<?> recipeMap() {
+        return snapshot.recipeMap == null ? null : RecipeMap.ALL_RECIPE_MAPS.get(snapshot.recipeMap);
+    }
+
+    private boolean matchesMap(IRecipeHandler handler) {
+        RecipeMap<?> map = recipeMap();
         if (map == null) return false;
+        if (handler.getClass() == FurnaceRecipeHandler.class) return map == RecipeMaps.furnaceRecipes;
+        if (!(handler instanceof GTNEIDefaultHandler)) return false;
         String overlay = handler.getOverlayIdentifier();
-        return map == handler.getRecipeMap()
+        return map == ((GTNEIDefaultHandler) handler).getRecipeMap()
                 || overlay != null && overlay.equals(map.getFrontend().getUIProperties().neiTransferRectId);
     }
 
@@ -158,36 +171,51 @@ public final class TransferOverlay implements IOverlayHandler {
         if (current.isEmpty() || !(handler instanceof GTNEIDefaultHandler)) return true;
         for (TransferOverlay target : current) {
             if (target.controller.equals(controller)) {
-                return target.matchesMap((GTNEIDefaultHandler) handler)
+                return target.matchesMap(handler)
                         || target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName());
             }
         }
         return false;
     }
 
-    public static TransferOverlay forRecipe(GuiContainer gui, TemplateRecipeHandler handler) {
+    public static boolean matchesFurnace(ChunkPosition controller, IRecipeHandler handler) {
+        return handler.getClass() == FurnaceRecipeHandler.class && targets.stream()
+                .anyMatch(target -> target.controller.equals(controller) && target.matchesMap(handler));
+    }
+
+    public static TransferOverlay forRecipe(GuiContainer gui, IRecipeHandler handler, int index) {
         if (!active(gui)) return null;
         TransferOverlay compatible = null;
         for (TransferOverlay target : targets) {
             if (target.screen != gui) continue;
-            if (target.matchesMap((GTNEIDefaultHandler) handler)) return target;
-            if (compatible == null && !target.categories.isEmpty()
+            if (target.matchesMap(handler)) {
+                if (handler.getClass() == FurnaceRecipeHandler.class && smeltingChoices(handler, index).isEmpty()) return null;
+                return target;
+            }
+            if (handler instanceof GTNEIDefaultHandler && compatible == null && !target.categories.isEmpty()
                     && target.categories.contains(GuiRecipeTab.getHandlerInfo(handler).getHandlerName())) compatible = target;
         }
         return compatible;
     }
 
-    public static void beginTask(GuiContainer gui) {
-        List<TransferOverlay> current = targets;
-        if (!current.isEmpty() && current.get(0).screen == gui && !(current.get(0).open instanceof MTEBasicMachine)) {
-            MULTIBLOCK_OUTPUTS.set(new ItemStackAmount());
-        } else MULTIBLOCK_OUTPUTS.remove();
+    static List<ItemStack> smeltingChoices(IRecipeHandler handler, int index) {
+        List<PositionedStack> inputs = handler.getIngredientStacks(index);
+        List<PositionedStack> outputs = handler.getResultStacks(index);
+        if (inputs.size() != 1 || outputs.size() != 1) return Collections.emptyList();
+        List<ItemStack> choices = new ArrayList<>();
+        ItemStack expected = GTOreDictUnificator.get(outputs.get(0).item);
+        for (ItemStack input : inputs.get(0).items) {
+            if (input == null) continue;
+            ItemStack single = StockMoves.copyWithCount(input, 1);
+            ItemStack output = GTModHandler.getSmeltingOutput(single, false, null);
+            if (output != null && ItemStack.areItemStacksEqual(expected, output)) choices.add(single);
+        }
+        return choices;
     }
 
     public static void addInventory(GuiContainer gui, ItemStackAmount items) {
         PreparationClient.addStock(items);
-        ItemStackAmount outputs = MULTIBLOCK_OUTPUTS.get();
-        if (outputs != null) items.putAll(outputs);
+        for (FluidStack fluid : PreparationClient.stagedFluids()) items.add(ItemFluidDisplay.createStack(fluid));
         List<TransferOverlay> current = targets;
         if (current.size() != 1 || current.get(0).screen != gui) return;
         TransferOverlay target = current.get(0);
@@ -211,7 +239,7 @@ public final class TransferOverlay implements IOverlayHandler {
 
     @Override
     public int transferRecipe(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
-        Preview preview = preview(handler.getIngredientStacks(index));
+        Preview preview = preview(handler, index);
         return send(gui, preview.recipe, multiplier, 0) ? multiplier : 0;
     }
 
@@ -225,68 +253,93 @@ public final class TransferOverlay implements IOverlayHandler {
 
     @Override
     public boolean canCraft(GuiContainer gui, IRecipeHandler handler, int index) {
-        return gui.mc.thePlayer.inventory.getItemStack() == null && preview(handler.getIngredientStacks(index)).missing == 0;
+        return gui.mc.thePlayer.inventory.getItemStack() == null
+                && (MeContinuation.currentTask() == null || MeContinuation.remaining(RecipeId.of(handler, index), 1) > 0)
+                && preview(handler, index).missing == 0;
     }
 
     @Override
     public boolean craft(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
         if (gui.mc.func_152345_ab()) return false;
+        RecipeId recipe = RecipeId.of(handler, index);
         boolean crafted = false;
         while (multiplier > 0 && AutoCraftingManager.processing() && gui.mc.currentScreen == gui) {
-            TransferOverlay current = forRecipe(gui, (TemplateRecipeHandler) handler);
+            TransferOverlay current = forRecipe(gui, handler, index);
             if (current == null) break;
-            Preview preview = current.preview(handler.getIngredientStacks(index));
+            Preview preview = current.preview(handler, index);
             if (preview.missing > 0) break;
-            int done = current.process(gui, preview.recipe, multiplier);
+            int count = MeContinuation.remaining(recipe, multiplier);
+            if (count <= 0) break;
+            int done = current.process(gui, preview.recipe, recipe, count);
             if (done <= 0) break;
-            ItemStackAmount outputs = MULTIBLOCK_OUTPUTS.get();
-            if (outputs != null) {
-                for (PositionedStack result : handler.getResultStacks(index)) {
-                    long amount = (long) StackInfo.getAmount(result.item) * done;
-                    outputs.add(result.item, amount);
-                }
-            }
             multiplier -= done;
             crafted = true;
         }
         return crafted;
     }
 
-    private int process(GuiContainer gui, MachineRecipe recipe, int crafts) {
+    private int process(GuiContainer gui, MachineRecipe recipe, RecipeId step, int crafts) {
         int id = IDS.incrementAndGet();
-        BlockingQueue<Integer> response = new LinkedBlockingQueue<>();
-        REPLIES.put(id, response);
+        ProcessingRequest request = new ProcessingRequest(step, MeContinuation.currentTask());
+        REPLIES.put(id, request);
+        boolean sent = false;
         try {
-            if (!send(gui, recipe, crafts, id)) return 0;
+            sent = send(gui, recipe, crafts, id);
+            if (!sent) return 0;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             while (gui.mc.currentScreen == gui && AutoCraftingManager.processing() && System.nanoTime() < deadline) {
-                Integer count = response.poll(100, TimeUnit.MILLISECONDS);
+                Integer count = request.response.poll(100, TimeUnit.MILLISECONDS);
                 if (count == null) continue;
-                if (count >= 0) return count;
+                if (count >= 0) {
+                    if (count > 0) MeContinuation.awaitDelivery(gui);
+                    return count;
+                }
                 deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            REPLIES.remove(id);
+            if (!sent || request.job == null) REPLIES.remove(id, request);
         }
         return 0;
     }
 
     static void processed(int id, int count) {
-        BlockingQueue<Integer> response = REPLIES.get(id);
-        if (response != null) response.offer(count);
+        ProcessingRequest request = count >= 0 ? REPLIES.remove(id) : REPLIES.get(id);
+        if (request != null) {
+            request.lastReply = System.nanoTime();
+            if (count > 0) MeContinuation.recorded(request.job, request.step, id, count);
+            request.response.offer(count);
+        }
+    }
+
+    static void disconnect() {
+        REPLIES.clear();
+    }
+
+    private static final class ProcessingRequest {
+        final RecipeId step;
+        final MeContinuation.Job job;
+        final BlockingQueue<Integer> response = new LinkedBlockingQueue<>();
+        volatile long lastReply = System.nanoTime();
+
+        ProcessingRequest(RecipeId step, MeContinuation.Job job) {
+            this.step = step;
+            this.job = job;
+        }
     }
 
     @Override
     public List<ItemOverlayState> presenceOverlay(GuiContainer gui, IRecipeHandler handler, int index) {
-        return preview(handler.getIngredientStacks(index)).states;
+        return preview(handler, index).states;
     }
 
-    private Preview preview(List<PositionedStack> ingredients) {
+    private Preview preview(IRecipeHandler handler, int index) {
+        List<PositionedStack> ingredients = handler.getIngredientStacks(index);
+        List<ItemStack> smelting = handler.getClass() == FurnaceRecipeHandler.class ? smeltingChoices(handler, index) : null;
         Preview best = null;
         for (List<Port> group : groups) {
-            Preview preview = new Preview(group, ingredients);
+            Preview preview = new Preview(group, ingredients, smelting);
             if (best == null || preview.missing < best.missing) best = preview;
             if (best.missing == 0) break;
         }
@@ -306,7 +359,7 @@ public final class TransferOverlay implements IOverlayHandler {
         final int firstContainer;
         int missing;
 
-        Preview(List<Port> group, List<PositionedStack> ingredients) {
+        Preview(List<Port> group, List<PositionedStack> ingredients, List<ItemStack> smelting) {
             this.group = group;
             recipe.ordered = snapshot.ordered;
             for (Port port : group) {
@@ -327,11 +380,20 @@ public final class TransferOverlay implements IOverlayHandler {
             for (int i = 0; i < Math.min(player.length, StockMoves.PLAYER_STORAGE_SLOTS); i++) {
                 if (player[i] != null && player[i].stackSize > 0) stock.add(player[i]);
             }
-            evaluate(ingredients);
+            evaluate(ingredients, smelting);
         }
 
-        private void evaluate(List<PositionedStack> ingredients) {
+        private void evaluate(List<PositionedStack> ingredients, List<ItemStack> smelting) {
             Map<PositionedStack, Ingredient> required = new IdentityHashMap<>();
+            if (smelting != null) {
+                if (smelting.isEmpty()) {
+                    missing++;
+                    return;
+                }
+                Ingredient input = new Ingredient(smelting, 1, recipe.ordered ? 0 : -1);
+                recipe.inputs.add(input);
+                required.put(ingredients.get(0), input);
+            }
             int itemSlot = 0;
             for (PositionedStack position : ingredients) {
                 if (!(position instanceof FixedPositionedStack)) continue;
@@ -433,6 +495,9 @@ public final class TransferOverlay implements IOverlayHandler {
                 FluidStack output = ((MTEBasicMachine) open).getDrainableStack();
                 if (fluid.isFluidEqual(output)) needed -= output.amount;
             }
+            for (FluidStack staged : PreparationClient.stagedFluids()) {
+                if (fluid.isFluidEqual(staged)) needed -= staged.amount;
+            }
             for (int i = firstContainer; i < stock.size() && needed > 0; i++) {
                 ItemStack stack = stock.get(i);
                 FluidStack content = MachineRecipe.content(stack);
@@ -453,11 +518,15 @@ public final class TransferOverlay implements IOverlayHandler {
         return required;
     }
 
-    public IRecipeOverlayRenderer ghosts(List<PositionedStack> ingredients) {
+    public IRecipeOverlayRenderer ghosts(IRecipeHandler handler, int recipe) {
         Map<Slot, ItemStack> ghosts = new IdentityHashMap<>();
+        if (handler.getClass() == FurnaceRecipeHandler.class && !inputs.isEmpty()) {
+            List<ItemStack> smelting = smeltingChoices(handler, recipe);
+            if (!smelting.isEmpty()) ghosts.put(inputs.get(0), smelting.get(0));
+        }
         int next = 0;
         int lane = 0;
-        for (PositionedStack position : ingredients) {
+        for (PositionedStack position : handler.getIngredientStacks(recipe)) {
             if (!(position instanceof FixedPositionedStack)) continue;
             FixedPositionedStack stack = (FixedPositionedStack) position;
             if (stack.isFluid()) continue;

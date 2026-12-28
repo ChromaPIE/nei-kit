@@ -3,6 +3,8 @@ package cr.chromapie.neikit.preparation;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +27,7 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.util.ChatComponentTranslation;
+import net.minecraftforge.fluids.FluidStack;
 
 import com.cleanroommc.modularui.api.IMuiScreen;
 import com.cleanroommc.modularui.api.widget.IWidget;
@@ -49,6 +52,7 @@ import cpw.mods.fml.relauncher.Side;
 import cr.chromapie.neikit.CraftableMaterialPull.Batch;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineFluids;
+import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.NeiKit;
 import cr.chromapie.neikit.transfer.TransferOverlay;
 
@@ -60,10 +64,15 @@ public final class PreparationClient {
     private static int takeId;
     private static volatile NetworkManager remote;
     private static volatile NetworkManager batchRemote;
+    private static volatile NetworkManager fluidRemote;
+    private static volatile NetworkManager meRemote;
     private static volatile PreparationInventory stock = EMPTY;
     private static volatile long version;
     private static ItemStack[] incoming;
+    private static volatile List<FluidStack> fluids = Collections.emptyList();
+    private static List<FluidStack> incomingFluids;
     private static NetworkManager subscribed;
+    private static NetworkManager subscribedFluids;
     private static PreparationButton button;
     private static Supplier<PullPriority> priority;
     private static final PreparationReadiness READINESS = new PreparationReadiness();
@@ -118,6 +127,29 @@ public final class PreparationClient {
         return available() && batchRemote == remote;
     }
 
+    public static boolean supportsFluids() {
+        return available() && fluidRemote == remote;
+    }
+
+    public static boolean linkMe(int tree, int sequence, GuiContainer terminal) {
+        return available() && meRemote == remote && canPull(terminal)
+                && MeRefillNetwork.link(tree, sequence, terminal.inventorySlots.windowId);
+    }
+
+    public static void cancelMe(int tree, int sequence) {
+        if (available() && meRemote == remote) MeRefillNetwork.cancel(tree, sequence);
+    }
+
+    public static boolean refillMe(int tree, int sequence, List<MeRefill> needs) {
+        return available() && meRemote == remote && MeRefillNetwork.refill(tree, sequence, needs);
+    }
+
+    static void meReply(NetHandlerPlayClient handler, int tree, int sequence, String status, long items, long fluids, BitSet confirmed) {
+        Minecraft.getMinecraft().func_152344_a(() -> {
+            if (connected(handler)) MeContinuation.reply(tree, sequence, status, items, fluids, confirmed);
+        });
+    }
+
     private static boolean connected(NetHandlerPlayClient net) {
         return net != null && net.getNetworkManager() == remote;
     }
@@ -146,6 +178,7 @@ public final class PreparationClient {
                     target.items.setInventorySlotContents(i, stack);
                 }
             }
+            target.replaceFluids(target.fluids(), fluids);
         }
         return current;
     }
@@ -160,6 +193,37 @@ public final class PreparationClient {
 
     public static List<ItemStack> stagedItems() {
         return stock.items();
+    }
+
+    public static List<FluidStack> stagedFluids() {
+        return fluids;
+    }
+
+    public static boolean pullFluids(GuiContainer gui, List<FluidStack> requested) {
+        if (!supportsFluids() || !canPull(gui)) return false;
+        boolean sent = false;
+        for (FluidStack fluid : requested) {
+            if (PreparationFluidNetwork.send(PreparationFluidNetwork.Move.PULL, gui.inventorySlots.windowId, fluid)) sent = true;
+            else oversizedRequest(gui.mc);
+        }
+        return sent;
+    }
+
+    static void takeFluid(int window, FluidStack fluid, boolean returnToNetwork) {
+        if (supportsFluids() && !PreparationFluidNetwork.send(returnToNetwork ? PreparationFluidNetwork.Move.RETURN
+                : PreparationFluidNetwork.Move.FILL, window, fluid)) oversizedRequest(Minecraft.getMinecraft());
+    }
+
+    static void receiveFluids(NetHandlerPlayClient handler, boolean reset, boolean last, List<FluidStack> part) {
+        if (!connected(handler)) return;
+        if (reset) incomingFluids = new ArrayList<>();
+        if (incomingFluids == null) return;
+        incomingFluids.addAll(part);
+        if (last) {
+            fluids = Collections.unmodifiableList(incomingFluids);
+            incomingFluids = null;
+            version++;
+        }
     }
 
     static PreparationInventory stock() {
@@ -251,8 +315,8 @@ public final class PreparationClient {
         return READINESS.fluidHandlers();
     }
 
-    static PreparationReadiness.Step step(RecipeId recipe) {
-        return READINESS.step(recipe);
+    static PreparationReadiness.Step step(RecipeId recipe, String machine) {
+        return READINESS.step(recipe, machine);
     }
 
     static List<BookmarkItem> recipeIngredients(PreparationStock stock) {
@@ -263,8 +327,8 @@ public final class PreparationClient {
         return READINESS.taken();
     }
 
-    static Map<Integer, Map<RecipeId, Long>> fluidUses() {
-        return READINESS.fluidUses();
+    static Map<Integer, Map<RecipeId, Long>> fluidUses(String machine) {
+        return READINESS.fluidUses(machine);
     }
 
     static void noteTaken(List<BookmarkItem> recipeDefinition, RecipeId recipe, ItemStack item, int count) {
@@ -425,12 +489,16 @@ public final class PreparationClient {
             NetworkManager connection = "REGISTER".equals(event.operation) ? event.manager : null;
             if (event.registrations.contains(PreparationNetwork.NAME)) remote = connection;
             if (event.registrations.contains(PreparationNetwork.BATCH_NAME)) batchRemote = connection;
+            if (event.registrations.contains(PreparationFluidNetwork.NAME)) fluidRemote = connection;
+            if (event.registrations.contains(MeRefillNetwork.NAME)) meRemote = connection;
         }
 
         @SubscribeEvent
         public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
             if (remote == event.manager) remote = null;
             if (batchRemote == event.manager) batchRemote = null;
+            if (fluidRemote == event.manager) fluidRemote = null;
+            if (meRemote == event.manager) meRemote = null;
         }
 
         @SubscribeEvent
@@ -442,11 +510,22 @@ public final class PreparationClient {
                 pendingBatch = null;
                 notice("timeout");
             }
-            if (subscribed == connection) return;
+            if (subscribed != connection) resetConnection(connection);
+            NetworkManager fluidConnection = connection != null && fluidRemote == connection ? connection : null;
+            if (subscribedFluids != fluidConnection) {
+                subscribedFluids = fluidConnection;
+                if (fluidConnection != null) PreparationFluidNetwork.send(PreparationFluidNetwork.Move.SUBSCRIBE, 0, null);
+            }
+        }
+
+        private void resetConnection(NetworkManager connection) {
+            MeContinuation.disconnected();
             resetBatches();
             subscribed = connection;
             stock = EMPTY;
             incoming = null;
+            fluids = Collections.emptyList();
+            incomingFluids = null;
             version++;
             TAKES.clear();
             READINESS.update(null, null, -1, treeRevision, MachineFluids.EMPTY);

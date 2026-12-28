@@ -49,7 +49,7 @@ public final class Plan {
     }
 
     enum Status {
-        GATHER, READY, STAGED, WAITING;
+        GATHER, READY, STAGED, WAITING, ME_PENDING, PROCESSED, OUTPUT_UNCONFIRMED, OUTPUT_CONFIRMED;
 
         boolean ready() {
             return this == READY || this == STAGED;
@@ -92,18 +92,21 @@ public final class Plan {
         Step focus = null;
         for (Step step : matching) {
             if (step.recipe == null) continue;
+            if (step.crafts == 0) continue;
             if (step.recipe.equals(selected)) {
                 focus = step;
                 break;
             }
+            if (selected != null) continue;
             if (focus == null || step.batchCrafts > 0
                     || focus.batchCrafts == 0 && step.status.ready() && !focus.status.ready()) {
                 focus = step;
             }
         }
-        if (focus == null || focus.recipe.equals(preview)) return this;
+        if (focus == null) return preview == null ? this : new Plan(steps, blocked, workbenchReady, displaySteps, null);
+        if (focus.recipe.equals(preview) && !displaySteps.isEmpty() && displaySteps.get(0) == focus) return this;
         List<Step> display = new ArrayList<>(displaySteps);
-        if (!display.remove(focus)) return this;
+        display.remove(focus);
         display.add(0, focus);
         return new Plan(steps, blocked, workbenchReady, display, focus.recipe);
     }
@@ -112,6 +115,8 @@ public final class Plan {
         final Status status;
         final long crafts;
         final long batchCrafts;
+        final long processedCrafts;
+        final transient long outputShortfall;
         final transient RecipeId recipe;
         final transient String handlerId;
         final String handler;
@@ -133,8 +138,18 @@ public final class Plan {
                 List<ItemStack> reusableItems, List<Product> items,
                 List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
                 RecipeId recipe, int recipeColor, long batchCrafts) {
+            this(status, crafts, handlerId, handler, circuits, reusableItems, items, machineDemands, orderedInputs,
+                    recipe, recipeColor, batchCrafts, 0, 0);
+        }
+
+        Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
+                List<ItemStack> reusableItems, List<Product> items,
+                List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
+                RecipeId recipe, int recipeColor, long batchCrafts, long processedCrafts, long outputShortfall) {
             this.recipe = recipe;
             this.batchCrafts = batchCrafts;
+            this.processedCrafts = processedCrafts;
+            this.outputShortfall = outputShortfall;
             this.status = status;
             this.crafts = crafts;
             this.handlerId = handlerId;

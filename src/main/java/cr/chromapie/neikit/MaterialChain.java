@@ -16,6 +16,7 @@ import codechicken.nei.ItemStackAmount;
 import codechicken.nei.PositionedStack;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
+import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
@@ -57,13 +58,57 @@ public class MaterialChain extends RecipeChainMath {
     }
 
     protected void countStock(ItemStackAmount held, Iterable<ItemStack> source, MachineFluids fluids) {
+        countStock(held, source, Collections.emptyList(), Collections.emptyList(), fluids);
+    }
+
+    protected void countStock(ItemStackAmount held, Iterable<ItemStack> source, List<FluidStack> heldFluids,
+            List<FluidStack> sourceFluids, MachineFluids fluids) {
         initialItems.clear();
         for (ItemStack stack : held.values()) addStock(stack, ON_HAND);
+        for (FluidStack fluid : heldFluids) initialItems.add(new NativeFluid(ON_HAND, fluid));
+        int firstSource = initialItems.size();
         int slot = 0;
         for (ItemStack stack : source) addStock(stack, SOURCE - slot++);
+        for (FluidStack fluid : sourceFluids) initialItems.add(new NativeFluid(SOURCE - slot++, fluid));
+        if (!fluidHandlers.isEmpty()) {
+            initialItems.subList(firstSource, initialItems.size())
+                    .sort(Comparator.comparingInt(item -> item instanceof StoredItem ? item.fluidCellAmount : 0));
+        }
         machines = fluids;
         reservedFluids.clear();
         refresh();
+    }
+
+    static final class NativeFluid extends BookmarkItem {
+        final FluidStack fluid;
+
+        NativeFluid(int group, FluidStack fluid) {
+            this(group, fluid, ItemFluidDisplay.createStack(fluid));
+        }
+
+        private NativeFluid(int group, FluidStack fluid, ItemStack icon) {
+            super(group, fluid.amount, 1, PositionedStack.CHANCE_FULL, icon,
+                    Builder.generatePermutations(icon), null, BookmarkItemType.ITEM);
+            this.fluid = fluid;
+        }
+
+        @Override
+        public boolean containsItems(BookmarkItem input) {
+            return StackInfo.isFluidDisplayItem(input.itemStack) && input.permutations.values().stream()
+                    .anyMatch(stack -> fluid.isFluidEqual(StackInfo.getFluid(stack)));
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * groupId + fluid.hashCode();
+        }
+
+        @Override
+        public boolean equals(Object value) {
+            if (!(value instanceof NativeFluid)) return false;
+            NativeFluid other = (NativeFluid) value;
+            return groupId == other.groupId && fluid.isFluidEqual(other.fluid);
+        }
     }
 
     private void addStock(ItemStack stack, int group) {
@@ -143,6 +188,10 @@ public class MaterialChain extends RecipeChainMath {
     @Override
     protected long addRequiredAmount(BookmarkItem item, long amount, long maximum, List<ItemStack> returns) {
         long remaining = super.addRequiredAmount(item, amount, maximum, returns);
+        if (item instanceof NativeFluid && amount > remaining && item.groupId <= SOURCE
+                && current.type == BookmarkItemType.INGREDIENT) {
+            usedFluid(SOURCE - item.groupId, current, amount - remaining);
+        }
         if (item instanceof StoredItem && amount > remaining && StackInfo.isFluidDisplayItem(current.itemStack)) {
             if (item.groupId <= SOURCE && current.type == BookmarkItemType.INGREDIENT) {
                 usedFluid(SOURCE - item.groupId, current, amount - remaining);

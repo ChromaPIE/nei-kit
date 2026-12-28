@@ -13,11 +13,8 @@ import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
-import appeng.api.storage.data.IAEItemStack;
 import appeng.container.implementations.ContainerMEMonitorable;
 import appeng.container.implementations.ContainerSkyChest;
-import appeng.util.Platform;
-import appeng.util.item.AEItemStack;
 import cpw.mods.fml.common.Loader;
 
 final class PreparationSources {
@@ -93,7 +90,10 @@ final class PreparationSources {
         Predicate<Slot> slots = storageSlots(container);
         if (slots != null) return (stack, count) -> takeFromSlots(player, container, slots, stack, count);
         if (Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container)) {
-            return (stack, count) -> Ae2.take(container, stack, count);
+            AeAccess access = AeAccess.terminal(player, container);
+            if (access == null) return null;
+            if (access.link != null) PreparationStock.of(player).fluidTerminal = access.link;
+            return access::take;
         }
         if (container.getClass().getName().startsWith("com.zerofall.ezstorage.") && EZAccess.INSTANCE != null
                 && EZAccess.INSTANCE.container.isInstance(container)) {
@@ -145,14 +145,6 @@ final class PreparationSources {
             return container instanceof ContainerSkyChest;
         }
 
-        static ItemStack take(Container container, ItemStack stack, int count) {
-            ContainerMEMonitorable terminal = (ContainerMEMonitorable) container;
-            if (terminal.getItemMonitor() == null) return null;
-            IAEItemStack request = AEItemStack.create(StockMoves.copyWithCount(stack, count));
-            IAEItemStack extracted = Platform.poweredExtraction(terminal.getPowerSource(), terminal.getItemMonitor(),
-                    request, terminal.getActionSource());
-            return extracted == null ? null : extracted.getItemStack();
-        }
     }
 
     private static final class TinkersAccess {

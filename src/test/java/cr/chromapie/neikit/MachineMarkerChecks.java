@@ -51,6 +51,8 @@ import codechicken.nei.config.ConfigSet;
 import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
+import codechicken.nei.recipe.chain.RecipeChainIterator;
+import codechicken.nei.recipe.chain.RecipeChainMath;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.FMLInjectionData;
@@ -125,6 +127,7 @@ public final class MachineMarkerChecks {
         checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
+        checkMeProgress();
         checkInventoryDisplay();
         checkQuantityMatch();
         checkSharedRecipeFocus();
@@ -241,6 +244,57 @@ public final class MachineMarkerChecks {
                 "Reopening the same tree starts a new session after the output was consumed");
     }
 
+    private static void checkMeProgress() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack intermediate = new ItemStack(Items.iron_ingot, 6);
+        ItemStack product = new ItemStack(Items.diamond);
+        addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.iron_ingot), 1, new ItemStack(Items.redstone));
+        addPullRecipe(chain, "item.gold_ingot.name", product, 1, intermediate);
+        addPullRecipe(chain, "item.gold_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.emerald));
+        RecipeId producer = chain.get(0).recipeId;
+        RecipeId consumer = chain.get(2).recipeId;
+        ItemStackAmount staged = new ItemStackAmount();
+        staged.add(intermediate, 2L);
+        RecipeChainMath math = RecipeChainMath.of(chain, Collections.emptySet());
+        math.createMasterRoot();
+        RecipeChainIterator iterator = new RecipeChainIterator(math, Collections.emptyList());
+        iterator.updateInventory(staged);
+        iterator.next();
+        MeContinuation.Job job = new MeContinuation.Job(null, 1, null, 0);
+        job.target(math);
+        check(job.progress.remaining(producer) == 4 && job.progress.remaining(consumer) == 1,
+                "Use the first NEI inventory calculation to establish the job's craft counts");
+        job.record(producer, 1, 4);
+        job.record(producer, 1, 4);
+        check(job.progress.done.get(producer) == 4 && job.progress.remaining(producer) == 0,
+                "Replaying a processing receipt only records the four crafts once");
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount empty = new ItemStackAmount();
+        for (int received = 0; received <= 4; received += 2) {
+            Plan plan = solver.calculate(empty, staged, Collections.emptyList(), null, job.progress);
+            Plan.Step upstream = plan.steps.stream().filter(step -> producer.equals(step.recipe)).findFirst().get();
+            Plan.Step downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
+            check(upstream.crafts == 0 && upstream.processedCrafts == 4
+                            && upstream.status == (received == 4 ? Plan.Status.PROCESSED : Plan.Status.ME_PENDING),
+                    "Keep the first step processed while the ME output arrives in two parts");
+            check(downstream.crafts == 1 && downstream.machineDemands.get(0).requested == 6
+                            && downstream.machineDemands.get(0).shortfall == 4 - received
+                            && downstream.status == (received == 4 ? Plan.Status.STAGED : Plan.Status.WAITING),
+                    "Only real staged stock reduces the second step's missing quantity");
+            if (received < 4) staged.add(intermediate, 2L);
+        }
+        job.record(consumer, 2, 1);
+        Plan plan = solver.calculate(empty, empty, Collections.emptyList(), null, job.progress);
+        Plan.Step downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
+        check(downstream.status == Plan.Status.OUTPUT_UNCONFIRMED && downstream.outputShortfall == 1,
+                "Processing the final step leaves its output unconfirmed until stock is observed");
+        MeContinuation.Progress observed = new MeContinuation.Progress(job.done, job.targets, Collections.singleton(consumer));
+        plan = solver.calculate(empty, empty, Collections.emptyList(), null, observed);
+        downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
+        check(downstream.status == Plan.Status.OUTPUT_CONFIRMED && downstream.crafts == 0,
+                "The final ME receipt confirms the result without adding it to local stock");
+    }
+
     private static void checkInventoryOrder() {
         ItemStack[] inventory = new ItemStack[37];
         inventory[0] = new ItemStack(Items.iron_ingot);
@@ -285,6 +339,26 @@ public final class MachineMarkerChecks {
         check(allocation.hints.size() == 2 && allocation.hints.entrySet().stream()
                 .allMatch(entry -> entry.getValue().get(0).amount == entry.getKey().stackSize),
                 "Hand loading covers the selected 63 iron and 42 gold");
+        inventory[9] = new ItemStack(Items.iron_ingot, 63);
+        batch = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()),
+                ItemStackAmount.of(Arrays.asList(inventory)), stock, MachineFluids.EMPTY, "item.iron_ingot.name", inventory);
+        check(batch.crafts == 21 && batch.materials.size() == 1 && batch.materials.getOrDefault(gold, 0) == 42,
+                "An existing stack of 63 iron leaves only 42 gold to transfer");
+        List<ItemStack> full = Arrays.asList(inventory[9], new ItemStack(Items.gold_ingot, 42));
+        for (int first = 0; first < full.size(); first++) {
+            List<ItemStack> dropped = Collections.singletonList(full.get(first));
+            List<ItemStack> carried = Collections.singletonList(full.get(1 - first));
+            ItemStackAmount carriedAmount = ItemStackAmount.of(carried);
+            check(batch.hasMaterials(carriedAmount), "Either remaining material keeps the batch active");
+            Plan.Step step = new PlanSolver(chain, Collections.emptySet()).calculate(carriedAmount, remaining, batch)
+                    .displaySteps.get(0);
+            InputAllocation hints = new InputAllocation(carried, null);
+            hints.allocate(machine(directDualPort(LEFT, dropped, Collections.emptyList())), LEFT,
+                    Collections.singletonList(step));
+            check(step.batchCrafts == 21 && hints.hints.get(carried.get(0)).get(0).amount == carried.get(0).stackSize,
+                    "Both loading orders keep 21 rounds and the remaining material hint");
+        }
+        inventory[9] = null;
         result = CraftableMaterialPull.select(new MaterialChain(chain, Collections.emptySet()),
                 ItemStackAmount.of(Arrays.asList(inventory)), stock, MachineFluids.EMPTY, "item.gold_ingot.name", inventory).materials;
         check(result.size() == 1 && result.getOrDefault(new ItemStack(Items.stick), 0) == 4,
@@ -361,6 +435,21 @@ public final class MachineMarkerChecks {
 
     private static void checkFluidPull() {
         new ItemFluidDisplay();
+        List<BookmarkItem> nativeChain = new ArrayList<>();
+        addPullRecipe(nativeChain, "mixer", new ItemStack(Items.diamond), 1,
+                ItemFluidDisplay.createStack(FluidRegistry.WATER, 1500));
+        MachineFluids prefilled = mixer(machine(port(LEFT, -1, false, stock(FluidRegistry.WATER, 500))));
+        Batch nativePull = CraftableMaterialPull.select(new MaterialChain(nativeChain, Collections.emptySet()),
+                new ItemStackAmount(), new ItemStackAmount(), Collections.emptyList(), Collections.singletonList(stock(FluidRegistry.WATER, 2000)),
+                prefilled, null, null);
+        check(nativePull.materials.isEmpty() && nativePull.fluids.size() == 1 && nativePull.fluids.get(0).amount == 1000,
+                "Pull only the 1000 mB missing from the tank, with no display-item request");
+        ItemStackAmount container = ItemStackAmount.of(Collections.singletonList(new ItemStack(Items.water_bucket)));
+        nativePull = CraftableMaterialPull.select(new MaterialChain(nativeChain, Collections.emptySet()),
+                new ItemStackAmount(), container, Collections.emptyList(), Collections.singletonList(stock(FluidRegistry.WATER, 2000)),
+                prefilled, null, null);
+        check(nativePull.materials.isEmpty() && nativePull.fluids.get(0).amount == 1000,
+                "A native fluid and its bucket share the same machine requirement");
         List<BookmarkItem> chain = new ArrayList<>();
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack gold = new ItemStack(Items.gold_ingot);
@@ -498,7 +587,7 @@ public final class MachineMarkerChecks {
         ItemStackAmount empty = new ItemStackAmount();
         check(picked.equals(solver.calculate(carried, empty).preview), "More matching kinds win over a shared input");
         RecipeId other = chain.get(0).recipeId;
-        Batch batch = new Batch(other, 1, carried);
+        Batch batch = new Batch(other, 1, carried, carried);
         Plan explicit = solver.calculate(carried, empty, batch);
         check(other.equals(explicit.preview), "Explicit extraction beats a closer match");
         Plan automatic = solver.calculate(carried, empty);
@@ -514,7 +603,14 @@ public final class MachineMarkerChecks {
                 "A carried match also previews at the corresponding machine");
         check(MachineRecipePanel.local(36, 20, 0.5F) == 32 && MachineRecipePanel.local(19, 20, 1F) == -1,
                 "Scaled hover coordinates account for panel origin and outside edges");
-        check(solver.calculate(empty, empty, batch).preview == null, "Empty inventory clears the preview");
+        check(solver.calculate(empty, empty).preview == null, "Empty inventory clears the inferred preview");
+        Plan staged = solver.calculate(empty, carried);
+        RecipeId outside = RecipeId.of(new ItemStack(Items.brick), other.getHandlerName(), Collections.singletonList(iron));
+        List<Plan.Step> matching = Collections.singletonList(diamondStep(staged));
+        Plan outsideWindow = staged.forMachine(matching, outside);
+        check(outsideWindow.preview == null && outsideWindow.displaySteps.equals(staged.displaySteps)
+                        && !InputHints.matchesPreview(outsideWindow, Collections.singletonList(matching)),
+                "An explicit recipe outside the tree suppresses machine inference and keeps the plan order");
     }
 
     private static void checkInventoryDisplay() {
@@ -545,16 +641,6 @@ public final class MachineMarkerChecks {
                 "Existing left-side gap preserves bookmark size");
         check(MachineRecipePanel.local(52, 30 + MachineRecipePanel.HEADER, 0.5F) == 16,
                 "Machine title offsets scaled recipe hover coordinates");
-        InputHints.Backgrounds colors = new InputHints.Backgrounds();
-        ItemStack stack = new ItemStack(net.minecraft.init.Blocks.planks, 8, 0);
-        colors.colors(stack, 1);
-        check(colors.colors(new ItemStack(net.minecraft.init.Blocks.planks, 2, 0), 0).equals(Collections.singletonList(1)),
-                "Split stacks retain their background after the live hint disappears");
-        check(colors.colors(new ItemStack(net.minecraft.init.Blocks.planks, 2, 1), 0).isEmpty(), "Different variants do not inherit a tint");
-        colors.colors(stack, 1);
-        check(colors.colors(stack, 2).equals(Arrays.asList(1, 2)), "Shared colors are unique");
-        colors.clear();
-        check(colors.colors(stack, 0).isEmpty(), "Closing the screen clears stored colors");
     }
 
     private static void checkQuantityMatch() {
@@ -572,7 +658,7 @@ public final class MachineMarkerChecks {
         check(small.equals(solver.calculate(carried, empty).preview), "Craftable wins over closer insufficient stock");
         carried.add(new ItemStack(Items.iron_ingot));
         check(large.equals(solver.calculate(carried, empty).preview), "Closest quantity wins for matching kinds");
-        check(small.equals(solver.calculate(carried, empty, new Batch(small, 1, carried)).preview),
+        check(small.equals(solver.calculate(carried, empty, new Batch(small, 1, carried, carried)).preview),
                 "Explicit focus overrides quantity ranking");
         check(solver.calculate(empty, carried).preview == null, "Staged stock does not count as carried");
 
@@ -595,7 +681,8 @@ public final class MachineMarkerChecks {
         addPullRecipe(chain, handler, new ItemStack(Items.coal), 1, new ItemStack(Items.brick));
         ItemStackAmount carried = ItemStackAmount.of(Arrays.asList(gold, iron, stick));
         ItemStackAmount staged = ItemStackAmount.of(Collections.singletonList(iron));
-        Batch batch = new Batch(chain.get(3).recipeId, 1, ItemStackAmount.of(Collections.singletonList(stick)));
+        ItemStackAmount extracted = ItemStackAmount.of(Collections.singletonList(stick));
+        Batch batch = new Batch(chain.get(3).recipeId, 1, extracted, extracted);
         Plan plan = new PlanSolver(chain, Collections.emptySet()).calculate(carried, staged, batch);
         Plan.Step first = plan.displaySteps.get(0);
         Plan.Step other = plan.steps.stream().filter(step -> chain.get(0).recipeId.equals(step.recipe)).findFirst().get();
@@ -627,18 +714,20 @@ public final class MachineMarkerChecks {
         check(plan.displaySteps.equals(plan.steps), "Staged items alone preserve tracker order");
         carried.add(iron);
         plan = solver.calculate(carried, staged);
-        check(plan.displaySteps.get(0) == diamondStep(plan), "A partial match is shown when nothing is craftable");
+        check(plan.preview.equals(diamondStep(plan).recipe) && plan.displaySteps.equals(plan.steps),
+                "A partial carried match selects the reference and preserves tracker order");
         carried.add(gold);
         plan = solver.calculate(carried, staged);
-        check(plan.displaySteps.get(0) == diamondStep(plan) && plan.steps.get(0).status == Plan.Status.GATHER,
-                "One carried batch moves ahead of missing items without changing allocation order");
+        check(plan.preview.equals(diamondStep(plan).recipe) && plan.displaySteps.get(0).status == Plan.Status.GATHER,
+                "One carried batch selects the reference while missing materials stay in plan order");
         plan = solver.calculate(carried, new ItemStackAmount());
-        check(plan.displaySteps.get(0) == diamondStep(plan) && diamondStep(plan).status == Plan.Status.WAITING,
+        check(plan.preview.equals(diamondStep(plan).recipe) && diamondStep(plan).status == Plan.Status.WAITING,
                 "A partial order remains craftable even without staged stock");
         carried.add(new ItemStack(Items.iron_ingot, 14));
         carried.add(new ItemStack(Items.gold_ingot, 7));
         plan = solver.calculate(carried, staged);
-        check(plan.displaySteps.get(0).status == Plan.Status.READY, "A fully carried order is listed first");
+        check(diamondStep(plan).status == Plan.Status.READY && plan.displaySteps.equals(plan.steps),
+                "A fully carried order is ready in dependency order");
         plan = solver.calculate(new ItemStackAmount(), staged);
         check(plan.displaySteps.equals(plan.steps), "Removing carried ingredients restores the original order");
     }

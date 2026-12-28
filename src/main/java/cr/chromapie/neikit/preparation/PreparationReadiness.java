@@ -8,10 +8,13 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkGrid;
@@ -23,7 +26,6 @@ import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.CraftableMaterialPull;
 import cr.chromapie.neikit.MachineFluids;
 import cr.chromapie.neikit.MaterialChain;
-import cr.chromapie.neikit.Plan;
 
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
@@ -34,6 +36,10 @@ final class PreparationReadiness {
     private int groupId;
     private BookmarkGroup group;
     private Demand demand;
+    private Demand filtered;
+    private String filter;
+    private boolean filteredDirty;
+    private List<BookmarkItem> chain = Collections.emptyList();
     private List<BookmarkItem> ingredients = Collections.emptyList();
     private final List<PreparationLayout.Credit> taken = new ArrayList<>();
     private long inventoryRevision;
@@ -48,6 +54,8 @@ final class PreparationReadiness {
             this.grid = null;
             group = null;
             demand = null;
+            filtered = null;
+            chain = Collections.emptyList();
             ingredients = Collections.emptyList();
             taken.clear();
             return;
@@ -56,8 +64,9 @@ final class PreparationReadiness {
                 || treeRevision != definitionRevision;
         if (newTree) {
             definitionRevision = treeRevision;
-            List<BookmarkItem> chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
+            chain = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
             demand = new Demand(chain, active.collapsedRecipes);
+            filtered = null;
             List<BookmarkItem> updated = new ArrayList<>();
             for (BookmarkItem item : demand.recipeIngredients) {
                 if (item.getMultiplier() > 0) updated.add(item.copy());
@@ -90,11 +99,32 @@ final class PreparationReadiness {
         if (!changed) return;
         inventoryRevision = current.stock.revision;
         previousFluids = fluids;
-        demand.count(ItemStackAmount.of(Arrays.asList(player)), Arrays.asList(current.stock.slots()), fluids, taken);
+        filteredDirty = true;
+        count(demand);
     }
 
-    Step step(RecipeId recipe) {
-        return demand == null ? null : demand.steps.get(recipe);
+    private void count(Demand target) {
+        target.count(ItemStackAmount.of(Arrays.asList(previousPlayer)), Arrays.asList(container.stock.slots()),
+                container.stock.fluids(), previousFluids, taken);
+    }
+
+    private Demand view(String machine) {
+        if (machine == null || container == null || demand == null) return demand;
+        if (filtered == null || !Objects.equals(filter, machine)) {
+            filtered = new Demand(chain, group.collapsedRecipes, machine);
+            filter = machine;
+            filteredDirty = true;
+        }
+        if (filteredDirty) {
+            count(filtered);
+            filteredDirty = false;
+        }
+        return filtered;
+    }
+
+    Step step(RecipeId recipe, String machine) {
+        Demand view = view(machine);
+        return view == null ? null : view.steps.get(recipe);
     }
 
     List<BookmarkItem> ingredients(PreparationStock stock) {
@@ -105,8 +135,9 @@ final class PreparationReadiness {
         return taken;
     }
 
-    Map<Integer, Map<RecipeId, Long>> fluidUses() {
-        return demand == null ? Collections.emptyMap() : demand.fluidUses;
+    Map<Integer, Map<RecipeId, Long>> fluidUses(String machine) {
+        Demand view = view(machine);
+        return view == null ? Collections.emptyMap() : view.fluidUses;
     }
 
     private boolean sameIngredients(List<BookmarkItem> updated) {
@@ -146,14 +177,12 @@ final class PreparationReadiness {
     static final class Step {
         final RecipeId recipe;
         final ItemStack result;
-        final int background;
         private final Map<String, Step> producers = new HashMap<>();
         private final Map<String, Long> shortages = new HashMap<>();
         private boolean shortOfMaterials;
 
-        Step(RecipeId recipe, ItemStack output, int color) {
+        Step(RecipeId recipe, ItemStack output) {
             this.recipe = recipe;
-            background = 0x90000000 | (color & 0xFFFFFF);
             ItemStack primary = recipe.getResult();
             result = StockMoves.copyWithCount(primary == null ? output : primary, 1);
         }
@@ -196,11 +225,15 @@ final class PreparationReadiness {
         private final Map<BookmarkItem, Long> outstandingByInput = new IdentityHashMap<>();
 
         Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes) {
-            super(chain, collapsedRecipes);
-            Map<RecipeId, Integer> colors = Plan.recipeColors(recipeResults);
+            this(chain, collapsedRecipes, null);
+        }
+
+        Demand(List<BookmarkItem> chain, Set<RecipeId> collapsedRecipes, String machine) {
+            super(machine == null ? chain : chain.stream().filter(item -> item.recipeId == null
+                    || machine.equals(item.recipeId.getHandlerName())).collect(Collectors.toList()), collapsedRecipes);
             for (BookmarkItem output : recipeResults) {
                 if (!output.emptyFactor()) {
-                    steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack, colors.get(recipe)));
+                    steps.computeIfAbsent(output.recipeId, recipe -> new Step(recipe, output.itemStack));
                 }
             }
             // Keep the tree's producer links even when stock covers an entire intermediate step.
@@ -219,6 +252,11 @@ final class PreparationReadiness {
         }
 
         void count(ItemStackAmount held, List<ItemStack> staged, MachineFluids fluids, List<PreparationLayout.Credit> taken) {
+            count(held, staged, Collections.emptyList(), fluids, taken);
+        }
+
+        void count(ItemStackAmount held, List<ItemStack> staged, List<FluidStack> nativeFluids, MachineFluids fluids,
+                List<PreparationLayout.Credit> taken) {
             fluidCredits.clear();
             for (PreparationLayout.Credit credit : taken) {
                 if (held.contains(credit.stack) && credit.stack.getMaxStackSize() > 1 && StackInfo.getFluid(credit.stack) != null) {
@@ -227,7 +265,7 @@ final class PreparationReadiness {
             }
             outstandingByInput.clear();
             usage.clear();
-            countStock(held, staged, fluids);
+            countStock(held, staged, Collections.emptyList(), nativeFluids, fluids);
             if (!usage.equals(fluidUses)) fluidUses = new HashMap<>(usage);
             for (Step step : steps.values()) step.reset();
             outstandingByInput.forEach((input, amount) -> steps.get(input.recipeId).record(input, amount));

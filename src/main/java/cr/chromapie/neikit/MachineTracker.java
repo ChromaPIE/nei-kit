@@ -134,7 +134,7 @@ final class MachineTracker {
             List<Plan.Step> allSteps = new ArrayList<>(current.steps);
             allSteps.addAll(current.blocked);
             for (Plan.Step step : allSteps) {
-                if (!hidden.contains(step.handlerId) && catalog.get(step.handlerId) != null) {
+                if (step.crafts > 0 && !hidden.contains(step.handlerId) && catalog.get(step.handlerId) != null) {
                     byCategory.computeIfAbsent(step.handlerId, id -> new ArrayList<>()).add(step);
                 }
             }
@@ -395,12 +395,12 @@ final class MachineTracker {
             }
             steps = new ArrayList<>();
             for (Plan.Step step : plan.steps) {
-                if (ids.contains(step.handlerId)) {
+                if (step.crafts > 0 && ids.contains(step.handlerId)) {
                     steps.add(step);
                 }
             }
             for (Plan.Step step : plan.blocked) {
-                if (ids.contains(step.handlerId)) {
+                if (step.crafts > 0 && ids.contains(step.handlerId)) {
                     steps.add(step);
                 }
             }

@@ -32,7 +32,11 @@ When the current bookmark page has a single crafting tree, opening the Preparati
 
 - Click **Take** or press `Ctrl+V` over a crafting chain to collect materials for all craftable recipes matching the filter.
 - Hold Ctrl and click **Batch** to collect as many whole crafts as will fit for the first eligible recipe in dependency order. The HUD and web tracker show the batch size alongside the remaining craft count.
-- Shift-click to fill your inventory or Ctrl-Shift-click to empty the Preparation Area. Both include hidden items. Emptying drops any excess on the ground.
+- Shift-click to fill your inventory or Ctrl-Shift-click to take all staged items, including hidden items. Excess items drop on the ground.
+
+With AE2 and AE2 Fluid Crafting, a terminal pull can stage native fluids for GregTech machine inputs. Each group of up to 64,000 mB of the same fluid and NBT uses one capacity slot. Click a fluid with an empty container to fill it, or Shift-click with an empty cursor to return it to the last ME network used for material pulls.
+
+Enable **Automatically refill from linked ME network** in the Preparation Area settings to continue crafting when machine outputs go into ME storage. Open the crafting tree with **Inventory Snapshot** enabled, then press `Ctrl+V` over its group at the ME terminal. Keep the terminal within reach or carry a powered wireless terminal bound to the same network. NEI Kit stages missing intermediates for later steps. The HUD and LAN page show processed steps and confirm final outputs in ME storage.
 
 ![The Preparation Area in game, with recipe icons, color-coded material slots, and a shortage tooltip](docs/images/preparation-area.png)
 
@@ -40,7 +44,7 @@ When the current bookmark page has a single crafting tree, opening the Preparati
 
 Open a machine while tracking a crafting tree to see which recipes are ready and what to insert. Input hints count items and fluids in your inventory and the machine.
 
-The recipe reference appears beside or below bookmarks in your inventory and matching machines. Use NEI’s bookmark toggle on small screens or turn off the reference in `/neikit`. Tints persist for the current window. Animated borders show what to load now. Bind **Sort by recipe** in Controls to arrange the 27 backpack slots in recipe input order while a machine is open.
+Enable **Bookmark recipe reference** under Machine markers in `/neikit` to show the current recipe and its category beside or below bookmarks. **Machine input hints** show animated borders and quantities for a selected recipe that needs hand loading or a batch you took for hand loading. The hints pause during automatic crafting. Use NEI’s `S` or `+` to choose the recipe, and press `S` over an empty area to clear the choice. Bind **Sort by recipe** in Controls to arrange the 27 backpack slots in recipe input order while a machine is open.
 
 ![The extruder highlights two sets of materials and requests 12 steel ingots for steel gears](docs/images/machine-input-hints.png)
 

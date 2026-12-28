@@ -30,7 +30,8 @@ final class HudOverlay {
         int screenHeight = resolution.getScaledHeight();
         int lineHeight = font.FONT_HEIGHT + 3;
         int headerHeight = lineHeight + 2 * PAD;
-        int footerHeight = plan.blocked.isEmpty() ? 0 : lineHeight;
+        String meStatus = MeContinuation.message();
+        int footerHeight = (plan.blocked.isEmpty() ? 0 : lineHeight) + (meStatus.isEmpty() ? 0 : lineHeight);
         int height = headerHeight + footerHeight;
         int rows = 0;
         int limit = Math.min(plan.displaySteps.size(), Settings.maxRows);
@@ -79,7 +80,9 @@ final class HudOverlay {
             if (!plan.blocked.isEmpty()) {
                 text(font, I18n.format("neikit.hud.blocked", plan.blocked.size()), x + PAD, rowY + 1,
                         width - 2 * PAD, WAITING);
+                rowY += lineHeight;
             }
+            if (!meStatus.isEmpty()) text(font, meStatus, x + PAD, rowY + 1, width - 2 * PAD, WAITING);
         } finally {
             GL11.glPopAttrib();
         }
@@ -91,6 +94,7 @@ final class HudOverlay {
     }
 
     private static int textHeight(FontRenderer font, Plan.Step step) {
+        if (step.processedCrafts > 0) return font.FONT_HEIGHT * 2 + 1;
         return step.inputIcons().isEmpty() ? font.FONT_HEIGHT : font.FONT_HEIGHT + 1 + Math.max(font.FONT_HEIGHT, OverlayItems.SIZE);
     }
 
@@ -100,7 +104,7 @@ final class HudOverlay {
         boolean gather = step.status == Plan.Status.GATHER;
         int color = color(step, workbenchReady);
         OverlayItems.draw(x + PAD, y + (rowHeight - OverlayItems.SIZE) / 2, item.icon, true, "");
-        long count = gather ? item.amount : step.crafts;
+        long count = gather ? item.amount : step.crafts > 0 ? step.crafts : step.processedCrafts;
         String prefix = gather ? "" : "×";
         String suffix = gather && item.fluid ? " L" : "";
         String quantity = prefix + count + suffix;
@@ -117,7 +121,11 @@ final class HudOverlay {
         String name = step.items.size() == 1 ? item.name : item.name + " +" + (step.items.size() - 1);
         text(font, name, itemX, textY, quantityX - itemX - PAD, color);
         font.drawStringWithShadow(quantity, quantityX, textY, TEXT);
-        if (!step.inputIcons().isEmpty()) {
+        if (step.processedCrafts > 0) {
+            String status = step.crafts == 0 ? I18n.format("neikit.web." + step.status)
+                    : I18n.format("neikit.web.processed") + " ×" + step.processedCrafts;
+            text(font, status, itemX, textY + font.FONT_HEIGHT + 1, x + width - PAD - itemX, MUTED);
+        } else if (!step.inputIcons().isEmpty()) {
             int labelWidth = x + width - PAD - itemX;
             drawHandler(font, step, itemX, textY + font.FONT_HEIGHT + 1, labelWidth);
         }

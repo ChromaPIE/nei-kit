@@ -8,8 +8,10 @@ import java.util.List;
 import java.util.Map;
 
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.MaterialChain;
@@ -30,6 +32,11 @@ final class PreparationLayout {
 
     static List<Cell[]> build(ItemStack[] stock, int capacity, List<BookmarkItem> ingredients, List<Credit> taken,
             Map<Integer, Map<RecipeId, Long>> fluidUses, String machine) {
+        return build(stock, Collections.emptyList(), capacity, ingredients, taken, fluidUses, machine);
+    }
+
+    static List<Cell[]> build(ItemStack[] stock, List<FluidStack> fluids, int capacity, List<BookmarkItem> ingredients,
+            List<Credit> taken, Map<Integer, Map<RecipeId, Long>> fluidUses, String machine) {
         Map<RecipeId, List<Cell>> groups = new LinkedHashMap<>();
         Map<String, List<Ingredient>> variants = new HashMap<>();
         for (BookmarkItem input : ingredients) {
@@ -87,6 +94,19 @@ final class PreparationLayout {
             }
             if (amount > 0 && machine == null) loose.add(new Cell(source, stack, amount, null, null));
         }
+        for (int i = 0; i < fluids.size(); i++) {
+            FluidStack fluid = fluids.get(i);
+            int remaining = fluid.amount;
+            for (Map.Entry<RecipeId, Long> use : fluidUses.getOrDefault(stock.length + i, Collections.emptyMap()).entrySet()) {
+                List<Cell> group = groups.get(use.getKey());
+                if (group == null) continue;
+                int amount = (int) Math.min(remaining, use.getValue());
+                if (amount <= 0) continue;
+                group.add(new Cell(new FluidStack(fluid, amount), use.getKey(), fluidVariant(ingredients, fluid, use.getKey())));
+                remaining -= amount;
+            }
+            if (remaining > 0 && machine == null) loose.add(new Cell(new FluidStack(fluid, remaining), null, null));
+        }
 
         List<Cell> cells = new ArrayList<>();
         for (List<Cell> group : groups.values()) cells.addAll(group);
@@ -105,6 +125,16 @@ final class PreparationLayout {
             pages.add(page);
         }
         return pages;
+    }
+
+    private static String fluidVariant(List<BookmarkItem> ingredients, FluidStack fluid, RecipeId recipe) {
+        for (BookmarkItem input : ingredients) {
+            if (!recipe.equals(input.recipeId) || !StackInfo.isFluidDisplayItem(input.itemStack)) continue;
+            for (Map.Entry<String, ItemStack> variant : input.permutations.entrySet()) {
+                if (fluid.isFluidEqual(StackInfo.getFluid(variant.getValue()))) return materialKey(input, variant.getKey());
+            }
+        }
+        return null;
     }
 
     static void taken(List<Cell[]> pages, Cell cell, int count) {
@@ -161,18 +191,28 @@ final class PreparationLayout {
         final RecipeId recipe;
         final String variant;
         final long fluidUse;
+        final FluidStack fluid;
 
         Cell(int source, ItemStack stack, int amount, RecipeId recipe, String variant) {
             this(source, stack, amount, recipe, variant, 0);
         }
 
         Cell(int source, ItemStack stack, int amount, RecipeId recipe, String variant, long fluidUse) {
+            this(source, stack, amount, recipe, variant, fluidUse, null);
+        }
+
+        Cell(FluidStack fluid, RecipeId recipe, String variant) {
+            this(-1, ItemFluidDisplay.createStack(fluid), 1, recipe, variant, fluid.amount, fluid);
+        }
+
+        private Cell(int source, ItemStack stack, int amount, RecipeId recipe, String variant, long fluidUse, FluidStack fluid) {
             this.source = source;
             this.stack = stack;
             this.amount = amount;
             this.recipe = recipe;
             this.variant = variant;
             this.fluidUse = fluidUse;
+            this.fluid = fluid;
         }
     }
 

@@ -3,7 +3,6 @@ package cr.chromapie.neikit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,6 +17,7 @@ import java.util.stream.Stream;
 
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.PositionedStack;
@@ -44,12 +44,15 @@ final class PlanSolver extends RecipeChainMath {
     private final Set<RecipeId> waiting = new HashSet<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineShortfalls = new HashMap<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineRequested = new HashMap<>();
+    private final Map<RecipeId, Long> outputShortfalls = new HashMap<>();
     private final Map<BookmarkItem, Long> preparationUsed = new IdentityHashMap<>();
     private final Map<ItemStack, RecipeId> containerOrigins = new IdentityHashMap<>();
     private final Set<ItemStack> preparationTools = Collections.newSetFromMap(new IdentityHashMap<>());
     private BookmarkItem currentInput;
     private RecipeId allocatedTool;
     private boolean allocatingPreparation;
+    private MeContinuation.Progress progress = MeContinuation.Progress.EMPTY;
+    private final Map<RecipeId, Long> preparedCrafts = new HashMap<>();
 
     PlanSolver(List<BookmarkItem> chainItems, Set<RecipeId> collapsedRecipes) {
         super(chainItems, collapsedRecipes);
@@ -61,20 +64,33 @@ final class PlanSolver extends RecipeChainMath {
     }
 
     Plan calculate(ItemStackAmount inventory, ItemStackAmount staged, Batch extracted) {
+        return calculate(inventory, staged, Collections.emptyList(), extracted);
+    }
+
+    Plan calculate(ItemStackAmount inventory, ItemStackAmount staged, List<FluidStack> stagedFluids, Batch extracted) {
+        return calculate(inventory, staged, stagedFluids, extracted, MeContinuation.Progress.EMPTY);
+    }
+
+    Plan calculate(ItemStackAmount inventory, ItemStackAmount staged, List<FluidStack> stagedFluids, Batch extracted,
+            MeContinuation.Progress progress) {
         if (outputRecipes.isEmpty()) {
             return Plan.EMPTY;
         }
 
         initialItems.clear();
         addStock(inventory, PLAYER_STOCK);
+        for (FluidStack fluid : stagedFluids) initialItems.add(new MaterialChain.NativeFluid(PREPARATION_STOCK, fluid));
         addStock(staged, PREPARATION_STOCK);
         dependencies.clear();
         waiting.clear();
         machineShortfalls.clear();
         machineRequested.clear();
+        outputShortfalls.clear();
         preparationUsed.clear();
         containerOrigins.clear();
         preparationTools.clear();
+        this.progress = progress;
+        preparedCrafts.clear();
         refresh();
 
         List<Plan.Step> steps = gatherSteps();
@@ -84,7 +100,7 @@ final class PlanSolver extends RecipeChainMath {
         }
         boolean materialsReady = steps.isEmpty();
         List<Plan.Step> blocked = appendInDependencyOrder(steps, crafts);
-        boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.keySet());
+        boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.values().stream().filter(step -> step.crafts > 0).map(step -> step.recipe).collect(Collectors.toSet()));
         List<Plan.Step> display = new ArrayList<>(steps);
         RecipeId preview = prioritize(display, crafts, inventory, extracted == null ? null : extracted.recipe);
         return new Plan(steps, blocked, workbenchReady, display, preview);
@@ -92,43 +108,47 @@ final class PlanSolver extends RecipeChainMath {
 
     private RecipeId prioritize(List<Plan.Step> display, Map<RecipeId, Plan.Step> crafts,
             ItemStackAmount inventory, RecipeId extracted) {
-        if (inventory.isEmpty() || crafts.isEmpty()) return null;
         Plan.Step focus = crafts.get(extracted);
         if (focus != null && display.remove(focus)) {
             display.add(0, focus);
             return extracted;
         }
+        if (inventory.isEmpty() || crafts.isEmpty()) return null;
         focus = null;
         CraftableMaterialPull.PhysicalStock carried =
                 new CraftableMaterialPull.PhysicalStock(inventory, ingredientsByRecipe);
-        Set<Plan.Step> craftable = new HashSet<>();
+        boolean bestComplete = false;
         double best = 0;
         for (Plan.Step step : display) {
             RecipeId recipe = step.recipe;
-            if (recipe == null) continue;
+            if (recipe == null || step.crafts == 0) continue;
             CraftableMaterialPull.PhysicalStock.Match match = carried.match(recipe);
-            if (match.complete || step.status == Plan.Status.READY) craftable.add(step);
             if (match.ratios.isEmpty()) continue;
-            boolean complete = craftable.contains(step);
-            boolean bestComplete = craftable.contains(focus);
+            boolean complete = match.complete || step.status == Plan.Status.READY;
             double score = match.score(step.crafts);
             if (focus == null || (complete != bestComplete ? complete : score > best)) {
                 focus = step;
                 best = score;
+                bestComplete = complete;
             }
         }
-        // Keep dependency order for ties and leave the solver's steps untouched.
-        display.sort(Comparator.comparing(step -> !craftable.contains(step)));
-        if (focus == null) return null;
-        display.remove(focus);
-        display.add(0, focus);
-        return focus.recipe;
+        return focus == null ? null : focus.recipe;
     }
 
     private void addStock(ItemStackAmount stock, int source) {
         for (ItemStack stack : stock.values()) {
             if (stack != null) initialItems.add(BookmarkItem.of(source, stack));
         }
+    }
+
+    @Override
+    protected void prepareIngredients(RecipeId recipe, long crafts, List<RecipeId> visited) {
+        if (progress.done.containsKey(recipe)) {
+            long prepared = preparedCrafts.getOrDefault(recipe, 0L);
+            crafts = Math.min(crafts, Math.max(0, progress.remaining(recipe) - prepared));
+            preparedCrafts.put(recipe, prepared + crafts);
+        }
+        if (crafts > 0) super.prepareIngredients(recipe, crafts, visited);
     }
 
     @Override
@@ -146,7 +166,13 @@ final class PlanSolver extends RecipeChainMath {
     protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
             long containers, long inventory, long outstanding, long produced) {
         RecipeId consumer = ingredient.type == BookmarkItemType.INGREDIENT ? ingredient.recipeId : null;
-        if (consumer == null) return;
+        if (consumer == null) {
+            if (ingredient.type == BookmarkItemType.RESULT && progress.done.containsKey(ingredient.recipeId)
+                    && StackInfo.equalItemAndNBT(ingredient.itemStack, ingredient.recipeId.getResult(), true)) {
+                outputShortfalls.merge(ingredient.recipeId, ingredient.getStackSize(outstanding + containers), Long::sum);
+            }
+            return;
+        }
         if (requested > 0) {
             machineRequested.computeIfAbsent(consumer, key -> new IdentityHashMap<>()).merge(ingredient, requested, Long::sum);
         }
@@ -221,7 +247,7 @@ final class PlanSolver extends RecipeChainMath {
                 continue;
             }
             long amount = requiredAmount.getOrDefault(input, input.getAmount());
-            if (amount > 0) {
+            if (amount > 0 && progress.remaining(input.recipeId) > 0) {
                 missing.add(input.itemStack, input.getStackSize(amount));
             }
         }
@@ -239,16 +265,18 @@ final class PlanSolver extends RecipeChainMath {
     private Map<RecipeId, Plan.Step> craftSteps(Batch extracted) {
         Map<RecipeId, List<BookmarkItem>> outputs = new LinkedHashMap<>();
         for (BookmarkItem result : recipeResults) {
-            if (!result.emptyFactor() && result.getMultiplier() > 0) {
+            if (!result.emptyFactor() && (result.getMultiplier() > 0 || progress.done.containsKey(result.recipeId))) {
                 outputs.computeIfAbsent(result.recipeId, key -> new ArrayList<>()).add(result);
             }
         }
         Map<RecipeId, Plan.Step> crafts = new LinkedHashMap<>();
         outputs.forEach((recipe, results) -> {
             List<Plan.Product> products = new ArrayList<>();
-            long times = results.get(0).getMultiplier();
+            long planned = results.get(0).getMultiplier();
+            long processed = progress.done.getOrDefault(recipe, 0L);
+            long times = processed == 0 ? planned : Math.min(planned, progress.remaining(recipe));
             for (BookmarkItem result : results) {
-                Plan.Product item = new Plan.Product(result.getItemStack(0), result.getStackSize(),
+                Plan.Product item = new Plan.Product(result.getItemStack(0), result.getStackSize(result.getAmount(times > 0 ? times : processed)),
                         result.chance != PositionedStack.CHANCE_FULL);
                 if (StackInfo.equalItemAndNBT(result.itemStack, recipe.getResult(), true)) {
                     products.add(0, item);
@@ -260,10 +288,17 @@ final class PlanSolver extends RecipeChainMath {
             List<MachineReadiness.Demand> demands = machineDemands(recipe, batch);
             Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING
                     : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
+            long outputShortfall = outputShortfalls.getOrDefault(recipe, 0L);
+            if (times == 0) {
+                if (outputRecipes.getOrDefault(recipe, 0L) > 0) {
+                    status = outputShortfall == 0 || progress.confirmed.contains(recipe)
+                            ? Plan.Status.OUTPUT_CONFIRMED : Plan.Status.OUTPUT_UNCONFIRMED;
+                } else status = planned == 0 ? Plan.Status.PROCESSED : Plan.Status.ME_PENDING;
+            }
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
                     circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe),
-                    recipe, colors.get(recipe), batch));
+                    recipe, colors.get(recipe), batch, processed, outputShortfall));
         });
         return crafts;
     }

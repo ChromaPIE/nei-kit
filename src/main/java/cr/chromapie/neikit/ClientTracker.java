@@ -203,7 +203,8 @@ public final class ClientTracker {
             preparationHandlers = PreparationClient.updateReadiness(container, selection == null ? null : selection.grid,
                     selection == null ? -1 : selection.groupId, machines.fluids);
         }
-        lan.publish(shown.state == Plan.State.ACTIVE ? shown : plan, language);
+        MeContinuation.tick(selection == null ? plan : selection.tracker.current(), machineProbe.inputs);
+        lan.publish(shown.state == Plan.State.ACTIVE ? shown : plan, language, MeContinuation.message());
         machines.tick(mc, plan, preparationHandlers, CraftableMaterialPull.fluidHandlers());
         CraftableMaterialPull.finish(machines.fluids, machines.awaitingFluids);
     }
@@ -247,6 +248,7 @@ public final class ClientTracker {
 
     private void refreshPlan(Minecraft mc, String language) {
         if (mc.theWorld == null || mc.thePlayer == null) {
+            MeContinuation.tree(null, -1, null, 0);
             selection = null;
             shareNoticeShown = false;
             plan = Plan.NO_TREE;
@@ -268,23 +270,26 @@ public final class ClientTracker {
             }
         }
         if (selection == null) {
+            MeContinuation.tree(null, -1, null, 0);
             plan = Plan.NO_TREE;
             return;
         }
         boolean snapshotEnabled = selection.world.nbt.getBoolean(SNAPSHOT_KEY);
         if (selection.group.crafting == null) {
+            MeContinuation.tree(null, -1, null, 0);
             selection.tracker.clearTree();
             plan = snapshotEnabled ? Plan.EMPTY : Plan.SNAPSHOT_OFF;
             return;
         }
         boolean tracking = snapshotEnabled && (Settings.hudEnabled || Settings.machineMarkers
-                || InputHints.INSTANCE.enabled() || lan.isOpen());
+                || Settings.autoRefill || InputHints.INSTANCE.enabled() || lan.isOpen());
         boolean scheduled = ticksUntilRefresh-- <= 0;
         scheduled |= tracking && (!language.equals(selection.language) || plan == Plan.SNAPSHOT_OFF);
         if (scheduled) {
             ticksUntilRefresh = REFRESH_TICKS - 1;
         }
         if (!tracking) {
+            MeContinuation.tree(null, -1, null, 0);
             if (scheduled && selection.tracker.isComplete()) {
                 selection.updateTree();
             }
@@ -298,12 +303,15 @@ public final class ClientTracker {
             selection.language = language;
             selection.updateTree();
         }
-        boolean changed = selection.tracker.updateInventory(mc.thePlayer.inventoryContainer);
+        selection.linkTree();
+        boolean changed = selection.tracker.updateInventory(mc.thePlayer.inventoryContainer,
+                mc.thePlayer.inventory.getItemStack(), batch -> InputHints.INSTANCE.batchLoaded(mc.thePlayer, batch, machineProbe.inputs));
         if (!scheduled) {
             if (!changed) {
                 return;
             }
             selection.updateTree();
+            selection.linkTree();
         }
         Plan current = selection.tracker.refresh(language, scheduled);
         if (current != null) {
@@ -364,6 +372,10 @@ public final class ClientTracker {
 
         void updateTree() {
             tracker.updateTree(grid.createChainItems(groupId), group.collapsedRecipes);
+        }
+
+        void linkTree() {
+            MeContinuation.tree(grid, groupId, group, tracker.definitionVersion());
         }
     }
 }

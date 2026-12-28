@@ -34,6 +34,7 @@ final class TransferPlanner {
         final ItemStack[] player;
         ItemStack special;
         FluidStack[] tanks = new FluidStack[0];
+        FluidStack[] stagedFluids = new FluidStack[0];
         FluidStack outputTank;
         int crafts;
         long moved;
@@ -49,6 +50,7 @@ final class TransferPlanner {
             Stock copy = new Stock(inputs.clone(), outputs.clone(), staged.clone(), player.clone());
             copy.special = special;
             copy.tanks = tanks.clone();
+            copy.stagedFluids = stagedFluids.clone();
             copy.outputTank = outputTank;
             return copy;
         }
@@ -143,6 +145,7 @@ final class TransferPlanner {
         }
         for (FluidInput input : fluids) {
             long total = stored(input) + input.volume(original.outputTank);
+            for (FluidStack staged : original.stagedFluids) total += input.volume(staged);
             for (ItemStack[] source : new ItemStack[][] {original.staged, original.player}) {
                 for (ItemStack stack : source) {
                     if (stack != null) total += (long) input.volume(MachineRecipe.content(stack)) * stack.stackSize;
@@ -312,6 +315,13 @@ final class TransferPlanner {
             next.outputTank = remaining == 0 ? null : new FluidStack(next.outputTank, remaining);
         }
         long poured = fromOutput;
+        for (int i = 0; i < next.stagedFluids.length && poured < needed; i++) {
+            FluidStack staged = next.stagedFluids[i];
+            int take = (int) Math.min(needed - poured, input.volume(staged));
+            if (take == 0) continue;
+            next.stagedFluids[i] = take == staged.amount ? null : new FluidStack(staged, staged.amount - take);
+            poured += take;
+        }
         if (poured < needed) {
             List<Cell> cells = new ArrayList<>();
             for (ItemStack[] source : new ItemStack[][] {next.staged, next.player}) {

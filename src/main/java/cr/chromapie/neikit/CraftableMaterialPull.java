@@ -3,7 +3,6 @@ package cr.chromapie.neikit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -20,6 +19,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
 
 import appeng.api.storage.data.IAEItemStack;
+import appeng.api.storage.data.IAEFluidStack;
 import appeng.client.gui.implementations.GuiMEMonitorable;
 import appeng.client.me.ItemRepo;
 import codechicken.nei.BookmarkContainerInfo;
@@ -102,24 +102,29 @@ public final class CraftableMaterialPull {
         boolean taking = Preparation.enabled && PreparationClient.isPreparationScreen(gui);
         ItemStackAmount held = ItemStackAmount.of(Arrays.asList(gui.mc.thePlayer.inventory.mainInventory));
         ItemStackAmount source = new ItemStackAmount();
+        List<FluidStack> nativeSource = new ArrayList<>();
         if (Preparation.enabled) PreparationClient.addStock(taking ? source : held);
         if (!taking) {
             IBookmarkContainerHandler handler = BookmarkContainerInfo.getBookmarkContainerHandler(gui);
             if (handler == null) return;
             boolean read = Preparation.enabled && PreparationClient.readStorageSlots(gui, source);
-            if (!read && !(Loader.isModLoaded("appliedenergistics2") && Terminal.read(gui, chain, source))) {
+            boolean terminal = !read && Loader.isModLoaded("appliedenergistics2") && Terminal.read(gui, chain, source, nativeSource);
+            if (terminal && Preparation.enabled) MeContinuation.link(grid, groupId, gui);
+            if (!read && !terminal) {
                 source.addAll(handler.getStorageStacks(gui));
             }
         }
-        Batch selection = select(chain, held, source, fluids, machine,
+        List<FluidStack> nativeHeld = !taking && Preparation.enabled ? PreparationClient.stagedFluids() : Collections.emptyList();
+        Batch selection = select(chain, held, source, nativeHeld, nativeSource, fluids, machine,
                 taking && single ? gui.mc.thePlayer.inventory.mainInventory : null);
         ItemStackAmount materials = selection.materials;
-        if (materials.isEmpty()) {
+        if (materials.isEmpty() && selection.fluids.isEmpty()) {
             if (taking) PreparationClient.notice("no_batch");
             return;
         }
         boolean sent = taking && single ? PreparationClient.pullBatch(gui, selection)
                 : Preparation.enabled && PreparationClient.pull(gui, materials);
+        if (!selection.fluids.isEmpty()) sent |= PreparationClient.pullFluids(gui, selection.fluids);
         if (sent) {
             ItemPanels.bookmarkPanel.clearTooltips();
             return;
@@ -131,7 +136,7 @@ public final class CraftableMaterialPull {
     }
 
     private static final class Terminal {
-        static boolean read(GuiContainer gui, MaterialChain chain, ItemStackAmount source) {
+        static boolean read(GuiContainer gui, MaterialChain chain, ItemStackAmount source, List<FluidStack> nativeSource) {
             if (!(gui instanceof GuiMEMonitorable)) return false;
             Object repo = ReflectionHelper.getPrivateValue(GuiMEMonitorable.class, (GuiMEMonitorable) gui, "repo");
             if (!(repo instanceof ItemRepo)) return false;
@@ -143,10 +148,22 @@ public final class CraftableMaterialPull {
             }
             for (BookmarkItem result : chain.recipeResults) types.add(result.itemStack.getItem());
             boolean fluids = !chain.fluidHandlers().isEmpty();
+            boolean nativeFluids = fluids && Preparation.enabled && PreparationClient.supportsFluids();
             for (Object entry : entries) {
+                if (nativeFluids && entry instanceof IAEFluidStack && ((IAEFluidStack) entry).getStackSize() > 0) {
+                    FluidStack fluid = ((IAEFluidStack) entry).getFluidStack();
+                    if (chain.recipeIngredients.stream().anyMatch(input -> StackInfo.isFluidDisplayItem(input.itemStack)
+                            && input.permutations.values().stream().anyMatch(stack -> fluid.isFluidEqual(StackInfo.getFluid(stack))))) {
+                        nativeSource.add(fluid);
+                    }
+                    continue;
+                }
                 if (!(entry instanceof IAEItemStack)) continue;
                 IAEItemStack item = (IAEItemStack) entry;
                 if (item.getStackSize() <= 0) continue;
+                String type = item.getItem().getClass().getName();
+                if (type.equals("com.glodblock.github.common.item.ItemFluidDrop")
+                        || type.equals("com.glodblock.github.common.item.ItemFluidPacket")) continue;
                 if (types.contains(item.getItem())) {
                     source.add(item.getItemStack(), item.getStackSize());
                 } else if (fluids) {
@@ -162,11 +179,32 @@ public final class CraftableMaterialPull {
         public final RecipeId recipe;
         public final long crafts;
         public final ItemStackAmount materials;
+        final List<FluidStack> fluids;
+        private final ItemStackAmount batchInputs;
 
-        Batch(RecipeId recipe, long crafts, ItemStackAmount materials) {
+        Batch(RecipeId recipe, long crafts, ItemStackAmount materials, ItemStackAmount batchInputs) {
+            this(recipe, crafts, materials, batchInputs, Collections.emptyList());
+        }
+
+        private Batch(RecipeId recipe, long crafts, ItemStackAmount materials, ItemStackAmount batchInputs, List<FluidStack> fluids) {
             this.recipe = recipe;
             this.crafts = crafts;
             this.materials = materials;
+            this.batchInputs = batchInputs;
+            this.fluids = fluids;
+        }
+
+        boolean hasMaterials(ItemStackAmount carried) {
+            return batchInputs.values().stream().anyMatch(carried::contains);
+        }
+
+        boolean matches(List<ItemStack> items, List<FluidStack> fluids) {
+            for (ItemStack input : batchInputs.values()) {
+                if (items.stream().anyMatch(item -> item.stackSize > 0 && StockMoves.sameItem(input, item))) return true;
+                FluidStack fluid = fluidAmount(input) == 0 ? null : StackInfo.getFluid(input);
+                if (fluid != null && fluids.stream().anyMatch(tank -> tank.amount > 0 && fluid.isFluidEqual(tank))) return true;
+            }
+            return false;
         }
     }
 
@@ -177,12 +215,15 @@ public final class CraftableMaterialPull {
 
     static Batch select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container,
             MachineFluids fluids, String machine, ItemStack[] inventory) {
-        if (chain.outputRecipes.isEmpty() || container.isEmpty()) {
-            return new Batch(null, 0, new ItemStackAmount());
+        return select(chain, player, container, Collections.emptyList(), Collections.emptyList(), fluids, machine, inventory);
+    }
+
+    static Batch select(MaterialChain chain, ItemStackAmount player, ItemStackAmount container, List<FluidStack> heldFluids,
+            List<FluidStack> sourceFluids, MachineFluids fluids, String machine, ItemStack[] inventory) {
+        if (chain.outputRecipes.isEmpty() || container.isEmpty() && sourceFluids.isEmpty()) {
+            return new Batch(null, 0, new ItemStackAmount(), null);
         }
-        List<ItemStack> sources = container.values();
-        if (!chain.fluidHandlers().isEmpty()) sources.sort(Comparator.comparingInt(CraftableMaterialPull::fluidAmount));
-        chain.countStock(player, sources, fluids);
+        chain.countStock(player, container.values(), heldFluids, sourceFluids, fluids);
 
         Map<RecipeId, Long> pending = new LinkedHashMap<>();
         for (BookmarkItem result : chain.recipeResults) {
@@ -203,13 +244,13 @@ public final class CraftableMaterialPull {
                 if (machine != null && !machine.equals(recipe.getHandlerName())) continue;
                 long crafts = stock.reserve(recipe, pending.get(recipe), inventory);
                 if (inventory != null && crafts > 0) {
-                    return new Batch(recipe, crafts, stock.materials(stock.reserved));
+                    return new Batch(recipe, crafts, stock.materials(stock.reserved, false), stock.materials(stock.reserved, true));
                 }
             }
         } finally {
             StackInfo.pauseItemDamageSound(false);
         }
-        return new Batch(null, 0, stock.materials(stock.reserved));
+        return new Batch(null, 0, stock.materials(stock.reserved, false), null, stock.fluidMaterials());
     }
 
     private static int fluidAmount(ItemStack stack) {
@@ -274,11 +315,22 @@ public final class CraftableMaterialPull {
             }
         }
 
-        private ItemStackAmount materials(Reservation reservation) {
+        private ItemStackAmount materials(Reservation reservation, boolean includeCarried) {
             ItemStackAmount result = new ItemStackAmount();
             for (BookmarkItem item : initialItems) {
+                if (item instanceof NativeFluid) continue;
                 long amount = reservation.amounts.getOrDefault(item, 0L);
-                if (item.groupId != MaterialChain.ON_HAND && amount > 0) result.add(item.getItemStack(amount));
+                if ((includeCarried || item.groupId != ON_HAND) && amount > 0) result.add(item.getItemStack(amount));
+            }
+            return result;
+        }
+
+        private List<FluidStack> fluidMaterials() {
+            List<FluidStack> result = new ArrayList<>();
+            for (BookmarkItem item : initialItems) {
+                if (!(item instanceof NativeFluid) || item.groupId == ON_HAND) continue;
+                long amount = reserved.amounts.getOrDefault(item, 0L);
+                if (amount > 0) result.add(new FluidStack(((NativeFluid) item).fluid, (int) amount));
             }
             return result;
         }
@@ -291,7 +343,7 @@ public final class CraftableMaterialPull {
             long count = crafts;
             while (low < high) {
                 Reservation attempt = tryReserve(recipe, count);
-                if (attempt == null || inventory != null && !StockMoves.fits(inventory, materials(attempt).values())) {
+                if (attempt == null || inventory != null && !StockMoves.fits(inventory, materials(attempt, false).values())) {
                     high = count - 1;
                 } else {
                     low = count;
@@ -299,7 +351,7 @@ public final class CraftableMaterialPull {
                 }
                 count = high - (high - low) / 2;
             }
-            if (best == null || inventory != null && materials(best).isEmpty()) return 0;
+            if (best == null || inventory != null && materials(best, false).isEmpty()) return 0;
             reserved = best;
             return low;
         }

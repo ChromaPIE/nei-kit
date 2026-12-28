@@ -14,6 +14,7 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import org.lwjgl.input.Mouse;
 
@@ -225,6 +226,8 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                 tooltip.addLine(tooltips[action.ordinal()]);
                 if (action == Transfer.TAKE && PreparationClient.supportsBatches()) {
                     tooltip.addLine(tooltips[Transfer.BATCH.ordinal()]);
+                } else if (action == Transfer.TAKE && Interactable.hasControlDown()) {
+                    tooltip.addLine(IKey.lang(KEY + "batch_fallback"));
                 }
             });
             button.tooltip().setAutoUpdate(true);
@@ -270,19 +273,24 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             if (color != 0) GuiDraw.drawRect(1, 1, 16, 16, color);
             super.draw(context, theme);
             if (step != null) {
-                GuiDraw.drawRect(1, 1, 16, 2, step.background);
                 PreparationLayout.Cell previous = cell == 0 ? null : grid.material(cell - 1);
                 if (previous == null || !material.recipe.equals(previous.recipe)) {
                     GuiDraw.drawRect(0, 1, 1, 16, 0xFFDFD6E8);
                 }
                 PreparationIcons.drawBadge(step.result);
             }
+            if (material != null && material.fluid != null) {
+                Minecraft mc = Minecraft.getMinecraft();
+                int volume = material.fluid.amount;
+                String amount = volume < 1000 ? Integer.toString(volume) : volume / 1000 + "k";
+                mc.fontRenderer.drawStringWithShadow(amount, 17 - mc.fontRenderer.getStringWidth(amount), 9, 0xE8FFFF);
+            }
         }
 
         @SideOnly(Side.CLIENT)
         private PreparationReadiness.Step step(PreparationLayout.Cell material) {
             if (material == null || material.recipe == null || getSlot().getStack() == null) return null;
-            return PreparationClient.step(material.recipe);
+            return PreparationClient.step(material.recipe, grid.machine);
         }
 
         @Override
@@ -296,7 +304,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         PreparationMaterialTooltip materialTooltip() {
             PreparationLayout.Cell material = grid.material(cell);
             PreparationReadiness.Step step = step(material);
-            if (step == null) return null;
+            if (step == null && (material == null || material.fluid == null || getSlot().getStack() == null)) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
             materialTooltip.material(step, material);
             return materialTooltip;
@@ -369,11 +377,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             PreparationScreen screen = (PreparationScreen) getScreen().getScreenWrapper().getGuiScreen();
             screen.storage = this;
             List<BookmarkItem> activeIngredients = PreparationClient.recipeIngredients(stock);
-            Map<Integer, Map<RecipeId, Long>> activeFluids = PreparationClient.fluidUses();
             // Keep the same physical slots under the pointer throughout a click or shift-drag.
             boolean canRepack = !Mouse.isButtonDown(0) && !Mouse.isButtonDown(1);
-            if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients
-                    || fluidUses != activeFluids)) {
+            if (pages.isEmpty() || canRepack) {
+                List<BookmarkItem> previousIngredients = ingredients;
                 if (activeIngredients != ingredients) {
                     LinkedHashSet<String> names = new LinkedHashSet<>();
                     names.add(null);
@@ -384,11 +391,15 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                     if (!machines.contains(machine)) selectMachine(null);
                 }
                 ingredients = activeIngredients;
-                fluidUses = activeFluids;
-                revision = stock.revision;
-                pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients,
-                        PreparationClient.takenIngredients(), fluidUses, machine);
-                page = Math.min(page, pages.size() - 1);
+                Map<Integer, Map<RecipeId, Long>> activeFluids = PreparationClient.fluidUses(machine);
+                if (pages.isEmpty() || revision != stock.revision || activeIngredients != previousIngredients
+                        || fluidUses != activeFluids) {
+                    fluidUses = activeFluids;
+                    revision = stock.revision;
+                    pages = PreparationLayout.build(stock.slots(), stock.fluids(), stock.capacity(), ingredients,
+                            PreparationClient.takenIngredients(), fluidUses, machine);
+                    page = Math.min(page, pages.size() - 1);
+                }
             }
             showPage(pages.get(page));
         }
@@ -415,6 +426,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         }
 
         ItemStack source(PreparationLayout.Cell cell) {
+            if (cell.fluid != null) return stock.fluidAmount(cell.fluid) > 0 ? cell.stack : null;
             if (cell.source < 0) return null;
             ItemStack current = stock.items.getStackInSlot(cell.source);
             return StockMoves.sameItem(cell.stack, current) ? current : null;
@@ -424,6 +436,13 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         void take(int index, int mode, int button, int limit) {
             if (mode < 0 || mode == 3 || mode > 4 || !PreparationClient.available()) return;
             PreparationLayout.Cell cell = material(index);
+            if (cell != null && cell.fluid != null) {
+                boolean deposit = mode == 1 && button == 0 && container.getPlayer().inventory.getItemStack() == null;
+                if (deposit || mode == 0 && container.getPlayer().inventory.getItemStack() != null) {
+                    PreparationClient.takeFluid(container.windowId, cell.fluid, deposit);
+                }
+                return;
+            }
             ItemStack stack = cell == null ? null : source(cell);
             if (stack == null || cell.amount == 0) return;
             int amount = Math.min(limit, Math.min(stack.stackSize, cell.amount));
@@ -438,7 +457,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             if (room <= 0) return;
             Map<Integer, List<PreparationLayout.Cell>> bySource = new LinkedHashMap<>();
             for (PreparationLayout.Cell cell : visiblePage) {
-                if (cell != null && cell.amount > 0 && StockMoves.sameItem(held, source(cell))) {
+                if (cell != null && cell.fluid == null && cell.amount > 0 && StockMoves.sameItem(held, source(cell))) {
                     bySource.computeIfAbsent(cell.source, key -> new ArrayList<>()).add(cell);
                 }
             }

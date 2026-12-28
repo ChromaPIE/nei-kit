@@ -121,6 +121,18 @@ public final class TransferChecks {
         next = plan(recipe, stock, 1);
         check(next.tanks[0].amount == 200 && CELL.getFluid(next.player[0]) == null,
                 "Repeated fluid inputs share the existing tank volume once");
+        MachineRecipe nativeRecipe = new MachineRecipe();
+        nativeRecipe.addFluid(water(1500), -1);
+        Stock nativeStock = stock(0);
+        nativeStock.tanks = new FluidStack[] {water(500)};
+        nativeStock.stagedFluids = new FluidStack[] {water(1000)};
+        next = plan(nativeRecipe, nativeStock, 1);
+        check(next != null && next.tanks[0].amount == 1500 && next.stagedFluids[0] == null
+                        && nativeStock.tanks[0].amount == 500 && nativeStock.stagedFluids[0].amount == 1000,
+                "Plan the exact 1000 mB from staged native fluid without a container");
+        nativeStock.tanks[0] = lava;
+        check(plan(nativeRecipe, nativeStock, 1) == null && nativeStock.stagedFluids[0].amount == 1000
+                        && nativeStock.tanks[0] == lava, "Keep native stock intact when the tank has an incompatible fluid");
         recipe.inputs.add(input(1, Items.water_bucket));
         stock = stock(1, new ItemStack(Items.water_bucket));
         stock.tanks = new FluidStack[1];

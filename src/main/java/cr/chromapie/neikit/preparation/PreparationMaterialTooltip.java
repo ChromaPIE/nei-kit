@@ -61,25 +61,34 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     }
 
     void material(PreparationReadiness.Step step, PreparationLayout.Cell cell) {
-        long missing = step.missing(cell.variant);
-        MaterialStatus status = step.materialStatus(cell.variant);
+        long missing = step == null ? 0 : step.missing(cell.variant);
+        MaterialStatus status = step == null ? null : step.materialStatus(cell.variant);
         if (this.step == step && missingMaterial == missing && materialStatus == status && material == cell) return;
         this.step = step;
         missingMaterial = missing;
         material = cell;
         materialStatus = status;
-        String handler = step.recipe.getHandlerName();
         heading.clearText();
-        heading.add(ingredientStatus(missing, cell.fluidUse > 0)).addLine(INLINE_GAP);
-        heading.add(producerStatus(status)).addLine(INLINE_GAP);
-        heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
-        heading.addLine(IKey.lang(KEY + "recipe_material"));
-        product(step.result, EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName()));
-        if (cell.required > 0) heading.newLine().add(IKey.lang(KEY + "shared", cell.required, cell.available));
-        if (cell.fluidUse > 0) {
-            IKey amount = IKey.str(cell.fluidUse + "mB").style(EnumChatFormatting.AQUA);
-            heading.newLine().add(IKey.lang(KEY + "fluid_use", amount)).add(INLINE_GAP);
+        if (step != null) {
+            String handler = step.recipe.getHandlerName();
+            heading.add(ingredientStatus(missing, cell.fluidUse > 0)).addLine(INLINE_GAP);
+            heading.add(producerStatus(status)).addLine(INLINE_GAP);
+            heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
+            heading.addLine(IKey.lang(KEY + "recipe_material"));
+            product(step.result, EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName()));
+            if (cell.required > 0) heading.newLine().add(IKey.lang(KEY + "shared", cell.required, cell.available));
+            if (cell.fluidUse > 0) heading.newLine().add(IKey.lang(KEY + "fluid_use", fluidAmount(cell.fluidUse))).add(INLINE_GAP);
         }
+        if (cell.fluid != null) {
+            if (step != null) heading.newLine();
+            heading.add(IKey.lang(KEY + "fluid_staged", fluidAmount(cell.fluid.amount)));
+            heading.newLine();
+            heading.add(IKey.lang(KEY + "fluid_actions"));
+        }
+    }
+
+    private static IKey fluidAmount(long amount) {
+        return IKey.str(amount + " mB").style(EnumChatFormatting.AQUA);
     }
 
     private void product(ItemStack stack, String name) {

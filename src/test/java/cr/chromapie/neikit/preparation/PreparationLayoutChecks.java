@@ -18,6 +18,7 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.ShapedRecipes;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
@@ -161,7 +162,33 @@ public final class PreparationLayoutChecks {
         checkAlternatives();
         checkSharedIntermediate();
         checkFluidContainers();
+        checkNativeFluids();
         System.out.println(checks + " preparation checks passed");
+    }
+
+    private static void checkNativeFluids() {
+        PreparationStock stock = new PreparationStock();
+        stock.expansion.setInventorySlotContents(0, new ItemStack(Blocks.chest));
+        FluidStack first = new FluidStack(FluidRegistry.WATER, 1000, new NBTTagCompound());
+        first.tag.setInteger("grade", 1);
+        FluidStack second = first.copy();
+        second.tag.setInteger("grade", 2);
+        stock.changeFluid(first, 64_001);
+        stock.changeFluid(second, 1000);
+        check(stock.used() == 3 && stock.fluidAmount(first) == 64_001 && stock.fluidAmount(second) == 1000,
+                "Native fluid capacity is rounded per registered fluid and NBT");
+        NBTTagCompound saved = new NBTTagCompound();
+        stock.saveNBTData(saved);
+        PreparationStock reloaded = new PreparationStock();
+        reloaded.loadNBTData(saved);
+        check(PreparationStock.sameFluids(stock.fluids(), reloaded.fluids()) && reloaded.used() == 3,
+                "Fluid names, quantities and NBT survive a save round trip");
+        saved.getCompoundTag("neikit.preparation").removeTag("Fluids");
+        PreparationStock older = new PreparationStock();
+        older.loadNBTData(saved);
+        check(older.fluids().isEmpty() && older.capacity() == stock.capacity(), "Old saves load with empty native fluid stock");
+        stock.changeFluid(first, -1);
+        check(stock.used() == 2, "Withdrawing the last mB frees a capacity slot");
     }
 
     private static void checkReorder() {
@@ -432,6 +459,19 @@ public final class PreparationLayoutChecks {
                 new ItemStack(cell, 1, 1));
         ItemStack ice = new ItemStack(Blocks.ice);
         ItemStack snow = new ItemStack(Blocks.snow);
+        RecipeId mixer = RecipeId.of(ice, "mixer", Collections.singletonList(water));
+        RecipeId washer = RecipeId.of(snow, "washer", Collections.singletonList(water));
+        ItemStack[] bucket = { new ItemStack(Items.water_bucket) };
+        List<BookmarkItem> shared = Arrays.asList(result(mixer, ice), ingredient(mixer, water, 1000),
+                result(washer, snow), ingredient(washer, water, 1000));
+        for (RecipeId recipe : Arrays.asList(mixer, washer)) {
+            Demand filtered = new Demand(shared, Collections.emptySet(), recipe.getHandlerName());
+            filtered.count(new ItemStackAmount(), Arrays.asList(bucket), MachineFluids.EMPTY, Collections.emptyList());
+            Cell cellView = PreparationLayout.build(bucket, 27, shared.subList(1, 4), Collections.emptyList(),
+                    filtered.fluidUses, recipe.getHandlerName()).get(0)[0];
+            check(cellView != null && cellView.recipe.equals(recipe) && cellView.fluidUse == 1000 && cellView.amount == 1,
+                    "Each machine filter can allocate the same physical water bucket independently");
+        }
         RecipeId first = RecipeId.of(ice, "mixer", Collections.singletonList(water));
         RecipeId second = RecipeId.of(snow, "mixer", Arrays.asList(iron, water));
         List<BookmarkItem> chain = Arrays.asList(result(first, ice), ingredient(first, water, 600),

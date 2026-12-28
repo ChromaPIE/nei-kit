@@ -1,6 +1,7 @@
 package cr.chromapie.neikit.transfer;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,13 +34,15 @@ import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
+import gregtech.api.recipe.RecipeMaps;
+import gregtech.api.util.GTModHandler;
 import gregtech.common.items.ItemIntegratedCircuit;
 
 public final class TransferNetwork {
     private static final String NAME = "neikit:gt1";
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
     private static volatile NetworkManager remote;
-    private static final Map<EntityPlayerMP, Processing> processing = new HashMap<>();
+    private static final Map<EntityPlayerMP, List<Processing>> processing = new HashMap<>();
 
     private TransferNetwork() {}
 
@@ -57,8 +60,12 @@ public final class TransferNetwork {
     }
 
     @SubscribeEvent
+    @SideOnly(Side.CLIENT)
     public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
-        if (remote == event.manager) remote = null;
+        if (remote == event.manager) {
+            remote = null;
+            TransferOverlay.disconnect();
+        }
     }
 
     public static boolean connected(NetworkManager manager) {
@@ -129,12 +136,15 @@ public final class TransferNetwork {
             if (snapshot == null || !snapshot.formed || recipe.ordered != snapshot.ordered
                     || !Objects.equals(snapshot.recipeMap, map)) return false;
             MetaTileEntity controller = MachinePorts.machine(player.worldObj, pos);
+            List<Processing> running = processing.get(player);
+            if (running != null && running.stream().anyMatch(task -> task.ports.controller == controller)) return false;
             if (controller instanceof MTEBasicMachine) {
                 MTEBasicMachine basic = (MTEBasicMachine) controller;
                 if (basic != ((IGregTechTileEntity) tile).getMetaTileEntity()
                         || basic.getRecipeMap() == null || recipe.fluids.size() > 1) return false;
                 if (basic.getCapacity() <= 0) recipe.fluids.clear();
             } else if (!(controller instanceof MTEMultiBlockBase) || !((MTEMultiBlockBase) controller).mMachine) return false;
+            if (RecipeMaps.furnaceRecipes.unlocalizedName.equals(map) && !smelting()) return false;
             ChunkPosition opened = new ChunkPosition(tile.xCoord, tile.yCoord, tile.zCoord);
             TransferPlanner.Failure failure = TransferPlanner.Failure.MISSING;
             MachinePorts selected = null;
@@ -165,49 +175,58 @@ public final class TransferNetwork {
                 return false;
             }
             if (!selected.apply(before, after)) return false;
-            Processing previous = processing.remove(player);
-            if (previous != null) reply(player, previous.id, 0);
-            if (id != 0) processing.put(player, new Processing(container, selected, id, after.crafts));
+            if (id != 0) processing.computeIfAbsent(player, key -> new ArrayList<>()).add(new Processing(selected, id, after.crafts));
             return true;
+        }
+
+        private boolean smelting() {
+            return recipe.inputs.size() == 1 && recipe.inputs.get(0).amount == 1 && recipe.special == null
+                    && recipe.fluids.isEmpty() && recipe.circuit == -1 && recipe.inputs.get(0).choices.stream()
+                            .allMatch(input -> GTModHandler.getSmeltingOutput(input.copy(), false, null) != null);
         }
     }
 
     @SubscribeEvent
     public void tick(TickEvent.ServerTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
-            processing.entrySet().removeIf(entry -> entry.getValue().finished(entry.getKey()));
+            processing.entrySet().removeIf(entry -> {
+                entry.getValue().removeIf(task -> task.finished(entry.getKey()));
+                return entry.getValue().isEmpty();
+            });
         }
     }
 
     private static final class Processing {
-        final Container container;
         final MachinePorts ports;
         final int id;
         final int crafts;
         int idle;
         int ticks;
+        boolean ran;
 
-        Processing(Container container, MachinePorts ports, int id, int crafts) {
-            this.container = container;
+        Processing(MachinePorts ports, int id, int crafts) {
             this.ports = ports;
             this.id = id;
             this.crafts = crafts;
         }
 
         boolean finished(EntityPlayerMP player) {
-            if (player.openContainer != container || !player.playerNetServerHandler.netManager.isChannelOpen()) return true;
-            if (!ports.controller.isValid() || !container.canInteractWith(player)) {
+            if (!player.playerNetServerHandler.netManager.isChannelOpen()) return true;
+            if (!ports.controller.isValid()) {
                 reply(player, id, 0);
                 return true;
             }
-            if (ports.running()) idle = 0;
+            if (ports.running()) {
+                ran = true;
+                idle = 0;
+            }
             else idle++;
-            if (idle < 3) {
+            if (idle < (ran ? 3 : 20)) {
                 if (++ticks % 80 == 0) reply(player, id, -1);
                 return false;
             }
             int left = ports.planner(ports.snapshot(false)).currentCrafts();
-            reply(player, id, Math.max(0, crafts - left));
+            reply(player, id, ran ? Math.max(0, crafts - left) : 0);
             return true;
         }
     }
