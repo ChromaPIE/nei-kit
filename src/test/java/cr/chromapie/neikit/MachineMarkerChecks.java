@@ -518,6 +518,19 @@ public final class MachineMarkerChecks {
     }
 
     private static void checkInventoryDisplay() {
+        codechicken.nei.Widget background = new codechicken.nei.Widget() {
+            @Override public void draw(int x, int y) {}
+        };
+        codechicken.nei.Widget popup = new codechicken.nei.Widget() {
+            @Override public void draw(int x, int y) {}
+        };
+        background.z = MachineRecipePanel.BACKGROUND_LAYER;
+        popup.z = -1;
+        check(new codechicken.nei.WidgetZOrder(false).compare(background, popup) < 0,
+                "The recipe renders behind even a negative-layer control");
+        check(new codechicken.nei.WidgetZOrder(true).compare(background, popup) > 0,
+                "Controls receive mouse events before the recipe");
+
         java.awt.Rectangle shelf = new java.awt.Rectangle(2, 2, 115, 236);
         java.awt.Rectangle preview = MachineRecipePanel.reserve(shelf, 120, 18, 166, 90);
         check(preview != null && !preview.intersects(shelf) && preview.getMaxX() <= 120
@@ -530,6 +543,8 @@ public final class MachineMarkerChecks {
         preview = MachineRecipePanel.reserve(shelf, 310, 18, 166, 90);
         check(!preview.intersects(shelf) && shelf.width == 115 && shelf.height == 320,
                 "Existing left-side gap preserves bookmark size");
+        check(MachineRecipePanel.local(52, 30 + MachineRecipePanel.HEADER, 0.5F) == 16,
+                "Machine title offsets scaled recipe hover coordinates");
         InputHints.Backgrounds colors = new InputHints.Backgrounds();
         ItemStack stack = new ItemStack(net.minecraft.init.Blocks.planks, 8, 0);
         colors.colors(stack, 1);

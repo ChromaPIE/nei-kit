@@ -96,6 +96,7 @@ public final class ClientTracker {
         ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager())
                 .registerReloadListener(manager -> {
                     machineOverlay.invalidateLayout();
+                    MachineRecipePanel.invalidate();
                     recipeTabs.invalidate();
                 });
         Runtime.getRuntime().addShutdownHook(new Thread(lan::close, "NEI Kit LAN shutdown"));
