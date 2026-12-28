@@ -36,7 +36,7 @@ When the current bookmark page has a single crafting tree, opening the Preparati
 
 With AE2 and AE2 Fluid Crafting, a terminal pull can stage native fluids for GregTech machine inputs. Each group of up to 64,000 mB of the same fluid and NBT uses one capacity slot. Click a fluid with an empty container to fill it, or Shift-click with an empty cursor to return it to the last ME network used for material pulls.
 
-**Automatically refill from linked ME network** is enabled by default in the Preparation Area settings. It continues crafting when machine outputs go into ME storage. Open the crafting tree with **Inventory Snapshot** enabled, then press `Ctrl+V` over its group at the ME terminal. Keep the terminal within reach or carry a powered wireless terminal bound to the same network. NEI Kit stages missing intermediates for later steps. The HUD and LAN page show processed steps and confirm final outputs in ME storage.
+**Automatically refill from linked ME network** is enabled by default in the Preparation Area settings. It continues crafting when machine outputs go into ME storage. Open the crafting tree with **Inventory Snapshot** enabled, then press `Ctrl+V` over its group at the ME terminal. Keep the terminal within reach, carry a powered wireless terminal bound to the same network, or open it through Entangled and keep the bound viewer in your inventory or a carried cluster. NEI Kit stages missing intermediates for later steps. The HUD and LAN page show processed steps and confirm final outputs in ME storage.
 
 ![The Preparation Area in game, with recipe icons, color-coded material slots, and a shortage tooltip](docs/images/preparation-area.png)
 

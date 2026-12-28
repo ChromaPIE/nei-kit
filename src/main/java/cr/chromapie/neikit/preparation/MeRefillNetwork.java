@@ -115,7 +115,7 @@ public final class MeRefillNetwork {
             Session session = stock.meSession;
             if (session != null && (tree < session.tree || tree == session.tree && sequence <= session.sequence)) return null;
             if (action == Action.CANCEL) {
-                stock.meSession = new Session(tree, sequence, null);
+                stock.setMeSession(new Session(tree, sequence, null));
                 return null;
             }
             if (!player.isEntityAlive() || !stock.subscribed()) return null;
@@ -123,15 +123,18 @@ public final class MeRefillNetwork {
                 Container open = player.openContainer;
                 AeAccess access = open.windowId == window ? AeAccess.terminal(player, open) : null;
                 AeAccess.Link link = access == null ? null : access.link;
-                stock.meSession = new Session(tree, sequence, link);
-                if (link != null) stock.fluidTerminal = link;
+                if (link != null) {
+                    if (link.remote != null) link.remote.retain();
+                    stock.fluidTerminal = link;
+                }
+                stock.setMeSession(new Session(tree, sequence, link));
                 return reply(link == null ? "me_terminal" : "", null);
             }
             if (session == null || session.tree != tree || session.link == null) {
                 return reply("me_terminal", null);
             }
             AeAccess access = session.link.open(player, SecurityPermissions.EXTRACT);
-            stock.meSession = new Session(tree, sequence, access == null ? null : session.link);
+            stock.setMeSession(new Session(tree, sequence, access == null ? null : session.link));
             if (access == null) {
                 return reply(session.link.failure, null);
             }

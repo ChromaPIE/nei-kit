@@ -24,6 +24,7 @@ import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.oredict.OreDictionary;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
 final class PreparationStock implements IExtendedEntityProperties {
@@ -72,6 +73,16 @@ final class PreparationStock implements IExtendedEntityProperties {
     private List<FluidStack> sentFluids;
     AeAccess.Link fluidTerminal;
     MeRefillNetwork.Session meSession;
+
+    void setMeSession(MeRefillNetwork.Session next) {
+        if (meSession != null && meSession.link != next.link) releaseMeLease();
+        meSession = next;
+    }
+
+    private void releaseMeLease() {
+        AeAccess.Link link = meSession == null ? null : meSession.link;
+        if (link != null && link.remote != null) link.remote.release();
+    }
 
     static PreparationStock of(EntityPlayer player) {
         return (PreparationStock) player.getExtendedProperties(KEY);
@@ -441,6 +452,7 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (event.entityPlayer.worldObj.isRemote) return;
             PreparationStock previous = of(event.original);
             PreparationStock replacement = of(event.entityPlayer);
+            previous.releaseMeLease();
             NBTTagCompound saved = new NBTTagCompound();
             previous.saveNBTData(saved);
             replacement.loadNBTData(saved);
@@ -449,11 +461,19 @@ final class PreparationStock implements IExtendedEntityProperties {
         }
 
         @SubscribeEvent
+        public void logout(PlayerLoggedOutEvent event) {
+            PreparationStock stock = of(event.player);
+            if (stock != null) stock.releaseMeLease();
+        }
+
+        @SubscribeEvent
         public void tick(TickEvent.PlayerTickEvent event) {
             if (event.phase == TickEvent.Phase.END && event.player instanceof EntityPlayerMP) {
-                PreparationStock stock = of(event.player);
-                stock.sync((EntityPlayerMP) event.player);
-                stock.notifyPlayer((EntityPlayerMP) event.player);
+                EntityPlayerMP player = (EntityPlayerMP) event.player;
+                PreparationStock stock = of(player);
+                if (stock.meSession != null && stock.meSession.link != null) stock.meSession.link.checkRemoteLease(player);
+                stock.sync(player);
+                stock.notifyPlayer(player);
             }
         }
     }

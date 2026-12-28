@@ -52,6 +52,7 @@ final class AeAccess {
 
     static AeAccess terminal(EntityPlayerMP player, Container open) {
         if (!Loader.isModLoaded("appliedenergistics2") || !(open instanceof ContainerMEMonitorable)
+                || player.openContainer != open || !player.isEntityAlive()
                 || !open.canInteractWith(player) || !open.isPlayerNotUsingContainer(player)) return null;
         ContainerMEMonitorable terminal = (ContainerMEMonitorable) open;
         Object host = terminal.getTarget();
@@ -64,15 +65,16 @@ final class AeAccess {
             WirelessTerminalGuiObject wireless = (WirelessTerminalGuiObject) host;
             IGrid grid = wireless.getGrid();
             if (grid == null) return null;
-            Link link = new Link(grid, null, null, wireless.getInventorySlot());
+            Link link = new Link(grid, null, null, wireless.getInventorySlot(), null);
             return link.check(player, SecurityPermissions.EXTRACT) ? link.wireless(player, link.wirelessSlot) : null;
         }
         Link link = null;
         if (host instanceof IActionHost) {
             IGridNode node = ((IActionHost) host).getActionableNode();
             if (node == null || !node.isActive() || node.getGrid() == null) return null;
-            link = new Link(node.getGrid(), (IActionHost) host, node.getGridBlock().getLocation(), Integer.MIN_VALUE);
-            if (!link.reachable(player) || !link.check(player, SecurityPermissions.EXTRACT)) return null;
+            link = new Link(node.getGrid(), (IActionHost) host, node.getGridBlock().getLocation(), Integer.MIN_VALUE,
+                    EntangledAccess.capture(player, open));
+            if ((link.remote == null && !link.reachable(player)) || !link.check(player, SecurityPermissions.EXTRACT)) return null;
         }
         if (!powered(terminal.getPowerSource())) return null;
         return new AeAccess(link, (IStorageMonitorable) host, terminal.getPowerSource(), terminal.getActionSource());
@@ -127,22 +129,35 @@ final class AeAccess {
         private final IActionHost terminal;
         private final DimensionalCoord location;
         private final int wirelessSlot;
+        final EntangledAccess remote;
         String failure = "me_range";
 
-        Link(IGrid grid, IActionHost terminal, DimensionalCoord location, int wirelessSlot) {
+        Link(IGrid grid, IActionHost terminal, DimensionalCoord location, int wirelessSlot, EntangledAccess remote) {
             this.grid = grid;
             this.terminal = terminal;
             this.location = location;
             this.wirelessSlot = wirelessSlot;
+            this.remote = remote;
+        }
+
+        private boolean permitted(EntityPlayerMP player, SecurityPermissions permission) {
+            ISecurityGrid security = grid.getCache(ISecurityGrid.class);
+            return security != null && security.hasPermission(player, permission);
+        }
+
+        void checkRemoteLease(EntityPlayerMP player) {
+            if (remote == null || !remote.hasLease() || player.ticksExisted % 20 != 0) return;
+            IGridNode node = terminal.getActionableNode();
+            if (node == null || node.getGrid() != grid || !permitted(player, SecurityPermissions.EXTRACT)
+                    || !remote.valid(player)) remote.release();
         }
 
         private boolean check(EntityPlayerMP player, SecurityPermissions permission) {
-            ISecurityGrid security = grid.getCache(ISecurityGrid.class);
-            IEnergyGrid energy = grid.getCache(IEnergyGrid.class);
-            if (security == null || !security.hasPermission(player, permission)) {
+            if (!permitted(player, permission)) {
                 failure = "me_permission";
                 return false;
             }
+            IEnergyGrid energy = grid.getCache(IEnergyGrid.class);
             if (energy == null || !energy.isNetworkPowered()) {
                 failure = "me_power";
                 return false;
@@ -152,8 +167,8 @@ final class AeAccess {
 
         private boolean reachable(EntityPlayerMP player) {
             if (location == null || location.getWorld() != player.worldObj
-                    || !player.worldObj.blockExists(location.x, location.y, location.z)
-                    || player.getDistanceSq(location.x + .5, location.y + .5, location.z + .5) > 64) return false;
+                    || player.getDistanceSq(location.x + .5, location.y + .5, location.z + .5) > 64
+                    || !player.worldObj.blockExists(location.x, location.y, location.z)) return false;
             TileEntity tile = player.worldObj.getTileEntity(location.x, location.y, location.z);
             if (tile == null || tile.isInvalid()) return false;
             if (tile == terminal) return !(tile instanceof IInventory) || ((IInventory) tile).isUseableByPlayer(player);
@@ -168,7 +183,7 @@ final class AeAccess {
         AeAccess open(EntityPlayerMP player, SecurityPermissions permission) {
             if (!player.isEntityAlive() || !check(player, permission)) return null;
             failure = "me_range";
-            if (reachable(player)) {
+            if (reachable(player) || remote != null && remote.valid(player)) {
                 IGridNode node = terminal.getActionableNode();
                 if (node == null || node.getGrid() != grid) failure = "me_network";
                 else if (!node.isActive() || !powered(grid.getCache(IEnergyGrid.class))) failure = "me_power";
