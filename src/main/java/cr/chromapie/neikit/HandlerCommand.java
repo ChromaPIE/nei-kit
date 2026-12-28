@@ -20,6 +20,8 @@ import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import cr.chromapie.neikit.MachineFavorites.Edit;
+import cr.chromapie.neikit.preparation.Preparation;
+import cr.chromapie.neikit.preparation.PreparationClient;
 
 @SideOnly(Side.CLIENT)
 final class HandlerCommand extends CommandBase {
@@ -64,6 +66,13 @@ final class HandlerCommand extends CommandBase {
             else message(sender, EnumChatFormatting.RED, "tabmanager.requiresMui");
         } else if (args.length == 2 && "recipetabs".equals(args[0])) {
             recipeTabsCommand(sender, args[1]);
+        } else if ("me".equals(args[0])) {
+            if (args.length != 2 || !Arrays.asList("bind", "status", "unbind").contains(args[1])) {
+                throw new WrongUsageException("neikit.command.me.usage");
+            }
+            if (!Preparation.enabled || !PreparationClient.meCommand(args[1])) {
+                message(sender, EnumChatFormatting.RED, "me.unavailable");
+            }
         } else if (args.length == 1 && "fav".equals(args[0])) {
             editFavorites(sender, Edit.ADD);
         } else if ("unfav".equals(args[0])) {
@@ -80,7 +89,7 @@ final class HandlerCommand extends CommandBase {
     }
 
     private static void showHelp(ICommandSender sender) {
-        for (String topic : Arrays.asList("config", "fav", "unfav", "all", "allother", "display", "tabmanager", "recipetabs")) {
+        for (String topic : Arrays.asList("config", "fav", "unfav", "all", "allother", "display", "tabmanager", "recipetabs", "me")) {
             sender.addChatMessage(new ChatComponentTranslation("neikit.command.help." + topic));
         }
     }
@@ -173,7 +182,10 @@ final class HandlerCommand extends CommandBase {
     @SuppressWarnings("unchecked")
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "fav", "unfav", "handler", "help", "tabmanager", "recipetabs");
+            return getListOfStringsMatchingLastWord(args, "fav", "unfav", "handler", "help", "tabmanager", "recipetabs", "me");
+        }
+        if (args.length == 2 && "me".equals(args[0])) {
+            return getListOfStringsMatchingLastWord(args, "bind", "status", "unbind");
         }
         if (args.length == 2 && "unfav".equals(args[0])) {
             return getListOfStringsMatchingLastWord(args, "all", "allother");

@@ -59,6 +59,10 @@ final class CraftingPlanTracker {
         collapsed = Collections.emptySet();
     }
 
+    void reopen() {
+        if (isComplete()) calculated = null;
+    }
+
     void discardInventory() {
         slots = null;
         inventory = null;
@@ -90,7 +94,8 @@ final class CraftingPlanTracker {
     }
 
     boolean updateInventory(Container container, ItemStack held, Predicate<Batch> loaded) {
-        if (isComplete()) {
+        MeContinuation.Progress nextProgress = MeContinuation.progress();
+        if (isComplete() && nextProgress == progress) {
             return false;
         }
         boolean changed = slots == null || slots.length != container.inventorySlots.size();
@@ -135,7 +140,6 @@ final class CraftingPlanTracker {
             PreparationClient.clearExtractedRecipe();
             latest = null;
         }
-        MeContinuation.Progress nextProgress = MeContinuation.progress();
         if (!changed && !stockChanged && latest == extracted && progress == nextProgress) return false;
         progress = nextProgress;
         extracted = latest;

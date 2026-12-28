@@ -28,7 +28,7 @@ final class PreparationSources {
                 return Loader.isModLoaded("appliedenergistics2") && Ae2.isSkyChest(container);
             case "appeng.integration.modules.NEIHelpers.NEIAETerminalBookmarkContainerHandler":
             case "com.github.vfyjxf.nee.nei.NEETerminalBookmarkContainerHandler":
-                return Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container);
+                return isMeTerminal(container);
             case "tconstruct.plugins.nei.NEITConstructBookmarkContainerHandler":
                 return TinkersAccess.INSTANCE != null && TinkersAccess.INSTANCE.container.isInstance(container);
             case "com.zerofall.ezstorage.nei.EZStorageBookmarkContainerHandler":
@@ -40,6 +40,10 @@ final class PreparationSources {
             default:
                 return false;
         }
+    }
+
+    static boolean isMeTerminal(Container container) {
+        return Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container);
     }
 
     static void pull(EntityPlayerMP player, Container container, PullPriority priority, Iterable<ItemStack> items) {
@@ -89,10 +93,10 @@ final class PreparationSources {
     private static Source source(EntityPlayerMP player, Container container) {
         Predicate<Slot> slots = storageSlots(container);
         if (slots != null) return (stack, count) -> takeFromSlots(player, container, slots, stack, count);
-        if (Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container)) {
-            AeAccess access = AeAccess.terminal(player, container);
+        if (isMeTerminal(container)) {
+            AeAccess access = AeAccess.terminal(player, container).access;
             if (access == null) return null;
-            if (access.link != null) PreparationStock.of(player).fluidTerminal = access.link;
+            if (access.link != null) MeConnection.of(PreparationStock.of(player)).rememberTerminal(access.link);
             return access::take;
         }
         if (container.getClass().getName().startsWith("com.zerofall.ezstorage.") && EZAccess.INSTANCE != null

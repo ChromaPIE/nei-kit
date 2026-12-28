@@ -18,23 +18,37 @@ public final class MeRefill {
     private static final int MAX_VARIANTS = 96;
     private final List<ItemStack> items;
     private final List<FluidStack> fluids;
-    private final int amount;
+    private final int target;
+    private final int maxPull;
     private final boolean observe;
 
-    public MeRefill(List<ItemStack> items, List<FluidStack> fluids, int amount) {
-        this(items, fluids, amount, false);
+    public MeRefill(List<ItemStack> items, List<FluidStack> fluids, int target, int maxPull) {
+        this(items, fluids, target, maxPull, false);
     }
 
-    private MeRefill(List<ItemStack> items, List<FluidStack> fluids, int amount, boolean observe) {
+    private MeRefill(List<ItemStack> items, List<FluidStack> fluids, int target, int maxPull, boolean observe) {
         this.items = items;
         this.fluids = fluids;
-        this.amount = amount;
+        this.target = target;
+        this.maxPull = maxPull;
         this.observe = observe;
     }
 
     public static MeRefill observe(ItemStack item, FluidStack fluid, int amount) {
-        return fluid == null ? new MeRefill(Collections.singletonList(item), Collections.emptyList(), amount, true)
-                : new MeRefill(Collections.emptyList(), Collections.singletonList(fluid), amount, true);
+        return fluid == null ? new MeRefill(Collections.singletonList(item), Collections.emptyList(), amount, 0, true)
+                : new MeRefill(Collections.emptyList(), Collections.singletonList(fluid), amount, 0, true);
+    }
+
+    boolean observing() {
+        return observe;
+    }
+
+    List<ItemStack> itemVariants() {
+        return items;
+    }
+
+    List<FluidStack> fluidVariants() {
+        return fluids;
     }
 
     private boolean fluid() {
@@ -46,8 +60,8 @@ public final class MeRefill {
     }
 
     void write(PacketBuffer buf) throws IOException {
-        if (amount <= 0 || choices() < 1 || choices() > MAX_VARIANTS) throw new IOException("Invalid ME demand");
-        buf.writeBoolean(fluid()).writeBoolean(observe).writeInt(amount).writeByte(choices());
+        if (!validDemand(target, maxPull, choices(), observe)) throw new IOException("Invalid ME demand");
+        buf.writeBoolean(fluid()).writeBoolean(observe).writeInt(target).writeInt(maxPull).writeByte(choices());
         if (fluid()) {
             for (FluidStack fluid : fluids) PreparationFluidNetwork.writeFluid(buf, new FluidStack(fluid, 1));
         } else {
@@ -58,9 +72,10 @@ public final class MeRefill {
     static MeRefill read(PacketBuffer buf) throws IOException {
         boolean fluid = buf.readBoolean();
         boolean observe = buf.readBoolean();
-        int amount = buf.readInt();
+        int target = buf.readInt();
+        int maxPull = buf.readInt();
         int count = buf.readUnsignedByte();
-        if (amount <= 0 || count == 0 || count > MAX_VARIANTS || observe && count != 1) throw new IOException("Invalid ME demand");
+        if (!validDemand(target, maxPull, count, observe)) throw new IOException("Invalid ME demand");
         List<ItemStack> items = new ArrayList<>();
         List<FluidStack> fluids = new ArrayList<>();
         for (int i = 0; i < count; i++) {
@@ -71,30 +86,37 @@ public final class MeRefill {
                 items.add(item);
             }
         }
-        return new MeRefill(items, fluids, amount, observe);
+        return new MeRefill(items, fluids, target, maxPull, observe);
+    }
+
+    private static boolean validDemand(int target, int maxPull, int count, boolean observe) {
+        return target > 0 && maxPull >= 0 && maxPull <= target && count > 0 && count <= MAX_VARIANTS
+                && (!observe || count == 1 && maxPull == 0);
     }
 
     static Result refill(EntityPlayerMP player, PreparationStock stock, AeAccess access, List<MeRefill> needs) {
-        List<MeRefill> ordered = new ArrayList<>();
-        for (MeRefill need : needs) if (!need.observe) ordered.add(need);
-        Result result = new Result();
-        if (!ordered.isEmpty()) move(player, stock, access, ordered, result);
-
-        List<MeRefill> checked = new ArrayList<>();
+        if (!needs.isEmpty() && !needs.get(0).observe) {
+            Result result = new Result(needs.size());
+            move(player, stock, access, needs, result);
+            return result;
+        }
+        Result result = new Result(0);
         for (int i = 0; i < needs.size(); i++) {
             MeRefill need = needs.get(i);
-            if (!need.observe) continue;
-            long required = need.amount;
-            for (MeRefill prior : checked) if (need.sameOutput(prior)) required += prior.amount;
+            long required = need.target;
+            for (int j = 0; j < i; j++) {
+                MeRefill prior = needs.get(j);
+                if (need.sameOutput(prior)) required += prior.target;
+            }
             long found = need.fluid() ? access.available(need.fluids.get(0), required)
                     : access.available(need.items.get(0), required);
-            checked.add(need);
             if (found >= required) result.confirmed.set(i);
+            else result.pending.add(need);
         }
         return result;
     }
 
-    private static void move(EntityPlayerMP player, PreparationStock stock, AeAccess access, List<MeRefill> ordered,
+    private static void move(EntityPlayerMP player, PreparationStock stock, AeAccess access, List<MeRefill> needs,
             Result result) {
         List<Supply> supplies = new ArrayList<>();
         for (ItemStack item : player.inventory.mainInventory) addSupply(supplies, item);
@@ -102,19 +124,18 @@ public final class MeRefill {
         for (ItemStack item : stock.slots()) addSupply(supplies, item);
         for (FluidStack fluid : stock.fluids()) supplies.add(new Supply(null, fluid));
 
-        ordered.sort(Comparator.comparingInt(MeRefill::choices));
-        int[] missing = new int[ordered.size()];
-        for (int i = 0; i < missing.length; i++) {
-            MeRefill need = ordered.get(i);
-            missing[i] = need.amount;
-            for (Supply supply : supplies) {
-                missing[i] -= supply.claim(need, missing[i]);
-                if (missing[i] == 0) break;
-            }
+        List<Integer> ordered = new ArrayList<>(needs.size());
+        for (int i = 0; i < needs.size(); i++) ordered.add(i);
+        ordered.sort(Comparator.comparingInt(i -> needs.get(i).choices()));
+        for (int index : ordered) {
+            MeRefill need = needs.get(index);
+            // Reserve held materials for the rows that depend on them before allocating surplus.
+            unfilled(supplies, need, need.target - need.maxPull);
         }
-        for (int i = 0; i < missing.length; i++) {
-            MeRefill need = ordered.get(i);
-            int left = missing[i];
+        for (int index : ordered) {
+            MeRefill need = needs.get(index);
+            int missing = unfilled(supplies, need, need.maxPull);
+            int left = missing;
             if (left == 0) continue;
             if (need.fluid()) {
                 if (stock.fluidSubscribed()) {
@@ -124,7 +145,6 @@ public final class MeRefill {
                     }
                     if (left > 0 && need.fluids.stream().noneMatch(fluid -> stock.fluidRoom(fluid) > 0)) result.full = true;
                 }
-                result.fluids += left;
             } else {
                 for (ItemStack item : need.items) {
                     int amount = Math.min(stock.room(item), left);
@@ -138,9 +158,18 @@ public final class MeRefill {
                     if (left == 0) break;
                 }
                 if (left > 0 && need.items.stream().noneMatch(item -> stock.room(item) > 0)) result.full = true;
-                result.items += left;
             }
+            result.moved[index] = missing - left;
+            if (left > 0) result.pending.add(need);
         }
+    }
+
+    private static int unfilled(List<Supply> supplies, MeRefill need, int left) {
+        for (Supply supply : supplies) {
+            if (left == 0) break;
+            left -= supply.claim(need, left);
+        }
+        return left;
     }
 
     private static void addSupply(List<Supply> supplies, ItemStack item) {
@@ -154,9 +183,13 @@ public final class MeRefill {
 
     static final class Result {
         final BitSet confirmed = new BitSet();
-        long items;
-        long fluids;
+        final List<MeRefill> pending = new ArrayList<>();
+        final int[] moved;
         boolean full;
+
+        Result(int size) {
+            moved = new int[size];
+        }
     }
 
     private static final class Supply {

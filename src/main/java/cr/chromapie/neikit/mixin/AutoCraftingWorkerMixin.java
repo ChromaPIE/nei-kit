@@ -28,7 +28,7 @@ abstract class AutoCraftingWorkerMixin {
     @Inject(method = "execute", at = @At(value = "INVOKE", target =
             "Lcodechicken/nei/recipe/chain/RecipeChainIterator;next()Ljava/util/Map;", shift = At.Shift.AFTER))
     private void neikit$setOrder(CallbackInfo ci, @Local GuiContainer gui) {
-        if (TransferOverlay.active(gui)) MeContinuation.currentTask();
+        if (TransferOverlay.active(gui)) MeContinuation.processingTask();
     }
 
     // NEI reads changed here to decide whether to rebuild the iterator.

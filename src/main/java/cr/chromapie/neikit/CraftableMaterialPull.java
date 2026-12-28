@@ -106,7 +106,6 @@ public final class CraftableMaterialPull {
             if (handler == null) return;
             boolean read = Preparation.enabled && PreparationClient.readStorageSlots(gui, source);
             boolean terminal = !read && Loader.isModLoaded("appliedenergistics2") && Terminal.read(gui, chain, source, nativeSource);
-            if (terminal && Preparation.enabled) MeContinuation.link(grid, groupId, gui);
             if (!read && !terminal) {
                 source.addAll(handler.getStorageStacks(gui));
             }

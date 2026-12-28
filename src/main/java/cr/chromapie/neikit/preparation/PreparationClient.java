@@ -45,6 +45,7 @@ import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
@@ -66,6 +67,13 @@ public final class PreparationClient {
     private static volatile NetworkManager batchRemote;
     private static volatile NetworkManager fluidRemote;
     private static volatile NetworkManager meRemote;
+    private static volatile String meNetwork = "";
+    private static volatile String meStatus = "";
+    private static List<String> meNetworks = Collections.emptyList();
+    private static int selectionId;
+    private static volatile int pendingSelection;
+    private static long selectionDeadline;
+    private static boolean reportSelection;
     private static volatile PreparationInventory stock = EMPTY;
     private static volatile long version;
     private static ItemStack[] incoming;
@@ -131,22 +139,115 @@ public final class PreparationClient {
         return available() && fluidRemote == remote;
     }
 
-    public static boolean linkMe(int tree, int sequence, GuiContainer terminal) {
-        return available() && meRemote == remote && canPull(terminal)
-                && MeRefillNetwork.link(tree, sequence, terminal.inventorySlots.windowId);
+    public static boolean supportsMe() {
+        return available() && meRemote == remote;
+    }
+
+    public static String meNetwork() {
+        return meNetwork;
+    }
+
+    public static List<String> meNetworks() {
+        return meNetworks;
+    }
+
+    public static String meStatus() {
+        return meStatus;
+    }
+
+    public static boolean meLinking() {
+        return pendingSelection != 0;
+    }
+
+    public static boolean linkMe(GuiContainer terminal) {
+        return terminal != null && supportsMe() && PreparationSources.isMeTerminal(terminal.inventorySlots)
+                && requestSelection(MeRefillNetwork.Action.LINK, terminal.inventorySlots.windowId, "", false);
+    }
+
+    public static boolean selectMe(String id) {
+        return meNetworks.contains(id) && requestSelection(MeRefillNetwork.Action.SELECT, 0, id, false);
+    }
+
+    public static boolean unbindMe() {
+        return requestSelection(MeRefillNetwork.Action.UNBIND, 0, "", false);
+    }
+
+    public static boolean refreshMe() {
+        return requestSelection(MeRefillNetwork.Action.STATUS, 0, "", false);
+    }
+
+    public static boolean meCommand(String action) {
+        switch (action) {
+            case "bind": return requestSelection(MeRefillNetwork.Action.BIND, 0, "", true);
+            case "unbind": return requestSelection(MeRefillNetwork.Action.UNBIND, 0, "", true);
+            case "status": return requestSelection(MeRefillNetwork.Action.STATUS, 0, "", true);
+            default: return false;
+        }
+    }
+
+    private static boolean requestSelection(MeRefillNetwork.Action action, int window, String id, boolean report) {
+        if (!supportsMe() || !MeRefillNetwork.select(action, ++selectionId, window, id)) return false;
+        pendingSelection = selectionId;
+        selectionDeadline = Minecraft.getSystemTime() + 10000;
+        reportSelection = report;
+        return true;
+    }
+
+    static void meState(NetHandlerPlayClient handler, MeRefillNetwork.State state) {
+        Minecraft.getMinecraft().func_152344_a(() -> {
+            if (!connected(handler) || !supportsMe()) return;
+            if (state.request != 0 && state.request != selectionId) return;
+            boolean response = state.request != 0 && state.request == pendingSelection;
+            boolean changed = !meNetwork.equals(state.network) || !meStatus.equals(state.status);
+            meNetwork = state.network;
+            meStatus = state.status;
+            meNetworks = Collections.unmodifiableList(state.choices);
+            if (response) {
+                pendingSelection = 0;
+                reportMeResult(state.error);
+            }
+            if (changed || response) MeContinuation.connectionChanged();
+        });
+    }
+
+    private static void reportMeResult(String error) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.thePlayer == null) return;
+        if (!error.isEmpty()) {
+            if (!reportSelection && mc.currentScreen instanceof PreparationScreen) notice(error);
+            else mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + error));
+        } else if (reportSelection) {
+            if (meNetwork.isEmpty()) mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation.me.unbound"));
+            else {
+                String key = meStatus.isEmpty() ? "neikit.command.me.connected" : "neikit.preparation." + meStatus;
+                mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.command.me.status", shortId(meNetwork),
+                        new ChatComponentTranslation(key)));
+            }
+        }
+    }
+
+    static String shortId(String id) {
+        return id.substring(0, Math.min(8, id.length()));
+    }
+
+    static void meChanged(NetHandlerPlayClient handler) {
+        Minecraft.getMinecraft().func_152344_a(() -> {
+            if (connected(handler) && supportsMe() && !meLinking()) MeContinuation.stockChanged();
+        });
     }
 
     public static void cancelMe(int tree, int sequence) {
-        if (available() && meRemote == remote) MeRefillNetwork.cancel(tree, sequence);
+        if (supportsMe()) MeRefillNetwork.cancel(tree, sequence);
     }
 
     public static boolean refillMe(int tree, int sequence, List<MeRefill> needs) {
-        return available() && meRemote == remote && MeRefillNetwork.refill(tree, sequence, needs);
+        return supportsMe() && !meLinking() && MeRefillNetwork.refill(tree, sequence, meNetwork, needs);
     }
 
-    static void meReply(NetHandlerPlayClient handler, int tree, int sequence, String status, long items, long fluids, BitSet confirmed) {
+    static void meReply(NetHandlerPlayClient handler, int tree, int sequence, String status, boolean pending,
+            BitSet confirmed, int[] moved) {
         Minecraft.getMinecraft().func_152344_a(() -> {
-            if (connected(handler)) MeContinuation.reply(tree, sequence, status, items, fluids, confirmed);
+            if (connected(handler)) MeContinuation.reply(tree, sequence, status, pending, confirmed, moved);
         });
     }
 
@@ -490,7 +591,9 @@ public final class PreparationClient {
             if (event.registrations.contains(PreparationNetwork.NAME)) remote = connection;
             if (event.registrations.contains(PreparationNetwork.BATCH_NAME)) batchRemote = connection;
             if (event.registrations.contains(PreparationFluidNetwork.NAME)) fluidRemote = connection;
-            if (event.registrations.contains(MeRefillNetwork.NAME)) meRemote = connection;
+            if (event.registrations.contains(MeRefillNetwork.NAME) && Loader.isModLoaded("appliedenergistics2")) {
+                meRemote = connection;
+            }
         }
 
         @SubscribeEvent
@@ -511,6 +614,11 @@ public final class PreparationClient {
                 notice("timeout");
             }
             if (subscribed != connection) resetConnection(connection);
+            if (meLinking() && Minecraft.getSystemTime() >= selectionDeadline) {
+                pendingSelection = 0;
+                reportMeResult("me_timeout");
+                MeContinuation.connectionChanged();
+            }
             NetworkManager fluidConnection = connection != null && fluidRemote == connection ? connection : null;
             if (subscribedFluids != fluidConnection) {
                 subscribedFluids = fluidConnection;
@@ -520,6 +628,10 @@ public final class PreparationClient {
 
         private void resetConnection(NetworkManager connection) {
             MeContinuation.disconnected();
+            meNetwork = "";
+            meStatus = "";
+            meNetworks = Collections.emptyList();
+            pendingSelection = 0;
             resetBatches();
             subscribed = connection;
             stock = EMPTY;

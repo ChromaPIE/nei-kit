@@ -102,7 +102,10 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         for (int i = 0; i < 9; i++) {
             panel.child(new ItemSlot().slot(matrix, i).pos(GRID_X + i % 3 * 18, GRID_Y + i / 3 * 18));
         }
-        if (data.isClient()) MachineFilter.attach(panel, storage);
+        if (data.isClient()) {
+            MachineFilter.attach(panel, storage);
+            PreparationMeUi.attach(panel);
+        }
         return panel;
     }
 
@@ -278,12 +281,6 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                     GuiDraw.drawRect(0, 1, 1, 16, 0xFFDFD6E8);
                 }
                 PreparationIcons.drawBadge(step.result);
-            }
-            if (material != null && material.fluid != null) {
-                Minecraft mc = Minecraft.getMinecraft();
-                int volume = material.fluid.amount;
-                String amount = volume < 1000 ? Integer.toString(volume) : volume / 1000 + "k";
-                mc.fontRenderer.drawStringWithShadow(amount, 17 - mc.fontRenderer.getStringWidth(amount), 9, 0xE8FFFF);
             }
         }
 

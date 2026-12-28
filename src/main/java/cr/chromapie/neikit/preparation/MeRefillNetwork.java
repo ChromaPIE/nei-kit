@@ -3,99 +3,204 @@ package cr.chromapie.neikit.preparation;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.List;
 
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.inventory.Container;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.PacketBuffer;
 
 import com.gtnewhorizon.gtnhlib.network.base.IPacket;
 import com.gtnewhorizon.gtnhlib.network.base.NetworkChannel;
 
-import appeng.api.config.SecurityPermissions;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 public final class MeRefillNetwork {
-    static final String NAME = "neikit:me1";
+    static final String NAME = "neikit:me2";
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
     private static final int MAX_NEEDS = 96;
-    enum Action { LINK, CANCEL, REFILL }
+
+    enum Action { LINK, BIND, SELECT, UNBIND, STATUS }
 
     private MeRefillNetwork() {}
 
     static void initialize() {
+        CHANNEL.toServer(new Selection());
         CHANNEL.toServer(new Request());
+        CHANNEL.toClient(new State());
         CHANNEL.toClient(new Reply());
+        CHANNEL.toClient(new Changed());
     }
 
-    static boolean link(int tree, int sequence, int window) {
-        return PreparationNetwork.send(CHANNEL, new Request(Action.LINK, tree, sequence, window, null));
+    static boolean select(Action action, int request, int window, String network) {
+        Selection selection = new Selection();
+        selection.action = action;
+        selection.request = request;
+        selection.window = window;
+        selection.network = network;
+        return PreparationNetwork.send(CHANNEL, selection);
     }
 
-    static void cancel(int tree, int sequence) {
-        PreparationNetwork.send(CHANNEL, new Request(Action.CANCEL, tree, sequence, 0, null));
+    static void sendState(EntityPlayerMP player, MeConnection connection, int request, String error, String status) {
+        State state = new State();
+        state.request = request;
+        state.error = error;
+        state.status = status;
+        state.network = connection.id();
+        state.choices = connection.choices();
+        CHANNEL.sendTo(state, player);
     }
 
-    static boolean refill(int tree, int sequence, List<MeRefill> needs) {
-        return PreparationNetwork.send(CHANNEL, new Request(Action.REFILL, tree, sequence, 0, needs));
+    static void changed(EntityPlayerMP player) {
+        CHANNEL.sendTo(new Changed(), player);
     }
 
-    static final class Session {
-        final int tree;
-        final int sequence;
-        final AeAccess.Link link;
-
-        Session(int tree, int sequence, AeAccess.Link link) {
-            this.tree = tree;
-            this.sequence = sequence;
-            this.link = link;
-        }
-    }
-
-    public static final class Request implements IPacket {
+    public static final class Selection implements IPacket {
         private Action action;
-        private int tree;
-        private int sequence;
+        private int request;
         private int window;
-        private List<MeRefill> needs;
-
-        public Request() {}
-
-        Request(Action action, int tree, int sequence, int window, List<MeRefill> needs) {
-            this.action = action;
-            this.tree = tree;
-            this.sequence = sequence;
-            this.window = window;
-            this.needs = needs;
-        }
+        private String network;
 
         @Override
         public void encode(PacketBuffer buf) throws IOException {
-            buf.writeByte(action.ordinal()).writeInt(tree).writeInt(sequence);
+            buf.writeByte(action.ordinal()).writeInt(request);
             if (action == Action.LINK) buf.writeByte(window);
-            if (action == Action.REFILL) {
-                if (needs.isEmpty() || needs.size() > MAX_NEEDS) throw new IOException("Too many ME demands");
-                buf.writeByte(needs.size());
-                for (MeRefill need : needs) need.write(buf);
-            }
+            if (action == Action.SELECT) buf.writeStringToBuffer(network);
         }
 
         @Override
         public void decode(PacketBuffer buf) throws IOException {
             int id = buf.readUnsignedByte();
-            tree = buf.readInt();
-            sequence = buf.readInt();
-            if (tree <= 0 || sequence <= 0 || id >= Action.values().length) throw new IOException("Invalid ME request");
+            request = buf.readInt();
+            if (id >= Action.values().length || request <= 0) throw new IOException("Invalid ME selection");
             action = Action.values()[id];
             if (action == Action.LINK) window = buf.readUnsignedByte();
-            if (action == Action.REFILL) {
-                int count = buf.readUnsignedByte();
-                if (count == 0 || count > MAX_NEEDS) throw new IOException("Invalid ME demands");
-                needs = new ArrayList<>(count);
-                for (int i = 0; i < count; i++) needs.add(MeRefill.read(buf));
+            if (action == Action.SELECT) network = buf.readStringFromBuffer(36);
+        }
+
+        @Override
+        public IPacket executeServer(NetHandlerPlayServer handler) {
+            EntityPlayerMP player = handler.playerEntity;
+            PreparationStock stock = PreparationStock.of(player);
+            if (!player.isEntityAlive() || !stock.subscribed()) return null;
+            MeConnection connection = MeConnection.of(stock);
+            String error = "";
+            switch (action) {
+                case LINK: error = connection.bind(player, window); break;
+                case BIND:
+                    error = connection.bindTarget(player);
+                    if ("me_range".equals(error) || "me_terminal".equals(error)) error = "me_target";
+                    break;
+                case SELECT: error = connection.select(player, network); break;
+                case UNBIND: connection.unbind(); break;
+                case STATUS: break;
+            }
+            sendState(player, connection, request, error, connection.refreshStatus(player));
+            return null;
+        }
+    }
+
+    public static final class State implements IPacket {
+        int request;
+        String error;
+        String status;
+        String network;
+        List<String> choices;
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            buf.writeInt(request);
+            buf.writeStringToBuffer(error);
+            buf.writeStringToBuffer(status);
+            buf.writeStringToBuffer(network);
+            buf.writeByte(choices.size());
+            for (String id : choices) buf.writeStringToBuffer(id);
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            request = buf.readInt();
+            error = buf.readStringFromBuffer(32);
+            status = buf.readStringFromBuffer(32);
+            network = buf.readStringFromBuffer(36);
+            int count = buf.readUnsignedByte();
+            if (count > MeConnection.MAX_CHOICES) throw new IOException("Too many ME networks");
+            choices = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) choices.add(buf.readStringFromBuffer(36));
+        }
+
+        @Override
+        @SideOnly(Side.CLIENT)
+        public IPacket executeClient(NetHandlerPlayClient handler) {
+            PreparationClient.meState(handler, this);
+            return null;
+        }
+    }
+
+    public static final class Changed implements IPacket {
+        @Override
+        public void encode(PacketBuffer buf) {}
+
+        @Override
+        public void decode(PacketBuffer buf) {}
+
+        @Override
+        @SideOnly(Side.CLIENT)
+        public IPacket executeClient(NetHandlerPlayClient handler) {
+            PreparationClient.meChanged(handler);
+            return null;
+        }
+    }
+
+    static void cancel(int tree, int sequence) {
+        PreparationNetwork.send(CHANNEL, new Request(tree, sequence, "", Collections.emptyList()));
+    }
+
+    static boolean refill(int tree, int sequence, String network, List<MeRefill> needs) {
+        return !network.isEmpty() && !needs.isEmpty()
+                && PreparationNetwork.send(CHANNEL, new Request(tree, sequence, network, needs));
+    }
+
+    public static final class Request implements IPacket {
+        private int tree;
+        private int sequence;
+        private String network;
+        private List<MeRefill> needs;
+
+        public Request() {}
+
+        Request(int tree, int sequence, String network, List<MeRefill> needs) {
+            this.tree = tree;
+            this.sequence = sequence;
+            this.network = network;
+            this.needs = needs;
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            if (needs.size() > MAX_NEEDS) throw new IOException("Too many ME demands");
+            buf.writeInt(tree).writeInt(sequence);
+            buf.writeStringToBuffer(network);
+            buf.writeByte(needs.size());
+            for (MeRefill need : needs) need.write(buf);
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            tree = buf.readInt();
+            sequence = buf.readInt();
+            network = buf.readStringFromBuffer(36);
+            int count = buf.readUnsignedByte();
+            if (tree <= 0 || sequence <= 0 || count > MAX_NEEDS || network.isEmpty() != (count == 0)) {
+                throw new IOException("Invalid ME request");
+            }
+            needs = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                MeRefill need = MeRefill.read(buf);
+                if (i > 0 && needs.get(0).observing() != need.observing()) throw new IOException("Mixed ME actions");
+                needs.add(need);
             }
         }
 
@@ -112,33 +217,18 @@ public final class MeRefillNetwork {
         }
 
         Reply handle(EntityPlayerMP player, PreparationStock stock) {
-            Session session = stock.meSession;
-            if (session != null && (tree < session.tree || tree == session.tree && sequence <= session.sequence)) return null;
-            if (action == Action.CANCEL) {
-                stock.setMeSession(new Session(tree, sequence, null));
+            if (!player.isEntityAlive() || !stock.subscribed()) return null;
+            MeConnection connection = MeConnection.of(stock);
+            if (!needs.isEmpty() && !network.equals(connection.id())) return reply("me_network", null);
+            if (!connection.accept(tree, sequence)) return null;
+            if (needs.isEmpty()) {
+                connection.clearWatch();
                 return null;
             }
-            if (!player.isEntityAlive() || !stock.subscribed()) return null;
-            if (action == Action.LINK) {
-                Container open = player.openContainer;
-                AeAccess access = open.windowId == window ? AeAccess.terminal(player, open) : null;
-                AeAccess.Link link = access == null ? null : access.link;
-                if (link != null) {
-                    if (link.remote != null) link.remote.retain();
-                    stock.fluidTerminal = link;
-                }
-                stock.setMeSession(new Session(tree, sequence, link));
-                return reply(link == null ? "me_terminal" : "", null);
-            }
-            if (session == null || session.tree != tree || session.link == null) {
-                return reply("me_terminal", null);
-            }
-            AeAccess access = session.link.open(player, SecurityPermissions.EXTRACT);
-            stock.setMeSession(new Session(tree, sequence, access == null ? null : session.link));
-            if (access == null) {
-                return reply(session.link.failure, null);
-            }
-            MeRefill.Result result = MeRefill.refill(player, stock, access, needs);
+            AeAccess.Open opening = connection.open(player);
+            if (opening.access == null) return reply(opening.failure, null);
+            MeRefill.Result result = MeRefill.refill(player, stock, opening.access, needs);
+            connection.watch(result.pending, needs.get(0).observing());
             return reply(result.full ? "me_full" : "", result);
         }
 
@@ -148,9 +238,9 @@ public final class MeRefillNetwork {
             reply.sequence = sequence;
             reply.status = status;
             if (result != null) {
-                reply.items = result.items;
-                reply.fluids = result.fluids;
+                reply.pending = !result.pending.isEmpty();
                 reply.confirmed = result.confirmed;
+                reply.moved = result.moved;
             }
             return reply;
         }
@@ -160,16 +250,18 @@ public final class MeRefillNetwork {
         private int tree;
         private int sequence;
         private String status;
-        private long items;
-        private long fluids;
+        private boolean pending;
         private BitSet confirmed = new BitSet();
+        private int[] moved = new int[0];
 
         @Override
         public void encode(PacketBuffer buf) throws IOException {
             buf.writeInt(tree).writeInt(sequence);
             buf.writeStringToBuffer(status);
             byte[] bits = confirmed.toByteArray();
-            buf.writeLong(items).writeLong(fluids).writeByte(bits.length).writeBytes(bits);
+            buf.writeBoolean(pending).writeByte(bits.length).writeBytes(bits);
+            buf.writeByte(moved.length);
+            for (int count : moved) buf.writeVarIntToBuffer(count);
         }
 
         @Override
@@ -177,19 +269,25 @@ public final class MeRefillNetwork {
             tree = buf.readInt();
             sequence = buf.readInt();
             status = buf.readStringFromBuffer(32);
-            items = buf.readLong();
-            fluids = buf.readLong();
+            pending = buf.readBoolean();
             int size = buf.readUnsignedByte();
             if (size > (MAX_NEEDS + 7) / 8) throw new IOException("Invalid ME confirmations");
             byte[] bits = new byte[size];
             buf.readBytes(bits);
             confirmed = BitSet.valueOf(bits);
+            int count = buf.readUnsignedByte();
+            if (count > MAX_NEEDS) throw new IOException("Invalid ME delivery count");
+            moved = new int[count];
+            for (int i = 0; i < count; i++) {
+                moved[i] = buf.readVarIntFromBuffer();
+                if (moved[i] < 0) throw new IOException("Invalid ME delivery");
+            }
         }
 
         @Override
         @SideOnly(Side.CLIENT)
         public IPacket executeClient(NetHandlerPlayClient handler) {
-            PreparationClient.meReply(handler, tree, sequence, status, items, fluids, confirmed);
+            PreparationClient.meReply(handler, tree, sequence, status, pending, confirmed, moved);
             return null;
         }
     }

@@ -125,7 +125,12 @@ public final class TransferOverlay implements IOverlayHandler {
 
     public static void watch(GuiContainer gui, TileEntity tile, Map<ChunkPosition, MachineSnapshot> machines,
             RecipeMachines catalog, boolean changed) {
-        if (!REPLIES.isEmpty()) REPLIES.values().removeIf(request -> System.nanoTime() - request.lastReply >= REPLY_TIMEOUT);
+        long now = System.nanoTime();
+        REPLIES.forEach((id, request) -> {
+            if (now - request.lastReply >= REPLY_TIMEOUT && REPLIES.remove(id, request)) {
+                MeContinuation.release(request.task, id);
+            }
+        });
         if (gui == null || !(tile instanceof IGregTechTileEntity) || machines.isEmpty()) {
             targets = Collections.emptyList();
             return;
@@ -254,7 +259,7 @@ public final class TransferOverlay implements IOverlayHandler {
     @Override
     public boolean canCraft(GuiContainer gui, IRecipeHandler handler, int index) {
         return gui.mc.thePlayer.inventory.getItemStack() == null
-                && (MeContinuation.currentTask() == null || MeContinuation.remaining(RecipeId.of(handler, index), 1) > 0)
+                && MeContinuation.remaining(RecipeId.of(handler, index), 1) > 0
                 && preview(handler, index).missing == 0;
     }
 
@@ -280,11 +285,13 @@ public final class TransferOverlay implements IOverlayHandler {
 
     private int process(GuiContainer gui, MachineRecipe recipe, RecipeId step, int crafts) {
         int id = IDS.incrementAndGet();
-        ProcessingRequest request = new ProcessingRequest(step, MeContinuation.currentTask());
+        ProcessingRequest request = new ProcessingRequest(step, MeContinuation.processingTask());
+        int allowed = MeContinuation.reserve(request.task, step, id, crafts);
+        if (allowed == 0) return 0;
         REPLIES.put(id, request);
         boolean sent = false;
         try {
-            sent = send(gui, recipe, crafts, id);
+            sent = send(gui, recipe, allowed, id);
             if (!sent) return 0;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             while (gui.mc.currentScreen == gui && AutoCraftingManager.processing() && System.nanoTime() < deadline) {
@@ -296,7 +303,9 @@ public final class TransferOverlay implements IOverlayHandler {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            if (!sent || !MeContinuation.tracking(request.job)) REPLIES.remove(id, request);
+            if ((!sent || !MeContinuation.tracking(request.task)) && REPLIES.remove(id, request)) {
+                MeContinuation.release(request.task, id);
+            }
         }
         return 0;
     }
@@ -305,7 +314,7 @@ public final class TransferOverlay implements IOverlayHandler {
         ProcessingRequest request = count >= 0 ? REPLIES.remove(id) : REPLIES.get(id);
         if (request != null) {
             request.lastReply = System.nanoTime();
-            if (count > 0) MeContinuation.recorded(request.job, request.step, id, count);
+            if (count >= 0) MeContinuation.recorded(request.task, request.step, id, count);
             request.response.offer(count);
         }
     }
@@ -316,13 +325,13 @@ public final class TransferOverlay implements IOverlayHandler {
 
     private static final class ProcessingRequest {
         final RecipeId step;
-        final MeContinuation.Job job;
+        final MeContinuation.Task task;
         final BlockingQueue<Integer> response = new LinkedBlockingQueue<>();
         volatile long lastReply = System.nanoTime();
 
-        ProcessingRequest(RecipeId step, MeContinuation.Job job) {
+        ProcessingRequest(RecipeId step, MeContinuation.Task task) {
             this.step = step;
-            this.job = job;
+            this.task = task;
         }
     }
 

@@ -185,6 +185,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         }
         if (window != null && window.tile != null && window.tile.isInvalid()) window = null;
         boolean changed = probe.watch(mc, window != null && window.watch ? window.container : null);
+        if (changed) MeContinuation.machineStockChanged();
         if (NeiKit.machineTransfer) TransferOverlay.watch(transfer && window != null ? gui : null,
                 window == null ? null : window.tile, probe.inputs, catalog, changed);
         if (window == null || !hints) return plan;

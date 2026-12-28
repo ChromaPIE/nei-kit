@@ -106,11 +106,12 @@ public final class PreparationFluidNetwork {
                     || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return null;
             if (move == Move.PULL) {
                 if (!Loader.isModLoaded("appliedenergistics2")) return null;
-                AeAccess access = AeAccess.terminal(player, container);
+                AeAccess.Open opening = AeAccess.terminal(player, container);
+                AeAccess access = opening.access;
                 if (access == null) {
-                    notice(player, "me_terminal");
+                    notice(player, opening.failure);
                 } else {
-                    if (access.link != null) stock.fluidTerminal = access.link;
+                    if (access.link != null) MeConnection.of(stock).rememberTerminal(access.link);
                     if (pull(stock, access, fluid) == 0) {
                         notice(player, stock.fluidRoom(fluid) == 0 ? "fluid_full" : "fluid_unavailable");
                     }
@@ -128,11 +129,15 @@ public final class PreparationFluidNetwork {
 
         private void returnToNetwork(EntityPlayerMP player, PreparationStock stock, int amount) {
             if (player.inventory.getItemStack() != null) return;
-            AeAccess.Link link = stock.fluidTerminal;
-            AeAccess access = link == null ? null : link.open(player, SecurityPermissions.INJECT);
-            if (access == null) notice(player, link == null ? "me_terminal" : link.failure);
+            AeAccess.Link link = stock.meConnection == null ? null : stock.meConnection.returnLink();
+            if (link == null) {
+                notice(player, "me_terminal");
+                return;
+            }
+            AeAccess.Open opening = link.open(player, SecurityPermissions.INJECT);
+            if (opening.access == null) notice(player, opening.failure);
             else {
-                int returned = access.put(fluid, amount);
+                int returned = opening.access.put(fluid, amount);
                 stock.changeFluid(fluid, -returned);
                 if (returned < amount) notice(player, "fluid_return_short");
             }

@@ -267,8 +267,13 @@ public final class MachineMarkerChecks {
             check(requested == 1 && MeContinuation.remaining(recipe, requested) == 1,
                     "An unlinked one-craft order allows one craft from two sets of ingredients");
 
-            MeContinuation.Job job = MeContinuation.currentTask();
-            MeContinuation.recorded(job, recipe, 1, 1);
+            MeContinuation.Task task = MeContinuation.processingTask();
+            check(MeContinuation.reserve(task, recipe, 1, 1) == 1 && MeContinuation.remaining(recipe, 1) == 0,
+                    "A pending processing request reserves its quota before the server receipt");
+            MeContinuation.release(task, 1);
+            check(MeContinuation.reserve(task, recipe, 1, 1) == 1,
+                    "A failed send releases the reservation for the same recipe");
+            MeContinuation.recorded(task, recipe, 1, 1);
             stock = ItemStackAmount.of(Collections.singletonList(material));
             iterator = new RecipeChainIterator(math, Collections.emptyList());
             iterator.updateInventory(stock);
@@ -311,12 +316,24 @@ public final class MachineMarkerChecks {
         partial.target(math);
         check(job.progress.remaining(producer) == 4 && job.progress.remaining(consumer) == 1,
                 "Use the first NEI inventory calculation to establish the job's craft counts");
+        MeContinuation.Job selected = new MeContinuation.Job(null, 1, null, 0);
+        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
+        ItemStackAmount empty = new ItemStackAmount();
+        Plan fullTree = solver.calculate(empty, staged);
+        selected.tick(fullTree, Collections.emptyMap(), null, 0, 0);
+        selected.start(Collections.singletonMap(producer, 4L));
+        selected.record(producer, 4, 4);
+        selected.start(Collections.singletonMap(consumer, 1L));
+        check(selected.progress.done.get(producer) == 4 && selected.progress.remaining(consumer) == 1,
+                "A single-recipe execution leaves upstream receipts active for the rest of the tracked tree");
+        Plan stillWaiting = solver.calculate(empty, staged, Collections.emptyList(), null, selected.progress);
+        check(MeContinuation.refills(stillWaiting, Collections.emptyMap(), selected.progress, null).size() == 1,
+                "Starting the consumer before its materials arrive keeps the refill request");
+
         job.record(producer, 1, 4);
         job.record(producer, 1, 4);
         check(job.progress.done.get(producer) == 4 && job.progress.remaining(producer) == 0,
                 "Replaying a processing receipt only records the four crafts once");
-        PlanSolver solver = new PlanSolver(chain, Collections.emptySet());
-        ItemStackAmount empty = new ItemStackAmount();
         for (int received = 0; received <= 4; received += 2) {
             Plan plan = solver.calculate(empty, staged, Collections.emptyList(), null, job.progress);
             Plan.Step upstream = plan.steps.stream().filter(step -> producer.equals(step.recipe)).findFirst().get();
@@ -353,7 +370,8 @@ public final class MachineMarkerChecks {
             plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);
             List<MeRefill> needs = MeContinuation.refills(plan, Collections.emptyMap(), partial.progress, null);
             check(needs.size() == 1 && Integer.valueOf(2 + produced).equals(
-                    ReflectionHelper.getPrivateValue(MeRefill.class, needs.get(0), "amount")),
+                    ReflectionHelper.getPrivateValue(MeRefill.class, needs.get(0), "target"))
+                    && Integer.valueOf(1).equals(ReflectionHelper.getPrivateValue(MeRefill.class, needs.get(0), "maxPull")),
                     "The refill target grows by one with each completed upstream craft");
             staged.add(intermediate, 1L);
             plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);

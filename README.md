@@ -34,9 +34,15 @@ When the current bookmark page has a single crafting tree, opening the Preparati
 - Hold Ctrl and click **Batch** to collect as many whole crafts as will fit for the first eligible recipe in dependency order. The HUD and web tracker show the batch size alongside the remaining craft count.
 - Shift-click to fill your inventory or Ctrl-Shift-click to take all staged items, including hidden items. Excess items drop on the ground.
 
-With AE2 and AE2 Fluid Crafting, press `V` over a fluid icon or bookmark group in an ME terminal to stage native fluids for GregTech machine inputs. `Shift+V` subtracts staged fluid and `Ctrl+V` over a crafting group selects materials for complete crafts. Each group of up to 64,000 mB of the same fluid and NBT uses one capacity slot. Click a fluid with an empty container to fill it, or Shift-click with an empty cursor to return it to the last ME network used for material pulls.
+With AE2 and AE2 Fluid Crafting, press `V` over a fluid icon or bookmark group in an ME terminal to stage native fluids for GregTech machine inputs. `Shift+V` subtracts staged fluid and `Ctrl+V` over a crafting group selects materials for complete crafts. Each group of up to 64,000 mB of the same fluid and NBT uses one capacity slot. Click a fluid with an empty container to fill it, or Shift-click with an empty cursor to return it to the selected ME network. With no network selected, a manual terminal pull provides a return destination. The server checks insertion permission separately.
 
-**Automatically refill from linked ME network** is enabled by default in the Preparation Area settings. It continues crafting when machine outputs go into ME storage. Open the crafting tree with **Inventory Snapshot** enabled, then press `Ctrl+V` over its group at the ME terminal. Keep the terminal within reach, carry a powered wireless terminal bound to the same network, or open it through Entangled and keep the bound viewer in your inventory or a carried cluster. NEI Kit stages missing intermediates for later steps. A machine waits for ME delivery only when incoming intermediates can unlock another craft in its current window. The HUD and LAN page track processed steps and check final outputs in the background.
+### Connect to ME storage
+
+**Auto-refill from the selected ME network** is on by default. Enable **Inventory Snapshot** for the tracked tree. In an ME terminal, press `Shift+V` over its bookmark group or in the tree to pull everything missing from the chain. The regular group pull (`V`) and craftable-only pull (`Ctrl+V`) also select the network. Pulling a single icon leaves the selection intact.
+
+You can also aim at an ME component and run `/neikit me bind`. Click **ME** in the Preparation Area to inspect pending amounts, retry, switch between networks verified this session or disconnect. Use `/neikit me status` to check the connection and `/neikit me unbind` to disconnect.
+
+The server checks your permissions and network power on each operation. After connecting through a physical, wireless or Entangled terminal, you can close it and move on. The selection lasts until you disconnect or leave the server. As outputs arrive, NEI Kit stages only the intermediates needed by later steps. The current machine waits only if delivery can unlock another craft there. Final products stay in ME storage and the HUD and LAN page update when they are confirmed.
 
 ![The Preparation Area in game, with recipe icons, color-coded material slots, and a shortage tooltip](docs/images/preparation-area.png)
 

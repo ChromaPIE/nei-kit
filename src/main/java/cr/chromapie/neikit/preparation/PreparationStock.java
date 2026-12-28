@@ -71,17 +71,11 @@ final class PreparationStock implements IExtendedEntityProperties {
     private final List<FluidStack> fluids = new ArrayList<>();
     private boolean fluidSubscribed;
     private List<FluidStack> sentFluids;
-    AeAccess.Link fluidTerminal;
-    MeRefillNetwork.Session meSession;
+    MeConnection meConnection;
 
-    void setMeSession(MeRefillNetwork.Session next) {
-        if (meSession != null && meSession.link != next.link) releaseMeLease();
-        meSession = next;
-    }
-
-    private void releaseMeLease() {
-        AeAccess.Link link = meSession == null ? null : meSession.link;
-        if (link != null && link.remote != null) link.remote.release();
+    private void clearMe() {
+        if (meConnection != null) meConnection.clearWatch();
+        meConnection = null;
     }
 
     static PreparationStock of(EntityPlayer player) {
@@ -452,7 +446,8 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (event.entityPlayer.worldObj.isRemote) return;
             PreparationStock previous = of(event.original);
             PreparationStock replacement = of(event.entityPlayer);
-            previous.releaseMeLease();
+            replacement.meConnection = previous.meConnection;
+            previous.clearMe();
             NBTTagCompound saved = new NBTTagCompound();
             previous.saveNBTData(saved);
             replacement.loadNBTData(saved);
@@ -463,7 +458,7 @@ final class PreparationStock implements IExtendedEntityProperties {
         @SubscribeEvent
         public void logout(PlayerLoggedOutEvent event) {
             PreparationStock stock = of(event.player);
-            if (stock != null) stock.releaseMeLease();
+            if (stock != null) stock.clearMe();
         }
 
         @SubscribeEvent
@@ -471,8 +466,8 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (event.phase == TickEvent.Phase.END && event.player instanceof EntityPlayerMP) {
                 EntityPlayerMP player = (EntityPlayerMP) event.player;
                 PreparationStock stock = of(player);
-                if (stock.meSession != null && stock.meSession.link != null) stock.meSession.link.checkRemoteLease(player);
                 stock.sync(player);
+                if (stock.meConnection != null) stock.meConnection.tick(player);
                 stock.notifyPlayer(player);
             }
         }

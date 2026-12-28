@@ -113,12 +113,19 @@ public final class ClientTracker {
                 BookmarkGrid grid = (BookmarkGrid) TREE_GRID.get(event.gui);
                 int groupId = TREE_GROUP.getInt(event.gui);
                 BookmarkGroup group = grid.getGroup(groupId);
-                if (group != null && (reopening || selection == null || selection.grid != grid || selection.group != group
+                if (group != null && (selection == null || selection.grid != grid || selection.group != group
                         || selection.groupId != groupId || selection.world != NEIClientConfig.world)) {
                     if (Preparation.enabled && selection != null && selection.group != group) {
                         PreparationClient.resetBatches();
                     }
                     selection = new Selection(grid, groupId, group, NEIClientConfig.world);
+                } else if (reopening && selection != null) {
+                    selection.tracker.reopen();
+                }
+                if (group != null && group.crafting != null && MeContinuation.autoRefillEnabled()
+                        && selection.world.nbt.getBoolean(SNAPSHOT_KEY)) {
+                    selection.updateTree();
+                    selection.linkTree();
                 }
                 ticksUntilRefresh = 0;
             } catch (IllegalAccessException e) {
