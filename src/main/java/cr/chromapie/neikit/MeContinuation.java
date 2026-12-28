@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.I18n;
@@ -59,11 +60,15 @@ public final class MeContinuation {
     }
 
     public static void preparingTask(RecipeChainMath math) {
-        nextWorker = null;
-        Job job = active;
-        if (math != null && job != null && job.tracking() && math.recipeResults.stream().anyMatch(result -> result.groupId == job.groupId)) {
-            nextWorker = new Task(job, math);
+        if (math == null) {
+            nextWorker = null;
+            return;
         }
+        Job linked = active;
+        Job job = linked != null && linked.tracking()
+                && math.recipeResults.stream().anyMatch(result -> result.groupId == linked.groupId)
+                ? linked : new Job(null, -1, null, 0);
+        nextWorker = new Task(job, math);
     }
 
     public static void beginTask() {
@@ -73,7 +78,7 @@ public final class MeContinuation {
 
     public static Job currentTask() {
         Task task = WORKER.get();
-        if (task == null || task.job != active) return null;
+        if (task == null) return null;
         if (task.math != null) {
             // The NEI iterator sets the multipliers from the task's first inventory snapshot.
             task.job.target(task.math);
@@ -92,7 +97,7 @@ public final class MeContinuation {
     }
 
     public static void recorded(Job job, RecipeId recipe, int request, int crafts) {
-        if (job != null && job == active) job.record(recipe, request, crafts);
+        if (job != null) job.record(recipe, request, crafts);
     }
 
     public static void awaitDelivery(GuiContainer gui) throws InterruptedException {
@@ -162,7 +167,7 @@ public final class MeContinuation {
         final BookmarkGroup group;
         final int groupId;
         final long revision;
-        final int id = TREES.incrementAndGet();
+        final int id;
         final Map<RecipeId, Long> targets = new HashMap<>();
         final Map<RecipeId, Long> done = new HashMap<>();
         private final Set<Integer> receipts = new HashSet<>();
@@ -187,6 +192,7 @@ public final class MeContinuation {
             this.groupId = groupId;
             this.group = group;
             this.revision = revision;
+            id = group == null ? 0 : TREES.incrementAndGet();
         }
 
         synchronized boolean tracking() {
@@ -216,7 +222,7 @@ public final class MeContinuation {
                 complete = false;
             }
             for (BookmarkItem result : math.recipeResults) {
-                if (result.recipeId != null && result.getMultiplier() > 0) {
+                if (result.recipeId != null) {
                     targets.putIfAbsent(result.recipeId, result.getMultiplier());
                 }
             }
@@ -227,7 +233,7 @@ public final class MeContinuation {
             if (crafts <= 0 || !receipts.add(request)) return;
             done.merge(recipe, (long) crafts, Long::sum);
             progress = new Progress(done, targets, confirmed);
-            waitForStock();
+            if (this == active && (linked || linking)) waitForStock();
         }
 
         private void waitForStock() {
@@ -315,27 +321,51 @@ public final class MeContinuation {
         }
     }
 
-    private static List<MeRefill> needs(Plan plan, Map<ChunkPosition, MachineSnapshot> machines,
+    static List<MeRefill> needs(Plan plan, Map<ChunkPosition, MachineSnapshot> machines,
             Map<Integer, RecipeId> checking) {
         List<Plan.Step> steps = new ArrayList<>(plan.steps);
         steps.addAll(plan.blocked);
-        List<Plan.Step> processed = new ArrayList<>();
-        for (Plan.Step step : steps) if (step.processedCrafts > 0) processed.add(step);
+        List<Production> outputs = new ArrayList<>();
+        for (Plan.Step step : steps) {
+            if (step.recipe == null) continue;
+            for (Plan.Product product : step.items) outputs.add(new Production(step, product));
+        }
         List<MeRefill> needs = new ArrayList<>();
         Set<ChunkPosition> installed = new HashSet<>();
+        boolean waitingForIntermediate = false;
         for (Plan.Step step : steps) {
             if (step.recipe == null || step.crafts == 0) continue;
             long[] loaded = null;
             for (int i = 0; i < step.machineDemands.size(); i++) {
                 MachineReadiness.Demand demand = step.machineDemands.get(i);
-                if (demand.requested <= 0 || !isIntermediate(demand, step, processed)) continue;
+                if (demand.requested <= 0) continue;
+                List<Production> sources = outputs.stream().filter(output -> output.supplies(step, demand))
+                        .collect(Collectors.toList());
+                if (sources.stream().noneMatch(output -> output.product.maxProcessedOutput > 0)) continue;
                 if (loaded == null) loaded = InputHints.INSTANCE.loadedForRefill(step, machines, installed);
-                long amount = demand.requested - loaded[i];
-                if (amount <= 0) continue;
-                needs.add(new MeRefill(demand.items, demand.fluids, (int) Math.min(Integer.MAX_VALUE, amount)));
+                long requested = demand.requested - loaded[i];
+                if (requested <= 0) continue;
+                long missing = Math.max(0, Math.min(requested, demand.shortfall - loaded[i]));
+                long unfilled = missing;
+                // Allocate planned output across consumers before requesting deliveries from completed crafts.
+                for (Production source : sources) {
+                    long deferred = Math.min(unfilled, source.planned);
+                    source.planned -= deferred;
+                    unfilled -= deferred;
+                }
+                long refill = 0;
+                for (Production source : sources) {
+                    long completed = Math.min(unfilled - refill, source.completed);
+                    source.completed -= completed;
+                    refill += completed;
+                }
+                waitingForIntermediate |= refill > 0;
+                long amount = requested - missing + refill;
+                if (amount > 0) needs.add(new MeRefill(demand.items, demand.fluids, (int) Math.min(Integer.MAX_VALUE, amount)));
             }
         }
-        for (Plan.Step step : processed) {
+        if (!waitingForIntermediate) needs.clear();
+        for (Plan.Step step : steps) {
             if (step.status != Plan.Status.OUTPUT_UNCONFIRMED || step.outputShortfall <= 0) continue;
             Plan.Product target = step.items.get(0);
             FluidStack fluid = target.fluid ? StackInfo.getFluid(target.icon) : null;
@@ -345,15 +375,24 @@ public final class MeContinuation {
         return needs;
     }
 
-    private static boolean isIntermediate(MachineReadiness.Demand demand, Plan.Step step, List<Plan.Step> processed) {
-        for (Plan.Step producer : processed) {
-            if (step.recipe.equals(producer.recipe)) continue;
-            for (Plan.Product product : producer.items) {
-                if (product.fluid) {
-                    if (demand.matches(StackInfo.getFluid(product.icon))) return true;
-                } else if (demand.matches(product.icon)) return true;
-            }
+    private static final class Production {
+        final Plan.Step step;
+        final Plan.Product product;
+        final FluidStack fluid;
+        long planned;
+        long completed;
+
+        Production(Plan.Step step, Plan.Product product) {
+            this.step = step;
+            this.product = product;
+            fluid = product.fluid ? StackInfo.getFluid(product.icon) : null;
+            planned = step.crafts > 0 ? product.amount : 0;
+            completed = product.maxProcessedOutput;
         }
-        return false;
+
+        boolean supplies(Plan.Step consumer, MachineReadiness.Demand demand) {
+            return !consumer.recipe.equals(step.recipe)
+                    && (product.fluid ? demand.matches(fluid) : demand.matches(product.icon));
+        }
     }
 }

@@ -147,7 +147,7 @@ final class Settings {
             destination.set(PullPriority.PREPARATION_FIRST.name());
         }
         pullPriority = PullPriority.valueOf(destination.getString());
-        autoRefill = file.getBoolean("autoRefill", PREPARATION, false,
+        autoRefill = file.getBoolean("autoRefill", PREPARATION, true,
                 "Stage missing intermediate materials from the linked ME network.", KEY + "preparation.autoRefill");
         if (file.hasChanged()) {
             file.save();

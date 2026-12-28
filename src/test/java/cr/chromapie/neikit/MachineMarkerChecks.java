@@ -57,6 +57,7 @@ import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.network.internal.FMLProxyPacket;
 import cpw.mods.fml.relauncher.FMLInjectionData;
 import cpw.mods.fml.relauncher.ReflectionHelper;
+import cr.chromapie.neikit.preparation.MeRefill;
 import cr.chromapie.neikit.preparation.PreparationLayoutChecks;
 import cr.chromapie.neikit.CraftableMaterialPull.Batch;
 import cr.chromapie.neikit.transfer.TransferChecks;
@@ -127,6 +128,7 @@ public final class MachineMarkerChecks {
         checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
+        checkUnlinkedCraftCount();
         checkMeProgress();
         checkInventoryDisplay();
         checkQuantityMatch();
@@ -244,6 +246,49 @@ public final class MachineMarkerChecks {
                 "Reopening the same tree starts a new session after the output was consumed");
     }
 
+    private static void checkUnlinkedCraftCount() {
+        List<BookmarkItem> chain = new ArrayList<>();
+        ItemStack product = new ItemStack(Items.iron_ingot);
+        ItemStack material = new ItemStack(Items.redstone);
+        addPullRecipe(chain, "item.iron_ingot.name", product, 1, material);
+        RecipeId recipe = chain.get(0).recipeId;
+        RecipeChainMath math = RecipeChainMath.of(chain, Collections.emptySet());
+        boolean refillSetting = Settings.autoRefill;
+        Settings.autoRefill = false;
+        try {
+            MeContinuation.preparingTask(math);
+            math.createMasterRoot();
+            MeContinuation.beginTask();
+            ItemStackAmount stock = new ItemStackAmount();
+            stock.add(material, 2L);
+            RecipeChainIterator iterator = new RecipeChainIterator(math, Collections.emptyList());
+            iterator.updateInventory(stock);
+            int requested = Math.toIntExact(iterator.next().getOrDefault(recipe, 0L));
+            check(requested == 1 && MeContinuation.remaining(recipe, requested) == 1,
+                    "An unlinked one-craft order allows one craft from two sets of ingredients");
+
+            MeContinuation.Job job = MeContinuation.currentTask();
+            MeContinuation.recorded(job, recipe, 1, 1);
+            stock = ItemStackAmount.of(Collections.singletonList(material));
+            iterator = new RecipeChainIterator(math, Collections.emptyList());
+            iterator.updateInventory(stock);
+            requested = Math.toIntExact(iterator.next().getOrDefault(recipe, 0L));
+            check(requested == 1 && MeContinuation.remaining(recipe, requested) == 0 && !job.waiting,
+                    "The receipt closes the order when NEI requests another craft and the output is outside visible stock");
+
+            stock.add(product, 1L);
+            iterator = new RecipeChainIterator(math, Collections.emptyList());
+            iterator.updateInventory(stock);
+            requested = Math.toIntExact(iterator.next().getOrDefault(recipe, 0L));
+            check(requested == 0 && MeContinuation.remaining(recipe, requested) == 0,
+                    "Visible output also leaves the order complete");
+        } finally {
+            MeContinuation.preparingTask(null);
+            MeContinuation.beginTask();
+            Settings.autoRefill = refillSetting;
+        }
+    }
+
     private static void checkMeProgress() {
         List<BookmarkItem> chain = new ArrayList<>();
         ItemStack intermediate = new ItemStack(Items.iron_ingot, 6);
@@ -262,6 +307,8 @@ public final class MachineMarkerChecks {
         iterator.next();
         MeContinuation.Job job = new MeContinuation.Job(null, 1, null, 0);
         job.target(math);
+        MeContinuation.Job partial = new MeContinuation.Job(null, 1, null, 0);
+        partial.target(math);
         check(job.progress.remaining(producer) == 4 && job.progress.remaining(consumer) == 1,
                 "Use the first NEI inventory calculation to establish the job's craft counts");
         job.record(producer, 1, 4);
@@ -293,6 +340,22 @@ public final class MachineMarkerChecks {
         downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
         check(downstream.status == Plan.Status.OUTPUT_CONFIRMED && downstream.crafts == 0,
                 "The final ME receipt confirms the result without adding it to local stock");
+
+        staged = new ItemStackAmount();
+        staged.add(intermediate, 2L);
+        for (int produced = 1; produced <= 4; produced++) {
+            partial.record(producer, produced, 1);
+            plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);
+            List<MeRefill> needs = MeContinuation.needs(plan, Collections.emptyMap(), new HashMap<>());
+            check(needs.size() == 1 && Integer.valueOf(2 + produced).equals(
+                    ReflectionHelper.getPrivateValue(MeRefill.class, needs.get(0), "amount")),
+                    "The refill target grows by one with each completed upstream craft");
+            staged.add(intermediate, 1L);
+            plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);
+            check(partial.progress.remaining(producer) == 4 - produced
+                            && MeContinuation.needs(plan, Collections.emptyMap(), new HashMap<>()).isEmpty(),
+                    "Receipt stock clears the wait while any unprocessed upstream crafts remain available");
+        }
     }
 
     private static void checkInventoryOrder() {

@@ -124,8 +124,7 @@ public final class TransferOverlay implements IOverlayHandler {
 
     public static void watch(GuiContainer gui, TileEntity tile, Map<ChunkPosition, MachineSnapshot> machines,
             RecipeMachines catalog, boolean changed) {
-        if (!REPLIES.isEmpty()) REPLIES.values().removeIf(request -> request.job != null
-                && (!MeContinuation.tracking(request.job) || System.nanoTime() - request.lastReply >= REPLY_TIMEOUT));
+        if (!REPLIES.isEmpty()) REPLIES.values().removeIf(request -> System.nanoTime() - request.lastReply >= REPLY_TIMEOUT);
         if (gui == null || !(tile instanceof IGregTechTileEntity) || machines.isEmpty()) {
             targets = Collections.emptyList();
             return;
@@ -299,7 +298,7 @@ public final class TransferOverlay implements IOverlayHandler {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            if (!sent || request.job == null) REPLIES.remove(id, request);
+            if (!sent || !MeContinuation.tracking(request.job)) REPLIES.remove(id, request);
         }
         return 0;
     }

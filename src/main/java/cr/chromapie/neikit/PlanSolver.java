@@ -277,7 +277,7 @@ final class PlanSolver extends RecipeChainMath {
             long times = processed == 0 ? planned : Math.min(planned, progress.remaining(recipe));
             for (BookmarkItem result : results) {
                 Plan.Product item = new Plan.Product(result.getItemStack(0), result.getStackSize(result.getAmount(times > 0 ? times : processed)),
-                        result.chance != PositionedStack.CHANCE_FULL);
+                        result.chance != PositionedStack.CHANCE_FULL, result.factor * processed);
                 if (StackInfo.equalItemAndNBT(result.itemStack, recipe.getResult(), true)) {
                     products.add(0, item);
                 } else {
