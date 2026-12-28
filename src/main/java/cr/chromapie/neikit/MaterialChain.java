@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import net.minecraft.item.ItemStack;
@@ -79,7 +80,7 @@ public class MaterialChain extends RecipeChainMath {
         refresh();
     }
 
-    static final class NativeFluid extends BookmarkItem {
+    static class NativeFluid extends BookmarkItem {
         final FluidStack fluid;
 
         NativeFluid(int group, FluidStack fluid) {
@@ -100,7 +101,7 @@ public class MaterialChain extends RecipeChainMath {
 
         @Override
         public int hashCode() {
-            return 31 * groupId + fluid.hashCode();
+            return 31 * (31 * groupId + fluid.getFluid().hashCode()) + Objects.hashCode(fluid.tag);
         }
 
         @Override

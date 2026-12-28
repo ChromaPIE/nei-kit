@@ -41,6 +41,7 @@ import codechicken.nei.recipe.GuiOverlayButton.ItemOverlayState;
 import codechicken.nei.recipe.GuiRecipeTab;
 import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.StackInfo;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
@@ -289,10 +290,7 @@ public final class TransferOverlay implements IOverlayHandler {
             while (gui.mc.currentScreen == gui && AutoCraftingManager.processing() && System.nanoTime() < deadline) {
                 Integer count = request.response.poll(100, TimeUnit.MILLISECONDS);
                 if (count == null) continue;
-                if (count >= 0) {
-                    if (count > 0) MeContinuation.awaitDelivery(gui);
-                    return count;
-                }
+                if (count >= 0) return count;
                 deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             }
         } catch (InterruptedException e) {
@@ -333,12 +331,43 @@ public final class TransferOverlay implements IOverlayHandler {
         return preview(handler, index).states;
     }
 
+    public static TransferOverlay reusableOutputs(List<ItemStack> items, List<FluidStack> fluids) {
+        List<TransferOverlay> current = targets;
+        if (current.size() != 1) return null;
+        TransferOverlay target = current.get(0);
+        if (target.screen.mc.currentScreen != target.screen || !(target.open instanceof MTEBasicMachine)) return null;
+        for (Slot slot : target.outputs) {
+            ItemStack stack = slot.getStack();
+            if (stack != null && stack.stackSize > 0) items.add(stack.copy());
+        }
+        FluidStack fluid = ((MTEBasicMachine) target.open).getDrainableStack();
+        if (fluid != null && fluid.amount > 0) fluids.add(fluid.copy());
+        return items.isEmpty() && fluids.isEmpty() ? null : target;
+    }
+
+    public boolean handles(RecipeId recipe) {
+        RecipeHandlerRef handler = RecipeHandlerRef.of(recipe);
+        return handler != null && forRecipe(screen, handler.handler, handler.recipeIndex) == this;
+    }
+
+    public static boolean canUseDelivery(GuiContainer gui, RecipeId recipe, List<ItemStack> items, List<FluidStack> fluids) {
+        if (!active(gui) || gui.mc.thePlayer == null || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
+        RecipeHandlerRef handler = RecipeHandlerRef.of(recipe);
+        if (handler == null) return false;
+        TransferOverlay transfer = forRecipe(gui, handler.handler, handler.recipeIndex);
+        return transfer != null && transfer.preview(handler.handler, handler.recipeIndex, items, fluids).missing == 0;
+    }
+
     private Preview preview(IRecipeHandler handler, int index) {
+        return preview(handler, index, Collections.emptyList(), Collections.emptyList());
+    }
+
+    private Preview preview(IRecipeHandler handler, int index, List<ItemStack> items, List<FluidStack> fluids) {
         List<PositionedStack> ingredients = handler.getIngredientStacks(index);
         List<ItemStack> smelting = handler.getClass() == FurnaceRecipeHandler.class ? smeltingChoices(handler, index) : null;
         Preview best = null;
         for (List<Port> group : groups) {
-            Preview preview = new Preview(group, ingredients, smelting);
+            Preview preview = new Preview(group, ingredients, smelting, items, fluids);
             if (best == null || preview.missing < best.missing) best = preview;
             if (best.missing == 0) break;
         }
@@ -356,10 +385,13 @@ public final class TransferOverlay implements IOverlayHandler {
         final Map<Integer, List<ItemStack>> loaded = new HashMap<>();
         final List<ItemStack> stock = new ArrayList<>();
         final int firstContainer;
+        final List<FluidStack> delivery;
         int missing;
 
-        Preview(List<Port> group, List<PositionedStack> ingredients, List<ItemStack> smelting) {
+        Preview(List<Port> group, List<PositionedStack> ingredients, List<ItemStack> smelting,
+                List<ItemStack> items, List<FluidStack> fluids) {
             this.group = group;
+            delivery = fluids;
             recipe.ordered = snapshot.ordered;
             for (Port port : group) {
                 if (!port.canRoute(MachineSnapshot.ITEM)) continue;
@@ -379,6 +411,7 @@ public final class TransferOverlay implements IOverlayHandler {
             for (int i = 0; i < Math.min(player.length, StockMoves.PLAYER_STORAGE_SLOTS); i++) {
                 if (player[i] != null && player[i].stackSize > 0) stock.add(player[i]);
             }
+            stock.addAll(items);
             evaluate(ingredients, smelting);
         }
 
@@ -495,6 +528,9 @@ public final class TransferOverlay implements IOverlayHandler {
                 if (fluid.isFluidEqual(output)) needed -= output.amount;
             }
             for (FluidStack staged : PreparationClient.stagedFluids()) {
+                if (fluid.isFluidEqual(staged)) needed -= staged.amount;
+            }
+            for (FluidStack staged : delivery) {
                 if (fluid.isFluidEqual(staged)) needed -= staged.amount;
             }
             for (int i = firstContainer; i < stock.size() && needed > 0; i++) {

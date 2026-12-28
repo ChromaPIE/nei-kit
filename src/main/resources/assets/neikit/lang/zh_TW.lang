@@ -112,6 +112,7 @@ neikit.preparation.me_full=備料區空間不足
 neikit.preparation.me_timeout=等待 ME 庫存逾時
 neikit.preparation.me_shortfall=缺少 %s 件物品和 %s mB 流體
 neikit.preparation.fluid_full=備料區沒有空間存放這種流體。
+neikit.preparation.fluid_unavailable=ME 終端未能提取所選流體。
 neikit.preparation.fluid_return_short=ME 網路只接收了部分流體，餘量仍在備料區。
 neikit.preparation.fluid_staged=已備 %s
 neikit.preparation.fluid_actions=手持空容器點選即可裝入，空手按住 Shift 點選可存回連結的 ME 網路。

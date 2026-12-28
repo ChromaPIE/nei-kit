@@ -66,6 +66,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 mixins.add("GregTechMoltenCellMixin");
                 if (loadedMods.contains("modularui2") && FMLLaunchHandler.side().isClient()) {
                     mixins.add("GregTechTransferMixin");
+                    mixins.add("AutoCraftingWorkerMixin");
                 }
             }
             mixins.add("GregTechStructureCheckMixin");

@@ -111,7 +111,9 @@ public final class PreparationFluidNetwork {
                     notice(player, "me_terminal");
                 } else {
                     if (access.link != null) stock.fluidTerminal = access.link;
-                    if (pull(stock, access, fluid) == 0 && stock.fluidRoom(fluid) == 0) notice(player, "fluid_full");
+                    if (pull(stock, access, fluid) == 0) {
+                        notice(player, stock.fluidRoom(fluid) == 0 ? "fluid_full" : "fluid_unavailable");
+                    }
                 }
             } else if (container instanceof PreparationContainer) {
                 int amount = Math.min(fluid.amount, stock.fluidAmount(fluid));

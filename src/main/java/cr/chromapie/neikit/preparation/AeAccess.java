@@ -95,7 +95,8 @@ final class AeAccess {
     int take(FluidStack fluid, int amount) {
         IMEMonitor<IAEFluidStack> monitor = storage.getFluidInventory();
         if (monitor == null) return 0;
-        IAEFluidStack request = AEFluidStack.create(new FluidStack(fluid, amount));
+        IAEFluidStack request = fluidRequest(fluid, amount);
+        if (request == null) return 0;
         IAEFluidStack extracted = Platform.poweredExtraction(power, monitor, request, source);
         return extracted == null ? 0 : (int) extracted.getStackSize();
     }
@@ -111,17 +112,25 @@ final class AeAccess {
     long available(FluidStack fluid, long amount) {
         IMEMonitor<IAEFluidStack> monitor = storage.getFluidInventory();
         if (monitor == null) return 0;
-        IAEFluidStack request = AEFluidStack.create(new FluidStack(fluid, 1));
-        IAEFluidStack found = monitor.extractItems(request.setStackSize(amount), Actionable.SIMULATE, source);
+        IAEFluidStack request = fluidRequest(fluid, amount);
+        if (request == null) return 0;
+        IAEFluidStack found = monitor.extractItems(request, Actionable.SIMULATE, source);
         return found == null ? 0 : found.getStackSize();
     }
 
     int put(FluidStack fluid, int amount) {
         IMEMonitor<IAEFluidStack> monitor = storage.getFluidInventory();
         if (monitor == null) return 0;
-        IAEFluidStack request = AEFluidStack.create(new FluidStack(fluid, amount));
+        IAEFluidStack request = fluidRequest(fluid, amount);
+        if (request == null) return 0;
         IAEFluidStack left = Platform.poweredInsert(power, monitor, request, source);
         return amount - (left == null ? 0 : (int) left.getStackSize());
+    }
+
+    private static IAEFluidStack fluidRequest(FluidStack fluid, long amount) {
+        IAEFluidStack request = AEFluidStack.create(new FluidStack(fluid, (int) Math.min(amount, Integer.MAX_VALUE)));
+        if (fluid.tag != null && !fluid.isFluidEqual(request.getFluidStack())) return null;
+        return request.setStackSize(amount);
     }
 
     static final class Link {

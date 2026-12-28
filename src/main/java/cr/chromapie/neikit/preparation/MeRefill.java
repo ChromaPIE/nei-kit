@@ -2,7 +2,6 @@ package cr.chromapie.neikit.preparation;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
@@ -76,15 +75,33 @@ public final class MeRefill {
     }
 
     static Result refill(EntityPlayerMP player, PreparationStock stock, AeAccess access, List<MeRefill> needs) {
-        List<ItemStack> items = new ArrayList<>(Arrays.asList(player.inventory.mainInventory));
-        items.add(player.inventory.getItemStack());
-        items.addAll(Arrays.asList(stock.slots()));
-        List<Supply> supplies = new ArrayList<>();
-        for (ItemStack item : items) if (item != null && item.stackSize > 0) supplies.add(new Supply(item, null));
-        for (FluidStack fluid : stock.fluids()) supplies.add(new Supply(null, fluid));
-
         List<MeRefill> ordered = new ArrayList<>();
         for (MeRefill need : needs) if (!need.observe) ordered.add(need);
+        Result result = new Result();
+        if (!ordered.isEmpty()) move(player, stock, access, ordered, result);
+
+        List<MeRefill> checked = new ArrayList<>();
+        for (int i = 0; i < needs.size(); i++) {
+            MeRefill need = needs.get(i);
+            if (!need.observe) continue;
+            long required = need.amount;
+            for (MeRefill prior : checked) if (need.sameOutput(prior)) required += prior.amount;
+            long found = need.fluid() ? access.available(need.fluids.get(0), required)
+                    : access.available(need.items.get(0), required);
+            checked.add(need);
+            if (found >= required) result.confirmed.set(i);
+        }
+        return result;
+    }
+
+    private static void move(EntityPlayerMP player, PreparationStock stock, AeAccess access, List<MeRefill> ordered,
+            Result result) {
+        List<Supply> supplies = new ArrayList<>();
+        for (ItemStack item : player.inventory.mainInventory) addSupply(supplies, item);
+        addSupply(supplies, player.inventory.getItemStack());
+        for (ItemStack item : stock.slots()) addSupply(supplies, item);
+        for (FluidStack fluid : stock.fluids()) supplies.add(new Supply(null, fluid));
+
         ordered.sort(Comparator.comparingInt(MeRefill::choices));
         int[] missing = new int[ordered.size()];
         for (int i = 0; i < missing.length; i++) {
@@ -95,7 +112,6 @@ public final class MeRefill {
                 if (missing[i] == 0) break;
             }
         }
-        Result result = new Result();
         for (int i = 0; i < missing.length; i++) {
             MeRefill need = ordered.get(i);
             int left = missing[i];
@@ -125,23 +141,13 @@ public final class MeRefill {
                 result.items += left;
             }
         }
-        List<MeRefill> checked = new ArrayList<>();
-        for (int i = 0; i < needs.size(); i++) {
-            MeRefill need = needs.get(i);
-            if (!need.observe) continue;
-            long required = need.amount;
-            for (MeRefill prior : checked) if (need.sameOutput(prior)) required += prior.amount;
-            long found = need.fluid() ? access.available(need.fluids.get(0), required)
-                    : access.available(need.items.get(0), required);
-            if (found >= required) {
-                checked.add(need);
-                result.confirmed.set(i);
-            }
-        }
-        return result;
     }
 
-    private boolean sameOutput(MeRefill other) {
+    private static void addSupply(List<Supply> supplies, ItemStack item) {
+        if (item != null && item.stackSize > 0) supplies.add(new Supply(item, null));
+    }
+
+    public boolean sameOutput(MeRefill other) {
         return fluid() == other.fluid() && (fluid() ? fluids.get(0).isFluidEqual(other.fluids.get(0))
                 : StockMoves.sameItem(items.get(0), other.items.get(0)));
     }

@@ -194,16 +194,16 @@ public final class Plan {
         final boolean fluid;
         final boolean approximate;
         final transient ItemStack icon;
-        final transient long maxProcessedOutput;
+        final transient long perCraft;
 
         Product(ItemStack stack, long amount, boolean approximate) {
             this(stack, amount, approximate, 0);
         }
 
-        Product(ItemStack stack, long amount, boolean approximate, long maxProcessedOutput) {
+        Product(ItemStack stack, long amount, boolean approximate, long perCraft) {
             this.name = EnumChatFormatting.getTextWithoutFormattingCodes(stack.getDisplayName());
             this.amount = amount;
-            this.maxProcessedOutput = maxProcessedOutput;
+            this.perCraft = perCraft;
             this.fluid = StackInfo.isFluidDisplayItem(stack);
             this.approximate = approximate;
             this.icon = stack;

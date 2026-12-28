@@ -273,7 +273,7 @@ public final class MachineMarkerChecks {
             iterator = new RecipeChainIterator(math, Collections.emptyList());
             iterator.updateInventory(stock);
             requested = Math.toIntExact(iterator.next().getOrDefault(recipe, 0L));
-            check(requested == 1 && MeContinuation.remaining(recipe, requested) == 0 && !job.waiting,
+            check(requested == 1 && MeContinuation.remaining(recipe, requested) == 0,
                     "The receipt closes the order when NEI requests another craft and the output is outside visible stock");
 
             stock.add(product, 1L);
@@ -341,19 +341,24 @@ public final class MachineMarkerChecks {
         check(downstream.status == Plan.Status.OUTPUT_CONFIRMED && downstream.crafts == 0,
                 "The final ME receipt confirms the result without adding it to local stock");
 
+        job.record(chain.get(4).recipeId, 3, 1);
+        job.target(math);
+        check(job.progress.done.isEmpty() && job.progress.remaining(producer) == 4 && job.progress.remaining(consumer) == 1,
+                "Starting a new order restores the quotas even when the previous output is still unconfirmed");
+
         staged = new ItemStackAmount();
         staged.add(intermediate, 2L);
         for (int produced = 1; produced <= 4; produced++) {
             partial.record(producer, produced, 1);
             plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);
-            List<MeRefill> needs = MeContinuation.needs(plan, Collections.emptyMap(), new HashMap<>());
+            List<MeRefill> needs = MeContinuation.refills(plan, Collections.emptyMap(), partial.progress, null);
             check(needs.size() == 1 && Integer.valueOf(2 + produced).equals(
                     ReflectionHelper.getPrivateValue(MeRefill.class, needs.get(0), "amount")),
                     "The refill target grows by one with each completed upstream craft");
             staged.add(intermediate, 1L);
             plan = solver.calculate(empty, staged, Collections.emptyList(), null, partial.progress);
             check(partial.progress.remaining(producer) == 4 - produced
-                            && MeContinuation.needs(plan, Collections.emptyMap(), new HashMap<>()).isEmpty(),
+                            && MeContinuation.refills(plan, Collections.emptyMap(), partial.progress, null).isEmpty(),
                     "Receipt stock clears the wait while any unprocessed upstream crafts remain available");
         }
     }

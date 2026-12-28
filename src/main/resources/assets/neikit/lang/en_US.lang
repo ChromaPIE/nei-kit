@@ -128,6 +128,7 @@ neikit.preparation.me_full=The Preparation Area is full
 neikit.preparation.me_timeout=Timed out waiting for ME stock
 neikit.preparation.me_shortfall=Missing %s items and %s mB
 neikit.preparation.fluid_full=The Preparation Area has no space for this fluid.
+neikit.preparation.fluid_unavailable=The ME terminal could not extract any of the requested fluid.
 neikit.preparation.fluid_return_short=The ME network could not store all of the requested fluid.
 neikit.preparation.fluid_staged=Staged %s
 neikit.preparation.fluid_actions=Click with an empty container to fill it. Shift-click to return fluid to the linked ME network.

@@ -19,6 +19,7 @@ import codechicken.nei.KeyManager;
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.api.ShortcutInputHandler;
 import cr.chromapie.neikit.CraftableMaterialPull;
+import cr.chromapie.neikit.TerminalFluidPull;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -53,6 +54,17 @@ abstract class BookmarkPullMixin {
         if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
         if (CraftableMaterialPull.supports(gui) && panel.getGrid().isCraftingMode(groupId)) {
             CraftableMaterialPull.pull(panel.getGrid(), groupId, gui);
+            ci.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "pullRecipeItems", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/bookmark/BookmarkItem;of(ILnet/minecraft/item/ItemStack;)Lcodechicken/nei/bookmark/BookmarkItem;"),
+            cancellable = true)
+    private static void neikit$pullFluidIcon(ItemStack stack, boolean shift, CallbackInfoReturnable<Boolean> ci) {
+        GuiContainer gui = PreparationClient.sourceGui(NEIClientUtils.getGuiContainer());
+        if (TerminalFluidPull.single(gui, stack, shift)) {
+            ItemPanels.bookmarkPanel.clearTooltips();
             ci.setReturnValue(true);
         }
     }

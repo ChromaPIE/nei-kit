@@ -7,7 +7,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import codechicken.nei.recipe.AutoCraftingManager;
 import codechicken.nei.recipe.chain.RecipeChainMath;
@@ -22,11 +21,6 @@ abstract class AutoCraftingMixin {
     private static void neikit$trackChain(RecipeChainMath math, CallbackInfo ci) {
         CraftingHighlight.track(math);
         MeContinuation.preparingTask(math);
-    }
-
-    @Inject(method = "snapshotLayout", at = @At("HEAD"))
-    private static void neikit$beginTask(GuiContainer gui, CallbackInfoReturnable<ItemStack[]> ci) {
-        MeContinuation.beginTask();
     }
 
     @Inject(method = "restoreLayout", at = @At("HEAD"), cancellable = true)

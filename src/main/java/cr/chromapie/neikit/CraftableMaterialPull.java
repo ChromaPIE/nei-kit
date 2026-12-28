@@ -19,8 +19,6 @@ import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
 
 import appeng.api.storage.data.IAEItemStack;
-import appeng.api.storage.data.IAEFluidStack;
-import appeng.client.gui.implementations.GuiMEMonitorable;
 import appeng.client.me.ItemRepo;
 import codechicken.nei.BookmarkContainerInfo;
 import codechicken.nei.ItemPanels;
@@ -34,7 +32,6 @@ import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.relauncher.ReflectionHelper;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
 import cr.chromapie.neikit.preparation.StockMoves;
@@ -137,11 +134,8 @@ public final class CraftableMaterialPull {
 
     private static final class Terminal {
         static boolean read(GuiContainer gui, MaterialChain chain, ItemStackAmount source, List<FluidStack> nativeSource) {
-            if (!(gui instanceof GuiMEMonitorable)) return false;
-            Object repo = ReflectionHelper.getPrivateValue(GuiMEMonitorable.class, (GuiMEMonitorable) gui, "repo");
-            if (!(repo instanceof ItemRepo)) return false;
-            if (!((ItemRepo) repo).hasPower()) return true;
-            Iterable<?> entries = ReflectionHelper.getPrivateValue(ItemRepo.class, (ItemRepo) repo, "list");
+            ItemRepo repo = TerminalFluidPull.repo(gui);
+            if (repo == null) return false;
             Set<Item> types = new HashSet<>();
             for (BookmarkItem input : chain.recipeIngredients) {
                 for (ItemStack variant : input.permutations.values()) types.add(variant.getItem());
@@ -149,9 +143,9 @@ public final class CraftableMaterialPull {
             for (BookmarkItem result : chain.recipeResults) types.add(result.itemStack.getItem());
             boolean fluids = !chain.fluidHandlers().isEmpty();
             boolean nativeFluids = fluids && Preparation.enabled && PreparationClient.supportsFluids();
-            for (Object entry : entries) {
-                if (nativeFluids && entry instanceof IAEFluidStack && ((IAEFluidStack) entry).getStackSize() > 0) {
-                    FluidStack fluid = ((IAEFluidStack) entry).getFluidStack();
+            for (Object entry : TerminalFluidPull.entries(repo)) {
+                FluidStack fluid = nativeFluids ? TerminalFluidPull.stored(entry) : null;
+                if (fluid != null) {
                     if (chain.recipeIngredients.stream().anyMatch(input -> StackInfo.isFluidDisplayItem(input.itemStack)
                             && input.permutations.values().stream().anyMatch(stack -> fluid.isFluidEqual(StackInfo.getFluid(stack))))) {
                         nativeSource.add(fluid);
@@ -161,9 +155,7 @@ public final class CraftableMaterialPull {
                 if (!(entry instanceof IAEItemStack)) continue;
                 IAEItemStack item = (IAEItemStack) entry;
                 if (item.getStackSize() <= 0) continue;
-                String type = item.getItem().getClass().getName();
-                if (type.equals("com.glodblock.github.common.item.ItemFluidDrop")
-                        || type.equals("com.glodblock.github.common.item.ItemFluidPacket")) continue;
+                if (TerminalFluidPull.encoded(item.getItem())) continue;
                 if (types.contains(item.getItem())) {
                     source.add(item.getItemStack(), item.getStackSize());
                 } else if (fluids) {
