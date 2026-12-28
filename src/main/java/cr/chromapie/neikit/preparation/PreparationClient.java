@@ -127,6 +127,15 @@ public final class PreparationClient {
         });
     }
 
+    static boolean open() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null || mc.thePlayer == null || !mc.thePlayer.isEntityAlive()
+                || isPreparationScreen(mc.currentScreen) || mc.thePlayer.inventory.getItemStack() != null
+                || !available()) return false;
+        PreparationUi.FACTORY.openClient();
+        return true;
+    }
+
     static boolean available() {
         return remote != null && connected(Minecraft.getMinecraft().getNetHandler());
     }

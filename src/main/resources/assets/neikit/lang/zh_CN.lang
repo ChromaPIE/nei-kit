@@ -189,5 +189,7 @@ neikit.preparation.request_too_large=部分物品数据过大，无法转移。
 neikit.preparation.filter=筛选
 neikit.preparation.all=全部机械
 neikit.preparation.filter.tooltip=选择机械筛选配方，选择「全部机械」清除筛选
+key.categories.neikit=NEI Kit
+neikit.preparation.open=打开备料区
 neikit.preparation.select_tree=请先在 NEI 打开要使用的合成树，再回到备料区。
 neikit.preparation.no_batch=当前筛选下没有可提取的完整批次，请检查背包已有材料、剩余空间和缺料提示。

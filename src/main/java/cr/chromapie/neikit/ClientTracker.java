@@ -34,6 +34,7 @@ import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.event.NEIConfigsLoadedEvent;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
+import cr.chromapie.neikit.preparation.PreparationHotkey;
 import cpw.mods.fml.client.event.ConfigChangedEvent;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -73,6 +74,7 @@ public final class ClientTracker {
     private boolean shareNoticeShown;
     private Runnable pendingScreen;
     private long preparationVersion;
+    private final PreparationHotkey preparationHotkey = Preparation.enabled ? new PreparationHotkey() : null;
 
     static void initialize(File config, MachineProbeNetwork network) {
         Settings.initialize(config);
@@ -190,6 +192,7 @@ public final class ClientTracker {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
+        if (preparationHotkey != null) preparationHotkey.poll(mc);
         if (pendingScreen != null) {
             Runnable open = pendingScreen;
             pendingScreen = null;

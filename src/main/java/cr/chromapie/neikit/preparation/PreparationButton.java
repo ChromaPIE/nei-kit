@@ -24,7 +24,7 @@ final class PreparationButton extends Button {
     public boolean onButtonPress(boolean rightClick) {
         if (rightClick || !PreparationClient.available()) return false;
         if (NEIClientUtils.controlKey()) cycle.run();
-        else PreparationUi.FACTORY.openClient();
+        else return PreparationClient.open();
         return true;
     }
 
