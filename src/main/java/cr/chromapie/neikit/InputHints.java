@@ -5,9 +5,11 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -15,6 +17,7 @@ import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.player.EntityPlayer;
@@ -34,6 +37,9 @@ import codechicken.lib.gui.GuiDraw;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.guihook.IContainerDrawHandler;
+import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineSnapshot.Port;
@@ -59,19 +65,60 @@ public final class InputHints implements IContainerDrawHandler {
             FRAME_Y[3 * EDGE + i] = EDGE - i;
         }
     }
+
     private GuiContainer screen;
     private Window window;
     private boolean tracking;
+    private GuiContainer inventoryScreen;
+    private Plan inventoryPlan;
+
+    boolean enabled() {
+        return Settings.inputHints || Settings.recipePreview;
+    }
+
+    void closeScreen() {
+        CraftingHighlight.select(null);
+        inventoryScreen = null;
+        inventoryPlan = null;
+    }
+
+    static Plan preview(GuiContainer gui) {
+        if (!Settings.recipePreview || gui == null || gui != gui.mc.currentScreen) return null;
+        if (gui == INSTANCE.inventoryScreen) return INSTANCE.inventoryPlan;
+        Window current = INSTANCE.window;
+        if (gui != INSTANCE.screen || current == null || current.container != gui.inventorySlots) return null;
+        return matchesPreview(current.display, current.matching.values()) ? current.display : null;
+    }
+
+    static boolean matchesPreview(Plan plan, Iterable<List<Plan.Step>> matches) {
+        if (plan == null || plan.preview == null) return false;
+        for (List<Plan.Step> steps : matches) {
+            if (steps.stream().anyMatch(step -> plan.preview.equals(step.recipe))) return true;
+        }
+        return false;
+    }
+
+    public static boolean manualFocusAvailable(GuiContainer gui) {
+        if (gui instanceof IGuiContainerOverlay) gui = ((IGuiContainerOverlay) gui).getFirstScreen();
+        Window current = INSTANCE.window;
+        return INSTANCE.enabled() && INSTANCE.tracking && current != null
+                && gui != null && gui == INSTANCE.screen && current.container == gui.inventorySlots
+                && !current.matching.isEmpty();
+    }
 
     private InputHints() {}
 
-    void update(Minecraft mc, Plan plan, RecipeMachines catalog, MachineProbeClient probe) {
-        boolean hints = Settings.inputHints && plan.state == Plan.State.ACTIVE;
+    Plan update(Minecraft mc, Plan plan, RecipeMachines catalog, MachineProbeClient probe) {
+        boolean hints = plan.state == Plan.State.ACTIVE;
         boolean transfer = NeiKit.machineTransfer && mc.thePlayer != null && mc.getNetHandler() != null
                 && TransferNetwork.connected(mc.getNetHandler().getNetworkManager());
         GuiContainer gui = (hints || transfer) && mc.thePlayer != null && mc.currentScreen instanceof GuiContainer
                 ? (GuiContainer) mc.currentScreen : null;
-        if (gui instanceof IGuiContainerOverlay) gui = transfer ? ((IGuiContainerOverlay) gui).getFirstScreen() : null;
+        inventoryScreen = gui instanceof GuiInventory && Settings.recipePreview ? gui : null;
+        RecipeId selected = CraftingHighlight.recipeId(CraftingHighlight.preferred());
+        Plan inventoryDisplay = inventoryScreen == null ? null : selected == null ? plan : plan.forMachine(plan.steps, selected);
+        inventoryPlan = inventoryDisplay != null && inventoryDisplay.preview != null ? inventoryDisplay : null;
+        if (gui instanceof IGuiContainerOverlay) gui = ((IGuiContainerOverlay) gui).getFirstScreen();
         if (gui != null && (gui.inventorySlots != mc.thePlayer.openContainer
                 || gui.inventorySlots == mc.thePlayer.inventoryContainer)) gui = null;
         if (screen != gui || tracking != hints || gui != null && window != null && window.container != gui.inventorySlots) {
@@ -87,9 +134,57 @@ public final class InputHints implements IContainerDrawHandler {
         }
         if (window != null && window.tile != null && window.tile.isInvalid()) window = null;
         boolean changed = probe.watch(mc, window != null && window.watch ? window.container : null);
+        if (changed) MeContinuation.localStockChanged();
         if (NeiKit.machineTransfer) TransferOverlay.watch(transfer && window != null ? gui : null,
                 window == null ? null : window.tile, probe.inputs, catalog, changed);
-        if (window != null && hints) window.update(mc.thePlayer, plan, catalog, probe.inputs, changed);
+        if (window == null || !hints) return plan;
+        window.update(gui, mc.thePlayer, plan, catalog, probe.inputs, changed);
+        return window.preferred == null ? plan : window.display;
+    }
+
+    long[] loadedForRefill(Plan.Step step, Map<ChunkPosition, MachineSnapshot> snapshots, java.util.Set<ChunkPosition> used) {
+        long[] best = new long[step.machineDemands.size()];
+        Window current = window;
+        if (current == null) return best;
+        List<Port> bestGroup = Collections.emptyList();
+        long score = 0;
+        for (Map.Entry<ChunkPosition, List<Plan.Step>> entry : current.matching.entrySet()) {
+            if (entry.getValue().stream().noneMatch(candidate -> step.recipe.equals(candidate.recipe))) continue;
+            MachineSnapshot snapshot = snapshots.get(entry.getKey());
+            if (snapshot == null) continue;
+            for (List<Port> group : snapshot.inputGroups(current.opened.equals(entry.getKey()) ? null : current.opened)) {
+                List<Port> available = group.stream().filter(port -> !port.networked && !used.contains(port.pos))
+                        .collect(Collectors.toList());
+                long[] supplied = MachineReadiness.loaded(step, available, snapshot.ordered);
+                long total = 0;
+                for (long amount : supplied) total += amount;
+                if (total <= score) continue;
+                score = total;
+                best = supplied;
+                bestGroup = available;
+            }
+        }
+        for (Port port : bestGroup) used.add(port.pos);
+        return best;
+    }
+
+    boolean batchLoaded(EntityPlayer player, CraftableMaterialPull.Batch batch, Map<ChunkPosition, MachineSnapshot> snapshots) {
+        Window current = window;
+        if (current == null || current.container != player.openContainer) return false;
+        for (Map.Entry<ChunkPosition, List<Plan.Step>> entry : current.matching.entrySet()) {
+            if (entry.getValue().stream().noneMatch(step -> batch.recipe.equals(step.recipe))) continue;
+            MachineSnapshot snapshot = snapshots.get(entry.getKey());
+            if (snapshot != null && snapshot.ports.stream().anyMatch(port -> batch.matches(port.items, port.fluids))) return true;
+            if (snapshot != null && !snapshot.ports.stream().anyMatch(port -> port.pos.equals(current.opened))) continue;
+            for (Object raw : current.container.inventorySlots) {
+                Slot slot = (Slot) raw;
+                ItemStack stack = slot.getStack();
+                if (stack != null && MachineWindow.interactive(slot, player)
+                        && MachineWindow.input(current.container, current.tile, slot, stack)
+                        && batch.matches(Collections.singletonList(stack), Collections.emptyList())) return true;
+            }
+        }
+        return false;
     }
 
     private static final class Window {
@@ -100,6 +195,7 @@ public final class InputHints implements IContainerDrawHandler {
         final List<ItemStack> virtualMolds;
         private Map<ItemStack, List<Hint>> highlighted = Collections.emptyMap();
         private final Map<ChunkPosition, List<Plan.Step>> matching = new LinkedHashMap<>();
+        private Plan.Step manualTarget;
         private final BitSet seenPlayer = new BitSet();
         private final BitSet seenMachine = new BitSet();
         private Slot[] slots = new Slot[0];
@@ -107,6 +203,9 @@ public final class InputHints implements IContainerDrawHandler {
         private boolean[] playerSlot = new boolean[0];
         private ItemStack cursor;
         private Plan plan;
+        private Plan display;
+        private RecipeHandlerRef preferred;
+        private RecipeId manualRecipe;
         private int revision;
 
         Window(Container container, TileEntity tile) {
@@ -117,23 +216,38 @@ public final class InputHints implements IContainerDrawHandler {
             virtualMolds = MachineWindow.virtualMolds(container);
         }
 
-        void update(EntityPlayer player, Plan current, RecipeMachines catalog, Map<ChunkPosition, MachineSnapshot> inputs,
+        void update(GuiContainer gui, EntityPlayer player, Plan current, RecipeMachines catalog, Map<ChunkPosition, MachineSnapshot> inputs,
                 boolean changed) {
             int version = catalog.refresh();
-            if (current != plan || version != revision || changed) {
+            RecipeHandlerRef selected = CraftingHighlight.preferred();
+            if (current != plan || version != revision || changed || preferred != selected) {
                 changed = true;
                 plan = current;
+                preferred = selected;
                 revision = version;
                 matching.clear();
                 if (inputs.isEmpty() && !MachineWindow.multiblock(tile)) {
                     match(player, catalog, opened);
                 } else {
-                    for (ChunkPosition pos : inputs.keySet()) match(player, catalog, pos);
+                    inputs.forEach((pos, snapshot) -> {
+                        if (snapshot.formed) match(player, catalog, pos);
+                    });
                 }
+                prioritize();
             }
-            if (!matching.isEmpty() && !readSlots(player) && !changed) return;
+            Plan.Step target = manualTarget;
+            boolean manual = Settings.inputHints && gui.mc.currentScreen == gui && !AutoCraftingManager.processing() && target != null
+                    && (target.batchCrafts > 0 || selected != null && target.recipe.equals(CraftingHighlight.recipeId(selected))
+                            && selected.getOverlayHandler(gui) == null);
+            RecipeId next = manual ? target.recipe : null;
+            changed |= !Objects.equals(manualRecipe, next);
+            manualRecipe = next;
+            if (!manual) {
+                highlighted = Collections.emptyMap();
+                return;
+            }
+            if (!readSlots(player) && !changed) return;
             highlighted = Collections.emptyMap();
-            if (matching.isEmpty()) return;
             List<ItemStack> inventory = new ArrayList<>();
             List<ItemStack> loaded = new ArrayList<>();
             for (int i = 0; i < slots.length; i++) {
@@ -142,6 +256,7 @@ public final class InputHints implements IContainerDrawHandler {
             if (inventory.isEmpty()) return;
             InputAllocation allocation = new InputAllocation(inventory, cursor, virtualMolds);
             matching.forEach((pos, steps) -> {
+                if (!steps.contains(target)) return;
                 MachineSnapshot snapshot = inputs.get(pos);
                 if (snapshot == null) {
                     Port local = new Port(opened, MachineSnapshot.ITEM, -1, false, loaded, Collections.emptyList());
@@ -149,9 +264,20 @@ public final class InputHints implements IContainerDrawHandler {
                 } else {
                     snapshot = snapshot.withOpenItems(opened, loaded);
                 }
-                allocation.allocate(snapshot, pos.equals(opened) ? null : opened, steps);
+                allocation.allocate(snapshot, pos.equals(opened) ? null : opened, Collections.singletonList(target));
             });
             highlighted = allocation.hints;
+        }
+
+        private void prioritize() {
+            List<Plan.Step> candidates = matching.values().stream().flatMap(List::stream).distinct()
+                    .collect(Collectors.toList());
+            RecipeId selected = plan.unfinishedSelection(CraftingHighlight.recipeId(preferred));
+            if (selected != null) candidates.removeIf(step -> !selected.equals(step.recipe));
+            else candidates.sort(Comparator.comparing(step -> step.batchCrafts <= 0));
+            manualTarget = candidates.isEmpty() ? null : candidates.get(0);
+            display = selected != null || Settings.recipePreview || candidates.stream().anyMatch(step -> step.batchCrafts > 0)
+                    ? plan.forMachine(candidates, selected) : plan;
         }
 
         private void match(EntityPlayer player, RecipeMachines catalog, ChunkPosition pos) {
@@ -164,9 +290,12 @@ public final class InputHints implements IContainerDrawHandler {
                 block = player.worldObj.getBlock(pos.chunkPosX, pos.chunkPosY, pos.chunkPosZ);
                 catalyst = RecipeMachines.pick(block, player.worldObj, player, pos);
             }
-            List<Plan.Step> steps = Stream.concat(plan.steps.stream(), plan.blocked.stream()).filter(step -> {
+            List<Plan.Step> steps = Stream.concat(plan.displaySteps.stream(), plan.blocked.stream()).filter(step -> {
                 RecipeMachines.Category category = catalog.get(step.handlerId);
-                return category != null && category.matches(block, catalyst);
+                if (category == null || step.crafts == 0) return false;
+                if (NeiKit.machineTransfer && TransferOverlay.matchesFurnace(pos, category.handler)) return true;
+                if (!category.matches(block, catalyst)) return false;
+                return !NeiKit.machineTransfer || TransferOverlay.matches(pos, category.handler);
             }).collect(Collectors.toList());
             if (!steps.isEmpty()) matching.put(pos, steps);
         }
@@ -210,7 +339,7 @@ public final class InputHints implements IContainerDrawHandler {
         }
 
         List<Hint> currentHints(Slot slot) {
-            if (slot == null || highlighted.isEmpty()) return null;
+            if (slot == null || highlighted.isEmpty() || AutoCraftingManager.processing()) return null;
             int i = slot.slotNumber;
             if (i < 0 || i >= slots.length || slots[i] != slot || !playerSlot[i]) return null;
             List<Hint> hints = highlighted.get(stacks[i]);
@@ -323,6 +452,8 @@ public final class InputHints implements IContainerDrawHandler {
 
     @Override public void onPreDraw(GuiContainer gui) {}
     @Override public void renderObjects(GuiContainer gui, int x, int y) {}
-    @Override public void postRenderObjects(GuiContainer gui, int x, int y) {}
+    @Override public void postRenderObjects(GuiContainer gui, int x, int y) {
+        if (Preparation.enabled && gui == Minecraft.getMinecraft().currentScreen) PreparationClient.drawNotice(gui);
+    }
     @Override public void renderSlotUnderlay(GuiContainer gui, Slot slot) {}
 }

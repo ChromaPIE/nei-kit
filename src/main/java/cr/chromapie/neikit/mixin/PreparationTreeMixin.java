@@ -19,6 +19,7 @@ import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import cr.chromapie.neikit.CraftableMaterialPull;
+import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.preparation.HotkeyEvent;
 import cr.chromapie.neikit.preparation.PreparationClient;
 
@@ -41,6 +42,7 @@ abstract class PreparationTreeMixin {
                 || ItemPanels.bookmarkPanel.getHoveredGroupId(true) != -1) return;
         GuiContainer source = getFirstScreen();
         if (!grid.isCraftingMode(groupId)) return;
+        MeContinuation.link(grid, groupId, source);
         if (NEIClientUtils.controlKey() && !NEIClientUtils.shiftKey() && !NEIClientUtils.altKey()
                 && CraftableMaterialPull.supports(source)) {
             CraftableMaterialPull.pull(grid, groupId, source);

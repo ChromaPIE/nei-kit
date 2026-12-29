@@ -17,6 +17,39 @@ import codechicken.nei.recipe.StackInfo;
 final class MachineReadiness {
     private MachineReadiness() {}
 
+    static long[] loaded(Plan.Step step, List<MachineSnapshot.Port> ports, boolean ordered) {
+        List<Demand> demands = step.machineDemands;
+        long[] loaded = new long[demands.size()];
+        if (ordered) {
+            for (OrderedInput input : step.orderedInputs) {
+                if (input.perCraft <= 0) continue;
+                MachineSnapshot.Port port = ports.stream().filter(p -> p.index == input.index && p.canRoute(input.kind))
+                        .findFirst().orElse(null);
+                if (port == null) continue;
+                for (int i = 0; i < demands.size(); i++) {
+                    if (!input.isOriginal(demands.get(i)) && !input.matches(demands.get(i))) continue;
+                    long need = Math.min(input.perCraft * step.crafts, demands.get(i).requested - loaded[i]);
+                    if (need > 0) loaded[i] += input.loaded(port, need, Collections.emptyList());
+                    break;
+                }
+            }
+        } else {
+            Allocation allocation = new Allocation(demands, supplies(ports));
+            for (int i = 0; i < demands.size(); i++) allocation.satisfy(i, demands.get(i).requested);
+            for (int i = 0; i < demands.size(); i++) for (long amount : allocation.assigned[i]) loaded[i] += amount;
+        }
+        return loaded;
+    }
+
+    private static List<Supply> supplies(List<MachineSnapshot.Port> ports) {
+        List<Supply> supplies = new ArrayList<>();
+        for (MachineSnapshot.Port port : ports) {
+            for (ItemStack stack : port.items) addSupply(supplies, new Supply(stack, null, stack.stackSize, port.networked));
+            for (FluidStack stack : port.fluids) addSupply(supplies, new Supply(null, stack, stack.amount, port.networked));
+        }
+        return supplies;
+    }
+
     static Result evaluate(Plan.Step step, MachineSnapshot machine) {
         if (machine == null || step.machineDemands.isEmpty()) {
             return new Result(machine != null && !machine.formed ? Plan.Status.WAITING : step.status, Collections.emptyMap());
@@ -166,6 +199,7 @@ final class MachineReadiness {
         final List<ItemStack> items = new ArrayList<>();
         final List<FluidStack> fluids = new ArrayList<>();
         final long requested;
+        final long manual;
         final long shortfall;
         final long staged;
         final ItemStack originalItem;
@@ -177,12 +211,14 @@ final class MachineReadiness {
             originalItem = items.isEmpty() ? null : items.get(0);
             originalFluid = fluids.isEmpty() ? null : fluids.get(0);
             this.requested = requested;
+            this.manual = requested;
             this.shortfall = shortfall;
             this.staged = 0;
         }
 
-        Demand(BookmarkItem ingredient, long requested, long shortfall, long staged) {
+        Demand(BookmarkItem ingredient, long requested, long shortfall, long staged, long batch) {
             this.requested = ingredient.getStackSize(requested);
+            manual = batch == 0 ? this.requested : ingredient.getStackSize(ingredient.getAmount(batch));
             this.shortfall = ingredient.getStackSize(shortfall);
             this.staged = Math.max(0, Math.min(this.requested - this.shortfall, ingredient.getStackSize(staged)));
             originalFluid = StackInfo.isFluidDisplayItem(ingredient.itemStack) ? StackInfo.getFluid(ingredient.itemStack) : null;
@@ -230,16 +266,7 @@ final class MachineReadiness {
         Choice(List<Demand> demands, List<MachineSnapshot.Port> ports) {
             this.demands = demands;
             this.ports = ports;
-            List<Supply> supplies = new ArrayList<>();
-            for (MachineSnapshot.Port port : ports) {
-                for (ItemStack stack : port.items) {
-                    addSupply(supplies, new Supply(stack, null, stack.stackSize, port.networked));
-                }
-                for (FluidStack stack : port.fluids) {
-                    addSupply(supplies, new Supply(null, stack, stack.amount, port.networked));
-                }
-            }
-            Allocation allocation = new Allocation(demands, supplies);
+            Allocation allocation = new Allocation(demands, supplies(ports));
             double unmet = 0;
             boolean hadShortage = false;
             for (int i = 0; i < demands.size(); i++) {

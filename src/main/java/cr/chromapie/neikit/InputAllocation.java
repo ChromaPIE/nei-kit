@@ -63,7 +63,7 @@ public final class InputAllocation {
             if (best == null) continue;
             best.reserved.forEach((stack, amount) -> used.merge(stack, amount, Long::sum));
             // A shared hatch may report more than one controller for the same step.
-            int color = Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
+            int color = step.recipeColor != 0 ? step.recipeColor : Color.HSBtoRGB((float) ((0.46 + assigned.size() * 0.61803398875) % 1), 0.78F, 1F);
             assigned.add(step);
             best.itemsToLoad.forEach((stack, amount) -> hints.computeIfAbsent(stack, key -> new ArrayList<>())
                     .add(new Hint(step, color, amount, null)));
@@ -126,7 +126,7 @@ public final class InputAllocation {
                         continue;
                     }
                     if (target == null) return false;
-                    Demand demand = orderedDemand(input, target, step.crafts);
+                    Demand demand = orderedDemand(input, target, step.batchCrafts > 0 ? step.batchCrafts : step.crafts);
                     if (demand == null) return false;
                     targets.put(demand, target);
                     (input.item == null ? fluids : items).add(demand);
@@ -242,7 +242,7 @@ public final class InputAllocation {
                         if (sources.get(j) != target) allocation.matches[i][j] = false;
                     }
                 }
-                long needed = demand.requested;
+                long needed = demand.manual;
                 missing[i] = sources.isEmpty() ? needed : needed - allocation.satisfy(i, needed, sources.size());
             }
             // Maximize the use of installed alternatives before considering anything in the player's hands.

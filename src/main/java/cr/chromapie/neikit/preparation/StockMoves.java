@@ -28,6 +28,14 @@ public final class StockMoves {
         return Math.min(64, stack.getMaxStackSize());
     }
 
+    public static boolean fits(ItemStack[] inventory, Iterable<ItemStack> materials) {
+        ItemStack[] snapshot = inventory.clone();
+        for (ItemStack stack : materials) {
+            if (!storeInPlayer(snapshot, stack, 64)) return false;
+        }
+        return true;
+    }
+
     static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
         int count = 0;
         int limit = Math.min(inventoryLimit, limit(stack));

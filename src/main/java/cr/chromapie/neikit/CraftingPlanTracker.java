@@ -9,15 +9,18 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.SlotCrafting;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import cr.chromapie.neikit.CraftableMaterialPull.Batch;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
 
@@ -28,9 +31,14 @@ final class CraftingPlanTracker {
     private Plan calculated;
     private ItemStack[] slots;
     private ItemStackAmount inventory;
+    private ItemStack cursor;
     private ItemStackAmount staged;
+    private List<FluidStack> stagedFluids = Collections.emptyList();
     private long preparationVersion;
     private String language;
+    private Batch extracted;
+    private long definitionVersion;
+    private MeContinuation.Progress progress = MeContinuation.Progress.EMPTY;
 
     boolean isComplete() {
         return calculated == Plan.COMPLETE;
@@ -40,11 +48,19 @@ final class CraftingPlanTracker {
         return calculated == null ? Plan.NO_TREE : calculated;
     }
 
+    long definitionVersion() {
+        return definitionVersion;
+    }
+
     void clearTree() {
         solver = null;
         calculated = null;
         chain = Collections.emptyList();
         collapsed = Collections.emptySet();
+    }
+
+    void reopen() {
+        if (isComplete()) calculated = null;
     }
 
     void discardInventory() {
@@ -69,16 +85,26 @@ final class CraftingPlanTracker {
             chain.add(copy);
         }
         solver = new PlanSolver(new ArrayList<>(items.values()), collapsed);
+        definitionVersion++;
         calculated = null;
     }
 
     boolean updateInventory(Container container) {
-        if (isComplete()) {
+        return updateInventory(container, null, batch -> false);
+    }
+
+    boolean updateInventory(Container container, ItemStack held, Predicate<Batch> loaded) {
+        MeContinuation.Progress nextProgress = MeContinuation.progress();
+        if (isComplete() && nextProgress == progress) {
             return false;
         }
         boolean changed = slots == null || slots.length != container.inventorySlots.size();
         if (changed) {
             slots = new ItemStack[container.inventorySlots.size()];
+        }
+        if (!ItemStack.areItemStacksEqual(cursor, held)) {
+            cursor = ItemStack.copyItemStack(held);
+            changed = true;
         }
         for (int i = 0; i < slots.length; i++) {
             Slot slot = (Slot) container.inventorySlots.get(i);
@@ -95,19 +121,31 @@ final class CraftingPlanTracker {
                 preparationVersion = PreparationClient.stockVersion();
                 PreparationClient.addStock(stock);
             }
-            stockChanged = !stock.equals(staged);
+            List<FluidStack> nativeStock = Preparation.enabled ? PreparationClient.stagedFluids() : Collections.emptyList();
+            stockChanged = !stock.equals(staged) || nativeStock != stagedFluids;
             staged = stock;
+            stagedFluids = nativeStock;
         }
         if (changed) {
             ItemStackAmount snapshot = new ItemStackAmount();
             for (ItemStack stack : slots) {
                 if (stack != null) snapshot.add(stack);
             }
+            if (cursor != null) snapshot.add(cursor);
             changed = !snapshot.equals(inventory);
             inventory = snapshot;
+            if (changed) MeContinuation.localStockChanged();
         }
-        if (changed || stockChanged) calculated = null;
-        return changed || stockChanged;
+        Batch latest = Preparation.enabled ? PreparationClient.extractedRecipe() : null;
+        if (latest != null && !latest.hasMaterials(inventory) && !loaded.test(latest)) {
+            PreparationClient.clearExtractedRecipe();
+            latest = null;
+        }
+        if (!changed && !stockChanged && latest == extracted && progress == nextProgress) return false;
+        progress = nextProgress;
+        extracted = latest;
+        calculated = null;
+        return true;
     }
 
     Plan refresh(String currentLanguage, boolean scheduled) {
@@ -116,7 +154,11 @@ final class CraftingPlanTracker {
         }
         if (calculated == null || !currentLanguage.equals(language)) {
             language = currentLanguage;
-            calculated = solver.calculate(inventory, staged);
+            calculated = solver.calculate(inventory, staged, stagedFluids, extracted, progress);
+            if (extracted != null && !extracted.recipe.equals(calculated.preview)) {
+                PreparationClient.clearExtractedRecipe();
+                extracted = null;
+            }
             if (isComplete()) {
                 discardInventory();
             }

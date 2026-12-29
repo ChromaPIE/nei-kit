@@ -13,11 +13,8 @@ import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
-import appeng.api.storage.data.IAEItemStack;
 import appeng.container.implementations.ContainerMEMonitorable;
 import appeng.container.implementations.ContainerSkyChest;
-import appeng.util.Platform;
-import appeng.util.item.AEItemStack;
 import cpw.mods.fml.common.Loader;
 
 final class PreparationSources {
@@ -31,7 +28,7 @@ final class PreparationSources {
                 return Loader.isModLoaded("appliedenergistics2") && Ae2.isSkyChest(container);
             case "appeng.integration.modules.NEIHelpers.NEIAETerminalBookmarkContainerHandler":
             case "com.github.vfyjxf.nee.nei.NEETerminalBookmarkContainerHandler":
-                return Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container);
+                return isMeTerminal(container);
             case "tconstruct.plugins.nei.NEITConstructBookmarkContainerHandler":
                 return TinkersAccess.INSTANCE != null && TinkersAccess.INSTANCE.container.isInstance(container);
             case "com.zerofall.ezstorage.nei.EZStorageBookmarkContainerHandler":
@@ -43,6 +40,10 @@ final class PreparationSources {
             default:
                 return false;
         }
+    }
+
+    static boolean isMeTerminal(Container container) {
+        return Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container);
     }
 
     static void pull(EntityPlayerMP player, Container container, PullPriority priority, Iterable<ItemStack> items) {
@@ -92,8 +93,11 @@ final class PreparationSources {
     private static Source source(EntityPlayerMP player, Container container) {
         Predicate<Slot> slots = storageSlots(container);
         if (slots != null) return (stack, count) -> takeFromSlots(player, container, slots, stack, count);
-        if (Loader.isModLoaded("appliedenergistics2") && Ae2.isTerminal(container)) {
-            return (stack, count) -> Ae2.take(container, stack, count);
+        if (isMeTerminal(container)) {
+            AeAccess access = AeAccess.terminal(player, container).access;
+            if (access == null) return null;
+            if (access.link != null) MeConnection.of(PreparationStock.of(player)).rememberTerminal(access.link);
+            return access::take;
         }
         if (container.getClass().getName().startsWith("com.zerofall.ezstorage.") && EZAccess.INSTANCE != null
                 && EZAccess.INSTANCE.container.isInstance(container)) {
@@ -109,6 +113,7 @@ final class PreparationSources {
     private static boolean isChest(Container container) {
         String name = container.getClass().getName();
         return container instanceof ContainerChest || name.equals("cpw.mods.ironchest.ContainerIronChest")
+                || name.equals("ganymedes01.etfuturum.inventory.ContainerChestGeneric")
                 || name.equals("wanion.avaritiaddons.block.chest.compressed.ContainerCompressedChest");
     }
 
@@ -144,14 +149,6 @@ final class PreparationSources {
             return container instanceof ContainerSkyChest;
         }
 
-        static ItemStack take(Container container, ItemStack stack, int count) {
-            ContainerMEMonitorable terminal = (ContainerMEMonitorable) container;
-            if (terminal.getItemMonitor() == null) return null;
-            IAEItemStack request = AEItemStack.create(StockMoves.copyWithCount(stack, count));
-            IAEItemStack extracted = Platform.poweredExtraction(terminal.getPowerSource(), terminal.getItemMonitor(),
-                    request, terminal.getActionSource());
-            return extracted == null ? null : extracted.getItemStack();
-        }
     }
 
     private static final class TinkersAccess {

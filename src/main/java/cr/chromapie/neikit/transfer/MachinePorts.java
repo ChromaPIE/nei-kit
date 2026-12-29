@@ -3,6 +3,7 @@ package cr.chromapie.neikit.transfer;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.function.Consumer;
@@ -221,13 +222,17 @@ final class MachinePorts implements TransferPlanner.Capacity {
         for (int i = 0; i < inventory.length; i++) inventory[i] = player.inventory.mainInventory[playerSlot(i, inventory.length)];
         for (int i = 0; i < preparation.length; i++) preparation[i] = staged.getStackInSlot(i);
         Stock state = new Stock(items, outputs, preparation, inventory);
+        if (includeInventory && !recipe.fluids.isEmpty()) state.stagedFluids = Preparation.subscribedFluids(player).toArray(new FluidStack[0]);
         if (basic != null) {
             state.special = basic.inventoryHandler.getStackInSlot(basic.getSpecialSlotIndex());
             state.outputTank = basic.getDrainableStack();
             for (int i = 0; i < outputs.length; i++) outputs[i] = basic.inventoryHandler.getStackInSlot(basic.getOutputSlot() + i);
         }
         state.tanks = new FluidStack[tanks.size()];
-        for (int i = 0; i < tanks.size(); i++) state.tanks[i] = tanks.get(i).read.get();
+        for (int i = 0; i < tanks.size(); i++) {
+            FluidStack fluid = tanks.get(i).read.get();
+            state.tanks[i] = fluid == null ? null : fluid.copy();
+        }
         return state;
     }
 
@@ -244,6 +249,15 @@ final class MachinePorts implements TransferPlanner.Capacity {
     }
 
     boolean apply(Stock before, Stock after) {
+        FluidStack[] current = new FluidStack[tanks.size()];
+        for (int i = 0; i < tanks.size(); i++) current[i] = tanks.get(i).read.get();
+        for (int i = 0; i < tanks.size(); i++) {
+            if (before.tanks[i] == after.tanks[i]) continue;
+            FluidStack previous = before.tanks[i];
+            FluidStack next = after.tanks[i];
+            if (previous == null ? current[i] != null : !previous.isFluidStackIdentical(current[i])) return false;
+            if (next == null || next.amount > tankLimit(i, next, current)) return false;
+        }
         IntSyncValue selector = molds.isEmpty() ? null : MachineWindow.Modular.moldSelector(container);
         Deque<Runnable> undo = new ArrayDeque<>();
         try {
@@ -286,6 +300,10 @@ final class MachinePorts implements TransferPlanner.Capacity {
                 int slot = i;
                 undo.push(() -> staged.setInventorySlotContents(slot, before.staged[slot]));
                 staged.setInventorySlotContents(i, after.staged[i]);
+            }
+            if (before.stagedFluids.length > 0
+                    && !Preparation.consumeFluids(player, Arrays.asList(before.stagedFluids), Arrays.asList(after.stagedFluids))) {
+                throw new IllegalStateException("Staged fluids changed before transfer");
             }
         } catch (RuntimeException error) {
             while (!undo.isEmpty()) {

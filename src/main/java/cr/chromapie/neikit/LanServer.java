@@ -31,13 +31,14 @@ final class LanServer {
     private static final String PLAIN_TEXT = "text/plain; charset=utf-8";
     private static final Gson JSON = new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create();
     private static final String WEB_KEY = "neikit.web.";
-    private static final String[] WEB_LABELS = { "title", "steps", "blocked", "live", "lost", "offline",
-            "NO_TREE", "SNAPSHOT_OFF", "EMPTY", "COMPLETE", "GATHER", "READY", "STAGED", "WAITING" };
+    private static final String[] WEB_LABELS = { "title", "steps", "blocked", "live", "lost", "offline", "batch", "processed",
+            "NO_TREE", "SNAPSHOT_OFF", "EMPTY", "COMPLETE", "GATHER", "READY", "STAGED", "WAITING", "PROCESSED" };
 
     private HttpServer server;
     private ExecutorService executor;
     private Plan publishedPlan;
     private Language publishedLanguage;
+    private String publishedMeStatus;
     private volatile byte[] snapshot;
 
     synchronized void start(int port) throws IOException {
@@ -70,13 +71,14 @@ final class LanServer {
         return server != null;
     }
 
-    synchronized void publish(Plan plan, Language language) {
-        if (server == null || (plan == publishedPlan && language.equals(publishedLanguage))) {
+    synchronized void publish(Plan plan, Language language, String meStatus) {
+        if (server == null || (plan == publishedPlan && language.equals(publishedLanguage) && meStatus.equals(publishedMeStatus))) {
             return;
         }
         JsonObject state = JSON.toJsonTree(plan).getAsJsonObject();
         state.addProperty("language", language.getLanguageCode().replace('_', '-'));
         state.addProperty("direction", language.isBidirectional() ? "rtl" : "ltr");
+        state.addProperty("meStatus", meStatus);
         JsonObject copy = new JsonObject();
         for (String label : WEB_LABELS) {
             copy.addProperty(label, I18n.format(WEB_KEY + label));
@@ -86,6 +88,7 @@ final class LanServer {
         snapshot = bytes(JSON.toJson(state));
         publishedPlan = plan;
         publishedLanguage = language;
+        publishedMeStatus = meStatus;
     }
 
     List<String> urls(int port) {

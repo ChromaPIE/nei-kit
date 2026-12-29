@@ -55,11 +55,13 @@ final class Settings {
     static int lanPort;
     static boolean machineMarkers;
     static boolean inputHints;
+    static boolean recipePreview;
     static int machineRadius;
     static float machineScale;
     static boolean machineOutline;
     static Set<String> hiddenCategories;
     static PullPriority pullPriority;
+    static boolean autoRefill;
     static RecipeTabRules recipeTabs = RecipeTabRules.EMPTY;
 
     private static final String[] DESTINATIONS = Arrays.stream(PullPriority.values()).map(Enum::name).toArray(String[]::new);
@@ -89,7 +91,7 @@ final class Settings {
         file.getCategory(LAN).setLanguageKey(KEY + LAN).setPropertyOrder(Arrays.asList("enabled", "port"));
         if (file.hasKey(MACHINES, "manualAssign")) file.getCategory(MACHINES).remove("manualAssign");
         file.getCategory(MACHINES).setLanguageKey(KEY + MACHINES)
-                .setPropertyOrder(Arrays.asList("enabled", "inputHints", "radius", "scale", "outline", HIDDEN_CATEGORIES));
+                .setPropertyOrder(Arrays.asList("enabled", "inputHints", "recipePreview", "radius", "scale", "outline", HIDDEN_CATEGORIES));
         file.getCategory(RECIPE_TABS).setLanguageKey(KEY + RECIPE_TABS)
                 .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_TAIL, TAB_HIDDEN));
         file.getCategory(PREPARATION).setLanguageKey(KEY + PREPARATION);
@@ -115,7 +117,9 @@ final class Settings {
         machineMarkers = file.getBoolean("enabled", MACHINES, true, "Show crafting machine markers in the world.",
                 KEY + "machines.enabled");
         inputHints = file.getBoolean("inputHints", MACHINES, true,
-                "Highlight ready recipe inputs in your inventory while a machine is open.", KEY + "machines.inputHints");
+                "Show remaining inputs for manual loading while a machine is open.", KEY + "machines.inputHints");
+        recipePreview = file.getBoolean("recipePreview", MACHINES, false,
+                "Show the focused recipe beside or below NEI bookmarks when space is available.", KEY + "machines.recipePreview");
         machineRadius = file.getInt("radius", MACHINES, 24, 1, 64, "Maximum distance from the player in blocks.",
                 KEY + "machines.radius");
         machineScale = file.getFloat("scale", MACHINES, 1.0F, 0.5F, 2.0F,
@@ -143,6 +147,8 @@ final class Settings {
             destination.set(PullPriority.PREPARATION_FIRST.name());
         }
         pullPriority = PullPriority.valueOf(destination.getString());
+        autoRefill = file.getBoolean("autoRefill", PREPARATION, true,
+                "Stage missing intermediate materials from the linked ME network.", KEY + "preparation.autoRefill");
         if (file.hasChanged()) {
             file.save();
         }

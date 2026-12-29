@@ -28,13 +28,15 @@ function makeStep(step, index) {
     content.append(element("div", "product", primary.name));
     if (!gather) {
         const details = [step.handler + step.circuitSuffix, amount(primary)];
+        if (step.batchCrafts > 0) details.push(`${copy.batch} ×${step.batchCrafts}`);
+        if (step.processedCrafts > 0 && step.crafts > 0) details.push(`${copy.processed} ×${step.processedCrafts}`);
         for (const product of step.items.slice(1)) {
             details.push(`${product.name} ${amount(product)}`);
         }
         content.append(element("small", "details", details.filter(Boolean).join(" · ")));
     }
     const right = element("div", "right");
-    right.append(element("div", "quantity", gather ? amount(primary) : `×${step.crafts}`));
+    right.append(element("div", "quantity", gather ? amount(primary) : `×${step.crafts > 0 ? step.crafts : step.processedCrafts}`));
     right.append(element("small", "state", copy[step.status]));
     row.append(element("span", "position", index === undefined ? "" : String(index + 1)), content, right);
     return row;
@@ -57,8 +59,8 @@ function show(snapshot) {
     const active = live && snapshot.state === "ACTIVE";
     const steps = active ? snapshot.steps : [];
     const blocked = active ? snapshot.blocked : [];
-    message.hidden = active;
-    message.textContent = live ? copy[snapshot.state] || "" : copy.offline;
+    message.hidden = active && !snapshot.meStatus;
+    message.textContent = active ? snapshot.meStatus || "" : live ? copy[snapshot.state] || "" : copy.offline;
     planSection.hidden = steps.length === 0;
     planSection.dataset.workbenchReady = String(active && snapshot.workbenchReady);
     blockedSection.hidden = blocked.length === 0;

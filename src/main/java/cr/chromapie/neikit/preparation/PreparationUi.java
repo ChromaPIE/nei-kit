@@ -3,13 +3,18 @@ package cr.chromapie.neikit.preparation;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntConsumer;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import org.lwjgl.input.Mouse;
 
@@ -30,11 +35,14 @@ import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
 import com.cleanroommc.modularui.theme.WidgetThemeEntry;
 import com.cleanroommc.modularui.utils.Alignment;
 import com.cleanroommc.modularui.utils.item.InvWrapper;
+import com.cleanroommc.modularui.value.StringValue;
 import com.cleanroommc.modularui.value.sync.InteractionSyncHandler;
 import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.widget.ParentWidget;
 import com.cleanroommc.modularui.widgets.ButtonWidget;
 import com.cleanroommc.modularui.widgets.SlotGroupWidget;
+import com.cleanroommc.modularui.widgets.menu.DropdownWidget;
+import com.cleanroommc.modularui.widgets.menu.Menu;
 import com.cleanroommc.modularui.widgets.slot.ItemSlot;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import codechicken.nei.NEIClientConfig;
@@ -42,6 +50,7 @@ import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
+import cr.chromapie.neikit.RecipeMachines;
 
 final class PreparationUi implements IGuiHolder<GuiData> {
     private static final String KEY = "neikit.preparation.";
@@ -86,12 +95,16 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                 .child(new ItemSlot().slot(expansionSlot(stock)).pos(197, 22)
                         .tooltip(tooltip -> tooltip.addLine(IKey.lang(KEY + "chests.tooltip"))))
                 .child(IKey.dynamic(() -> stock.used() + "/" + stock.capacity()).asWidget().pos(179, 44).size(54, 11))
-                .child(transferButton(data, container))
+                .child(transferButton(data, container, storage))
                 .child(label(KEY + "workbench", 179, 95))
                 .child(new ItemSlot().slot(container.resultSlot).pos(197, 179));
         InvWrapper matrix = new InvWrapper(container.matrix);
         for (int i = 0; i < 9; i++) {
             panel.child(new ItemSlot().slot(matrix, i).pos(GRID_X + i % 3 * 18, GRID_Y + i / 3 * 18));
+        }
+        if (data.isClient()) {
+            MachineFilter.attach(panel, storage);
+            PreparationMeUi.attach(panel);
         }
         return panel;
     }
@@ -115,13 +128,63 @@ final class PreparationUi implements IGuiHolder<GuiData> {
                 .onMousePressed(button -> button == 0 && storage.movePage(direction));
     }
 
-    private static ButtonWidget<?> transferButton(GuiData data, PreparationContainer container) {
+    @SideOnly(Side.CLIENT)
+    private static final class MachineFilter extends DropdownWidget<String, MachineFilter> {
+        private final PackedGrid storage;
+        private List<String> menuOptions;
+
+        static void attach(ModularPanel panel, PackedGrid storage) {
+            panel.child(new MachineFilter(storage));
+        }
+
+        private MachineFilter(PackedGrid storage) {
+            super("machine_filter", String.class);
+            this.storage = storage;
+            pos(79, 132).size(90, 15);
+            directionUp();
+            maxVerticalMenuSize(108);
+            value(new StringValue.Dynamic(() -> storage.machine, storage::selectMachine));
+            optionToWidget((id, selected) -> {
+                if (selected) {
+                    return IKey.dynamic(storage::filterCaption).asWidget().textAlign(Alignment.Center).size(90, 15);
+                }
+                String label = PackedGrid.machineLabel(id);
+                String caption = Minecraft.getMinecraft().fontRenderer.trimStringToWidth(label, 124);
+                return IKey.dynamic(() -> Objects.equals(id, storage.machine) ? "> " + caption : caption)
+                        .asWidget().textAlign(Alignment.Center).widthRel(1).height(18)
+                        .tooltip(tip -> tip.addLine(IKey.str(label)));
+            });
+            tooltipDynamic(tip -> tip.addLine(IKey.str(PackedGrid.machineLabel(storage.machine)))
+                    .addLine(IKey.lang(KEY + "filter.tooltip")));
+            tooltip().setAutoUpdate(true);
+        }
+
+        @Override
+        public void openMenu(boolean soft) {
+            if (storage.machines.size() == 1) {
+                PreparationClient.notice("select_tree");
+                return;
+            }
+            if (menuOptions != storage.machines) deleteMenu();
+            super.openMenu(soft);
+        }
+
+        @Override
+        protected Menu<?> createMenu() {
+            clearOptions();
+            menuOptions = storage.machines;
+            options(menuOptions);
+            return super.createMenu().width(148);
+        }
+    }
+
+    private static ButtonWidget<?> transferButton(GuiData data, PreparationContainer container, PackedGrid storage) {
         EntityPlayer player = data.getPlayer();
         ButtonWidget<?> button = new ButtonWidget<>().name("transfer").pos(179, 61).size(54, 16);
-        if (data.isClient()) TransferLabels.configure(button, container);
+        if (data.isClient()) TransferLabels.configure(button, container, storage);
         return button.syncHandler(new InteractionSyncHandler().setOnMousePressed(mouse -> {
             Transfer action = Transfer.of(mouse.shift, mouse.ctrl);
-            if (!mouse.isClient() && mouse.mouseButton == 0 && action != Transfer.TAKE
+            if (!mouse.isClient() && mouse.mouseButton == 0 && mouse.shift
                     && player.openContainer == container && player.isEntityAlive()
                     && container.canInteractWith(player) && container.isPlayerNotUsingContainer(player)) {
                 container.stock.transferToPlayer(player, action == Transfer.EMPTY);
@@ -132,7 +195,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
     }
 
     private enum Transfer {
-        TAKE("transfer", 0), FILL("fill", 0xFFFFD45C), EMPTY("empty", 0xFFFF6666);
+        TAKE("transfer", 0), BATCH("batch", 0), FILL("fill", 0xFFFFD45C), EMPTY("empty", 0xFFFF6666);
 
         final String translation;
         final int color;
@@ -143,14 +206,14 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         }
 
         static Transfer of(boolean shift, boolean control) {
-            if (!shift) return TAKE;
+            if (!shift) return control ? BATCH : TAKE;
             return control ? EMPTY : FILL;
         }
     }
 
     @SideOnly(Side.CLIENT)
     private static final class TransferLabels {
-        static void configure(ButtonWidget<?> button, PreparationContainer container) {
+        static void configure(ButtonWidget<?> button, PreparationContainer container, PackedGrid storage) {
             Transfer[] actions = Transfer.values();
             IKey[] labels = new IKey[actions.length];
             IKey[] tooltips = new IKey[actions.length];
@@ -161,17 +224,27 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             }
             button.overlay((context, x, y, width, height, theme) ->
                     labels[mode().ordinal()].draw(context, x, y, width, height, theme));
-            button.tooltipDynamic(tooltip -> tooltip.addLine(tooltips[mode().ordinal()]));
+            button.tooltipDynamic(tooltip -> {
+                Transfer action = mode();
+                tooltip.addLine(tooltips[action.ordinal()]);
+                if (action == Transfer.TAKE && PreparationClient.supportsBatches()) {
+                    tooltip.addLine(tooltips[Transfer.BATCH.ordinal()]);
+                } else if (action == Transfer.TAKE && Interactable.hasControlDown()) {
+                    tooltip.addLine(IKey.lang(KEY + "batch_fallback"));
+                }
+            });
             button.tooltip().setAutoUpdate(true);
             button.onMousePressed(mouse -> {
-                if (mouse != 0 || mode() != Transfer.TAKE) return false;
-                PreparationClient.takeCraftable(container);
+                if (mouse != 0 || Interactable.hasShiftDown()) return false;
+                if (storage.machines.size() == 1) PreparationClient.notice("select_tree");
+                else PreparationClient.takeCraftable(container, mode() == Transfer.BATCH);
                 return true;
             });
         }
 
         private static Transfer mode() {
-            return Transfer.of(Interactable.hasShiftDown(), Interactable.hasControlDown());
+            Transfer action = Transfer.of(Interactable.hasShiftDown(), Interactable.hasControlDown());
+            return action == Transfer.BATCH && !PreparationClient.supportsBatches() ? Transfer.TAKE : action;
         }
     }
 
@@ -214,7 +287,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         @SideOnly(Side.CLIENT)
         private PreparationReadiness.Step step(PreparationLayout.Cell material) {
             if (material == null || material.recipe == null || getSlot().getStack() == null) return null;
-            return PreparationClient.step(material.recipe);
+            return PreparationClient.step(material.recipe, grid.machine);
         }
 
         @Override
@@ -228,9 +301,9 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         PreparationMaterialTooltip materialTooltip() {
             PreparationLayout.Cell material = grid.material(cell);
             PreparationReadiness.Step step = step(material);
-            if (step == null) return null;
+            if (step == null && (material == null || material.fluid == null || getSlot().getStack() == null)) return null;
             if (materialTooltip == null) materialTooltip = new PreparationMaterialTooltip(this);
-            materialTooltip.material(step, material.variant, material.fluidUse);
+            materialTooltip.material(step, material);
             return materialTooltip;
         }
     }
@@ -246,6 +319,27 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         private Map<Integer, Map<RecipeId, Long>> fluidUses;
         private long revision = -1;
         private int page;
+        String machine;
+        private List<String> machines = Collections.singletonList(null);
+
+        @SideOnly(Side.CLIENT)
+        private String filterCaption() {
+            String label = machine == null ? I18n.format(KEY + "filter") : machineLabel(machine);
+            return Minecraft.getMinecraft().fontRenderer.trimStringToWidth(label, 76) + " ▼";
+        }
+
+        @SideOnly(Side.CLIENT)
+        private static String machineLabel(String id) {
+            return id == null ? I18n.format(KEY + "all") : RecipeMachines.title(id);
+        }
+
+        @SideOnly(Side.CLIENT)
+        private void selectMachine(String id) {
+            if (!machines.contains(id)) return;
+            machine = id;
+            revision = -1;
+            page = 0;
+        }
 
         PackedGrid(PreparationContainer container) {
             this.container = container;
@@ -280,17 +374,29 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             PreparationScreen screen = (PreparationScreen) getScreen().getScreenWrapper().getGuiScreen();
             screen.storage = this;
             List<BookmarkItem> activeIngredients = PreparationClient.recipeIngredients(stock);
-            Map<Integer, Map<RecipeId, Long>> activeFluids = PreparationClient.fluidUses();
             // Keep the same physical slots under the pointer throughout a click or shift-drag.
             boolean canRepack = !Mouse.isButtonDown(0) && !Mouse.isButtonDown(1);
-            if (pages.isEmpty() || canRepack && (revision != stock.revision || activeIngredients != ingredients
-                    || fluidUses != activeFluids)) {
+            if (pages.isEmpty() || canRepack) {
+                List<BookmarkItem> previousIngredients = ingredients;
+                if (activeIngredients != ingredients) {
+                    LinkedHashSet<String> names = new LinkedHashSet<>();
+                    names.add(null);
+                    for (BookmarkItem input : activeIngredients) {
+                        if (input.recipeId != null) names.add(input.recipeId.getHandlerName());
+                    }
+                    machines = new ArrayList<>(names);
+                    if (!machines.contains(machine)) selectMachine(null);
+                }
                 ingredients = activeIngredients;
-                fluidUses = activeFluids;
-                revision = stock.revision;
-                pages = PreparationLayout.build(stock.slots(), stock.capacity(), ingredients,
-                        PreparationClient.takenIngredients(), fluidUses);
-                page = Math.min(page, pages.size() - 1);
+                Map<Integer, Map<RecipeId, Long>> activeFluids = PreparationClient.fluidUses(machine);
+                if (pages.isEmpty() || revision != stock.revision || activeIngredients != previousIngredients
+                        || fluidUses != activeFluids) {
+                    fluidUses = activeFluids;
+                    revision = stock.revision;
+                    pages = PreparationLayout.build(stock.slots(), stock.fluids(), stock.capacity(), ingredients,
+                            PreparationClient.takenIngredients(), fluidUses, machine);
+                    page = Math.min(page, pages.size() - 1);
+                }
             }
             showPage(pages.get(page));
         }
@@ -317,6 +423,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         }
 
         ItemStack source(PreparationLayout.Cell cell) {
+            if (cell.fluid != null) return stock.fluidAmount(cell.fluid) > 0 ? cell.stack : null;
             if (cell.source < 0) return null;
             ItemStack current = stock.items.getStackInSlot(cell.source);
             return StockMoves.sameItem(cell.stack, current) ? current : null;
@@ -326,6 +433,13 @@ final class PreparationUi implements IGuiHolder<GuiData> {
         void take(int index, int mode, int button, int limit) {
             if (mode < 0 || mode == 3 || mode > 4 || !PreparationClient.available()) return;
             PreparationLayout.Cell cell = material(index);
+            if (cell != null && cell.fluid != null) {
+                boolean deposit = mode == 1 && button == 0 && container.getPlayer().inventory.getItemStack() == null;
+                if (deposit || mode == 0 && container.getPlayer().inventory.getItemStack() != null) {
+                    PreparationClient.takeFluid(container.windowId, cell.fluid, deposit);
+                }
+                return;
+            }
             ItemStack stack = cell == null ? null : source(cell);
             if (stack == null || cell.amount == 0) return;
             int amount = Math.min(limit, Math.min(stack.stackSize, cell.amount));
@@ -340,7 +454,7 @@ final class PreparationUi implements IGuiHolder<GuiData> {
             if (room <= 0) return;
             Map<Integer, List<PreparationLayout.Cell>> bySource = new LinkedHashMap<>();
             for (PreparationLayout.Cell cell : visiblePage) {
-                if (cell != null && cell.amount > 0 && StockMoves.sameItem(held, source(cell))) {
+                if (cell != null && cell.fluid == null && cell.amount > 0 && StockMoves.sameItem(held, source(cell))) {
                     bySource.computeIfAbsent(cell.source, key -> new ArrayList<>()).add(cell);
                 }
             }

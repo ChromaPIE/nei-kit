@@ -13,23 +13,49 @@ import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.RecipeHandlerRef;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.chain.RecipeChainMath;
+import cr.chromapie.neikit.preparation.Preparation;
+import cr.chromapie.neikit.preparation.PreparationClient;
 
 public final class CraftingHighlight {
     private static final Color TEAL = new Color(0x17DFBE);
     private static WeakReference<BookmarkGroup> running;
+    private static volatile RecipeHandlerRef executing;
+    private static RecipeHandlerRef selected;
 
     private CraftingHighlight() {}
 
     public static void track(RecipeChainMath math) {
         running = null;
+        executing = null;
         if (math == null) return;
+        if (Preparation.enabled) PreparationClient.resetBatches();
         for (BookmarkItem item : math.recipeResults) {
             if (item.groupId > 0) {
                 running = new WeakReference<>(ItemPanels.bookmarkPanel.getGrid().getGroup(item.groupId));
                 return;
             }
         }
+    }
+
+    public static void select(RecipeHandlerRef recipe) {
+        selected = recipe;
+    }
+
+    public static void executing(RecipeHandlerRef recipe) {
+        executing = recipe;
+    }
+
+    static RecipeHandlerRef preferred() {
+        RecipeHandlerRef task = executing;
+        if (task != null && AutoCraftingManager.processing()) return task;
+        return selected;
+    }
+
+    static RecipeId recipeId(RecipeHandlerRef ref) {
+        return ref == null ? null : RecipeId.of(ref.handler, ref.recipeIndex);
     }
 
     public static boolean active(BookmarkGroup group) {

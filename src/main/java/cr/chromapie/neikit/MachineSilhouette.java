@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.world.ChunkPosition;
 
 final class MachineSilhouette {
@@ -41,14 +42,24 @@ final class MachineSilhouette {
         return outerPaths(new Area(projection));
     }
 
+    Path2D.Double outline(AxisAlignedBB box, float[] matrix, double cameraX, double cameraY, double cameraZ) {
+        project(box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ, matrix, cameraX, cameraY, cameraZ);
+        return polygon.getBounds2D().intersects(VIEW) ? new Path2D.Double(polygon) : new Path2D.Double();
+    }
+
     private void project(Box box, float[] matrix, double cameraX, double cameraY, double cameraZ) {
+        project(box.min[0], box.min[1], box.min[2], box.max[0], box.max[1], box.max[2], matrix, cameraX, cameraY, cameraZ);
+    }
+
+    private void project(double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+            float[] matrix, double cameraX, double cameraY, double cameraZ) {
         pointCount = 0;
         polygon.reset();
         int behindNear = 0, beyondFar = 0;
         for (int i = 0; i < corners.length; i++) {
-            double x = ((i & 1) == 0 ? box.min[0] : box.max[0]) - cameraX;
-            double y = ((i & 2) == 0 ? box.min[1] : box.max[1]) - cameraY;
-            double z = ((i & 4) == 0 ? box.min[2] : box.max[2]) - cameraZ;
+            double x = ((i & 1) == 0 ? minX : maxX) - cameraX;
+            double y = ((i & 2) == 0 ? minY : maxY) - cameraY;
+            double z = ((i & 4) == 0 ? minZ : maxZ) - cameraZ;
             double[] corner = corners[i];
             corner[0] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
             corner[1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];

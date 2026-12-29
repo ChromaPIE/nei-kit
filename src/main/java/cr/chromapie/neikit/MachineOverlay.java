@@ -20,7 +20,6 @@ import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.OpenGlHelper;
-import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.Entity;
@@ -52,7 +51,7 @@ final class MachineOverlay {
     private final Vector4f point = new Vector4f();
     private final Vector4f clip = new Vector4f();
     private final MachineSilhouette silhouette = new MachineSilhouette();
-    private final Map<MachineShape, Path2D.Double> silhouettes = new WeakHashMap<>();
+    private final Map<MachineShape, CachedOutline> silhouettes = new WeakHashMap<>();
     private final float[] silhouetteMatrix = new float[16];
     private final double[] outlinePoint = new double[2];
     private double silhouetteCameraX, silhouetteCameraY, silhouetteCameraZ;
@@ -182,8 +181,15 @@ final class MachineOverlay {
     }
 
     private void renderOutlines(World world, double cameraX, double cameraY, double cameraZ, boolean workbenchReady) {
+        updateSilhouetteView(cameraX, cameraY, cameraZ);
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT
                 | GL11.GL_LINE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_TRANSFORM_BIT);
+        GL11.glMatrixMode(GL11.GL_PROJECTION);
+        GL11.glPushMatrix();
+        GL11.glLoadIdentity();
+        GL11.glMatrixMode(GL11.GL_MODELVIEW);
+        GL11.glPushMatrix();
+        GL11.glLoadIdentity();
         try {
             GL11.glDisable(GL11.GL_DEPTH_TEST);
             GL11.glDepthMask(false);
@@ -197,49 +203,12 @@ final class MachineOverlay {
             GL11.glEnable(GL11.GL_BLEND);
             OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
             GL11.glLineWidth(2.0F);
-            boolean hasMultiblocks = false;
-            for (MachineTracker.Marker marker : inRange) {
-                if (!marker.shape.members.isEmpty()) {
-                    hasMultiblocks = true;
-                    continue;
-                }
-                int color = statusColor(marker, 0, workbenchReady);
-                GL11.glColor4f(((color >> 16) & 255) / 255F, ((color >> 8) & 255) / 255F, (color & 255) / 255F, 0.9F);
-                int x = marker.pos.chunkPosX, y = marker.pos.chunkPosY, z = marker.pos.chunkPosZ;
-                Block block = world.getBlock(x, y, z);
-                block.setBlockBoundsBasedOnState(world, x, y, z);
-                AxisAlignedBB bounds = block.getSelectedBoundingBoxFromPool(world, x, y, z);
-                if (bounds != null) {
-                    RenderGlobal.drawOutlinedBoundingBox(bounds.expand(0.002, 0.002, 0.002)
-                            .getOffsetBoundingBox(-cameraX, -cameraY, -cameraZ), -1);
-                }
-            }
-            if (hasMultiblocks) {
-                renderSilhouettes(cameraX, cameraY, cameraZ, workbenchReady);
-            }
-        } finally {
-            GL11.glPopAttrib();
-        }
-    }
 
-    private void renderSilhouettes(double cameraX, double cameraY, double cameraZ, boolean workbenchReady) {
-        updateSilhouetteView(cameraX, cameraY, cameraZ);
-        GL11.glMatrixMode(GL11.GL_PROJECTION);
-        GL11.glPushMatrix();
-        GL11.glLoadIdentity();
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        GL11.glPushMatrix();
-        GL11.glLoadIdentity();
-        try {
             Tessellator tessellator = Tessellator.instance;
             tessellator.startDrawing(GL11.GL_LINES);
             for (MachineTracker.Marker marker : inRange) {
-                if (!marker.shape.members.isEmpty()) {
-                    Path2D.Double outline = silhouettes.get(marker.shape);
-                    if (outline == null) {
-                        outline = silhouette.outline(marker.shape, silhouetteMatrix, cameraX, cameraY, cameraZ);
-                        silhouettes.put(marker.shape, outline);
-                    }
+                Path2D.Double outline = outline(world, marker);
+                if (outline != null) {
                     tessellator.setColorRGBA_I(statusColor(marker, 0, workbenchReady), 230);
                     drawSilhouette(tessellator, outline);
                 }
@@ -249,7 +218,30 @@ final class MachineOverlay {
             GL11.glPopMatrix();
             GL11.glMatrixMode(GL11.GL_PROJECTION);
             GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
+    }
+
+    private Path2D.Double outline(World world, MachineTracker.Marker marker) {
+        AxisAlignedBB bounds = null;
+        if (marker.shape.members.isEmpty()) {
+            int x = marker.pos.chunkPosX, y = marker.pos.chunkPosY, z = marker.pos.chunkPosZ;
+            Block block = world.getBlock(x, y, z);
+            block.setBlockBoundsBasedOnState(world, x, y, z);
+            bounds = block.getSelectedBoundingBoxFromPool(world, x, y, z);
+            if (bounds == null) {
+                return null;
+            }
+        }
+        CachedOutline cached = silhouettes.get(marker.shape);
+        if (cached == null || !cached.matches(bounds)) {
+            Path2D.Double path = bounds == null
+                    ? silhouette.outline(marker.shape, silhouetteMatrix, silhouetteCameraX, silhouetteCameraY, silhouetteCameraZ)
+                    : silhouette.outline(bounds, silhouetteMatrix, silhouetteCameraX, silhouetteCameraY, silhouetteCameraZ);
+            cached = new CachedOutline(path, bounds);
+            silhouettes.put(marker.shape, cached);
+        }
+        return cached.path;
     }
 
     private void updateSilhouetteView(double cameraX, double cameraY, double cameraZ) {
@@ -701,6 +693,24 @@ final class MachineOverlay {
 
     private static String number(long value) {
         return value < 10000 ? Long.toString(value) : ReadableNumberConverter.INSTANCE.toWideReadableForm(value);
+    }
+
+    private static final class CachedOutline {
+        final Path2D.Double path;
+        private final AxisAlignedBB bounds;
+
+        CachedOutline(Path2D.Double path, AxisAlignedBB bounds) {
+            this.path = path;
+            this.bounds = bounds == null ? null : bounds.copy();
+        }
+
+        boolean matches(AxisAlignedBB selected) {
+            if (bounds == null || selected == null) {
+                return bounds == selected;
+            }
+            return bounds.minX == selected.minX && bounds.minY == selected.minY && bounds.minZ == selected.minZ
+                    && bounds.maxX == selected.maxX && bounds.maxY == selected.maxY && bounds.maxZ == selected.maxZ;
+        }
     }
 
     private static final class Row {

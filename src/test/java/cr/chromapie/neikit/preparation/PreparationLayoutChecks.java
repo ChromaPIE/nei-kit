@@ -5,15 +5,20 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.ShapedRecipes;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
@@ -36,15 +41,39 @@ import cr.chromapie.neikit.preparation.PreparationLayout.Cell;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Demand;
 import cr.chromapie.neikit.preparation.PreparationReadiness.MaterialStatus;
 import cr.chromapie.neikit.preparation.PreparationReadiness.Step;
+import ganymedes01.etfuturum.inventory.ContainerChestGeneric;
 
 public final class PreparationLayoutChecks {
     private static int checks;
 
     private PreparationLayoutChecks() {}
 
+    private static void checkBarrel() {
+        Container barrel = new ContainerChestGeneric();
+        check(PreparationSources.supports(barrel, "codechicken.nei.DefaultBookmarkContainerHandler"),
+                "NEI default barrel pulls route through preparation");
+        check(!PreparationSources.supports(barrel, "unknown"), "Unknown barrel handlers retain their own routing");
+        Predicate<Slot> storage = PreparationSources.storageSlots(barrel);
+        InventoryBasic contents = new InventoryBasic("barrel", false, 27);
+        check(storage != null && storage.test(new Slot(contents, 0, 0, 0)),
+                "The server can extract barrel storage slots");
+        check(!storage.test(new Slot(new InventoryPlayer(null), 0, 0, 0)),
+                "Barrel pulls never extract player slots");
+    }
+
     public static void run() {
+        checkBarrel();
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
+        ItemStack[] staged = {iron, coal};
+        check(!PreparationStock.planBatch(staged.clone(), new ItemStack[1], 64, Arrays.asList(iron, coal))
+                && staged[0] == iron && iron.stackSize == 1, "A full backpack leaves both real stacks intact");
+        check(!PreparationStock.planBatch(staged.clone(), new ItemStack[2], 64, Arrays.asList(iron, iron)),
+                "Overlapping requests cannot spend staged items twice");
+        ItemStack[] bag = new ItemStack[2];
+        check(PreparationStock.planBatch(staged, bag, 64, Arrays.asList(iron, coal))
+                && staged[0] == null && staged[1] == null && StockMoves.sameItem(bag[0], iron)
+                && StockMoves.sameItem(bag[1], coal), "A complete batch moves both inputs");
         ItemStack[] inventory = new ItemStack[37];
         Arrays.fill(inventory, 0, 36, coal);
         check(StockMoves.playerRoom(inventory, iron, 64) == 0
@@ -76,6 +105,27 @@ public final class PreparationLayoutChecks {
                 "A recipe continues across the end of the row");
         check(page[11].source == 0 && page[12].source == 1 && page[12].amount == 1 && page[12].recipe == null,
                 "Unassigned stock follows the recipe groups");
+
+        Cell[] filtered = PreparationLayout.build(stored, 27, ingredients, Collections.emptyList(),
+                Collections.emptyMap(), first.getHandlerName()).get(0);
+        check(filtered[0].amount == 4 && filtered[1].amount == 7 && filtered[11] == null,
+                "Machine filtering retains assigned shares and hides loose stock");
+
+        RecipeId press = RecipeId.of(new ItemStack(Items.minecart), "press", Arrays.asList(iron, coal));
+        List<BookmarkItem> mixed = Arrays.asList(ingredient(first, iron, 4), ingredient(press, iron, 7),
+                ingredient(press, coal, 9));
+        stored[1] = StockMoves.copyWithCount(iron, 11);
+        Cell[] pressPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "press").get(0);
+        check(press.equals(pressPage[0].recipe) && pressPage[0].source == 1 && pressPage[1].source == 2
+                && pressPage[10] == null, "Filtering before allocation exposes shared inputs to the selected machine");
+        check(pressPage[0].amount == 7 && pressPage[0].required == 7 && pressPage[0].available == 11,
+                "The selected recipe shows only its share alongside total stock");
+        Cell[] craftingPage = PreparationLayout.build(stored, 27, mixed, Collections.emptyList(),
+                Collections.emptyMap(), "crafting").get(0);
+        check(first.equals(craftingPage[0].recipe) && craftingPage[0].amount == 4
+                && craftingPage[0].available == 11 && craftingPage[1] == null,
+                "Switching machines hides inputs unique to the previous machine");
 
         stored[1] = StockMoves.copyWithCount(iron, 8);
         page = PreparationLayout.build(stored, 27, ingredients,
@@ -111,7 +161,33 @@ public final class PreparationLayoutChecks {
         checkAlternatives();
         checkSharedIntermediate();
         checkFluidContainers();
+        checkNativeFluids();
         System.out.println(checks + " preparation checks passed");
+    }
+
+    private static void checkNativeFluids() {
+        PreparationStock stock = new PreparationStock();
+        stock.expansion.setInventorySlotContents(0, new ItemStack(Blocks.chest));
+        FluidStack first = new FluidStack(FluidRegistry.WATER, 1000, new NBTTagCompound());
+        first.tag.setInteger("grade", 1);
+        FluidStack second = first.copy();
+        second.tag.setInteger("grade", 2);
+        stock.changeFluid(first, 64_001);
+        stock.changeFluid(second, 1000);
+        check(stock.used() == 3 && stock.fluidAmount(first) == 64_001 && stock.fluidAmount(second) == 1000,
+                "Native fluid capacity is rounded per registered fluid and NBT");
+        NBTTagCompound saved = new NBTTagCompound();
+        stock.saveNBTData(saved);
+        PreparationStock reloaded = new PreparationStock();
+        reloaded.loadNBTData(saved);
+        check(PreparationStock.sameFluids(stock.fluids(), reloaded.fluids()) && reloaded.used() == 3,
+                "Fluid names, quantities and NBT survive a save round trip");
+        saved.getCompoundTag("neikit.preparation").removeTag("Fluids");
+        PreparationStock older = new PreparationStock();
+        older.loadNBTData(saved);
+        check(older.fluids().isEmpty() && older.capacity() == stock.capacity(), "Old saves load with empty native fluid stock");
+        stock.changeFluid(first, -1);
+        check(stock.used() == 2, "Withdrawing the last mB frees a capacity slot");
     }
 
     private static void checkChainInventory() {
@@ -365,6 +441,19 @@ public final class PreparationLayoutChecks {
                 new ItemStack(cell, 1, 1));
         ItemStack ice = new ItemStack(Blocks.ice);
         ItemStack snow = new ItemStack(Blocks.snow);
+        RecipeId mixer = RecipeId.of(ice, "mixer", Collections.singletonList(water));
+        RecipeId washer = RecipeId.of(snow, "washer", Collections.singletonList(water));
+        ItemStack[] bucket = { new ItemStack(Items.water_bucket) };
+        List<BookmarkItem> shared = Arrays.asList(result(mixer, ice), ingredient(mixer, water, 1000),
+                result(washer, snow), ingredient(washer, water, 1000));
+        for (RecipeId recipe : Arrays.asList(mixer, washer)) {
+            Demand filtered = new Demand(shared, Collections.emptySet(), recipe.getHandlerName());
+            filtered.count(new ItemStackAmount(), Arrays.asList(bucket), MachineFluids.EMPTY, Collections.emptyList());
+            Cell cellView = PreparationLayout.build(bucket, 27, shared.subList(1, 4), Collections.emptyList(),
+                    filtered.fluidUses, recipe.getHandlerName()).get(0)[0];
+            check(cellView != null && cellView.recipe.equals(recipe) && cellView.fluidUse == 1000 && cellView.amount == 1,
+                    "Each machine filter can allocate the same physical water bucket independently");
+        }
         RecipeId first = RecipeId.of(ice, "mixer", Collections.singletonList(water));
         RecipeId second = RecipeId.of(snow, "mixer", Arrays.asList(iron, water));
         List<BookmarkItem> chain = Arrays.asList(result(first, ice), ingredient(first, water, 600),

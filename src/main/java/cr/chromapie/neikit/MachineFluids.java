@@ -44,7 +44,7 @@ public final class MachineFluids {
                 if (missing <= 0) break;
             }
             ingredients.add(input);
-            demands.add(new Demand(input, requested, Math.max(0, missing), 0));
+            demands.add(new Demand(input, requested, Math.max(0, missing), 0, 0));
         }
         if (demands.isEmpty()) return null;
         Claim best = null;

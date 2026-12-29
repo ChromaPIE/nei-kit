@@ -20,17 +20,21 @@ import net.minecraft.world.World;
 import net.minecraftforge.common.IExtendedEntityProperties;
 import net.minecraftforge.common.util.Constants.NBT;
 import net.minecraftforge.event.entity.EntityEvent;
+import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.oredict.OreDictionary;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
 final class PreparationStock implements IExtendedEntityProperties {
     private static final String KEY = "neikit.preparation";
+    private static final String ME_KEY = "MeNetwork";
     static final int CHESTS = 32;
     static final int CHEST_SIZE = 27;
     static final int PAGE_SIZE = 54;
     static final int SIZE = CHESTS * CHEST_SIZE;
+    private static final int FLUID_PER_SLOT = 64_000;
 
     final InventoryBasic expansion = new InventoryBasic("neikit.preparation.chests", false, 1) {
         @Override
@@ -65,6 +69,16 @@ final class PreparationStock implements IExtendedEntityProperties {
     private boolean resetSync = true;
     private ItemStack[] syncedSlots;
     private int storedNotice;
+    private final List<FluidStack> fluids = new ArrayList<>();
+    private boolean fluidSubscribed;
+    private List<FluidStack> sentFluids;
+    NBTTagCompound meSelection;
+    MeConnection meConnection;
+
+    private void clearMe() {
+        if (meConnection != null) meConnection.clearWatch();
+        meConnection = null;
+    }
 
     static PreparationStock of(EntityPlayer player) {
         return (PreparationStock) player.getExtendedProperties(KEY);
@@ -85,6 +99,7 @@ final class PreparationStock implements IExtendedEntityProperties {
             for (int slot = 0; slot < SIZE; slot++) {
                 if (items.getStackInSlot(slot) != null) occupied++;
             }
+            for (FluidStack fluid : fluids) occupied += fluidSlots(fluid.amount);
             countedRevision = revision;
         }
         return occupied;
@@ -94,6 +109,65 @@ final class PreparationStock implements IExtendedEntityProperties {
         ItemStack[] slots = new ItemStack[SIZE];
         for (int i = 0; i < SIZE; i++) slots[i] = items.getStackInSlot(i);
         return slots;
+    }
+
+    private static int fluidSlots(int amount) {
+        return 1 + (amount - 1) / FLUID_PER_SLOT;
+    }
+
+    List<FluidStack> fluids() {
+        return new ArrayList<>(fluids);
+    }
+
+    int fluidAmount(FluidStack fluid) {
+        for (FluidStack stored : fluids) if (stored.isFluidEqual(fluid)) return stored.amount;
+        return 0;
+    }
+
+    int fluidRoom(FluidStack fluid) {
+        int amount = fluidAmount(fluid);
+        int unused = amount == 0 ? 0 : fluidSlots(amount) * FLUID_PER_SLOT - amount;
+        return Math.max(0, capacity() - used()) * FLUID_PER_SLOT + unused;
+    }
+
+    void changeFluid(FluidStack fluid, int delta) {
+        if (delta == 0) return;
+        int index = 0;
+        while (index < fluids.size() && !fluids.get(index).isFluidEqual(fluid)) index++;
+        int total = (index == fluids.size() ? 0 : fluids.get(index).amount) + delta;
+        if (total < 0 || delta > 0 && delta > fluidRoom(fluid)) throw new IllegalArgumentException("Invalid fluid transfer");
+        if (total == 0) fluids.remove(index);
+        else if (index == fluids.size()) fluids.add(new FluidStack(fluid, total));
+        else fluids.set(index, new FluidStack(fluid, total));
+        revision++;
+    }
+
+    boolean replaceFluids(List<FluidStack> expected, List<FluidStack> replacement) {
+        if (!sameFluids(expected, fluids)) return false;
+        if (!sameFluids(fluids, replacement)) {
+            fluids.clear();
+            for (FluidStack fluid : replacement) if (fluid != null) fluids.add(fluid.copy());
+            revision++;
+        }
+        return true;
+    }
+
+    static boolean sameFluids(List<FluidStack> left, List<FluidStack> right) {
+        if (left.size() != right.size()) return false;
+        for (int i = 0; i < left.size(); i++) {
+            if (left.get(i) == null ? right.get(i) != null : !left.get(i).isFluidStackIdentical(right.get(i))) return false;
+        }
+        return true;
+    }
+
+    void subscribeFluids(EntityPlayerMP player) {
+        fluidSubscribed = true;
+        sentFluids = fluids();
+        PreparationFluidNetwork.sync(player, sentFluids);
+    }
+
+    boolean fluidSubscribed() {
+        return fluidSubscribed;
     }
 
     int room(ItemStack stack) {
@@ -127,6 +201,35 @@ final class PreparationStock implements IExtendedEntityProperties {
 
     void transferToPlayer(EntityPlayer player, boolean dropOverflow) {
         for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, dropOverflow);
+    }
+
+    boolean transferBatch(EntityPlayer player, List<ItemStack> requests) {
+        ItemStack[] inventory = player.inventory.mainInventory.clone();
+        ItemStack[] available = slots();
+        if (!planBatch(available, inventory, player.inventory.getInventoryStackLimit(), requests)) return false;
+        for (int i = 0; i < available.length; i++) {
+            if (available[i] != items.getStackInSlot(i)) items.setInventorySlotContents(i, available[i]);
+        }
+        System.arraycopy(inventory, 0, player.inventory.mainInventory, 0, inventory.length);
+        player.inventory.markDirty();
+        return true;
+    }
+
+    // Both arrays are snapshots. Replace stacks so a failed batch can be discarded intact.
+    static boolean planBatch(ItemStack[] available, ItemStack[] inventory, int limit, List<ItemStack> requests) {
+        for (ItemStack request : requests) {
+            if (request.stackSize <= 0 || !StockMoves.storeInPlayer(inventory, request, limit)) return false;
+            int remaining = request.stackSize;
+            for (int i = 0; i < available.length && remaining > 0; i++) {
+                ItemStack stack = available[i];
+                if (!StockMoves.sameItem(request, stack)) continue;
+                int count = Math.min(stack.stackSize, remaining);
+                remaining -= count;
+                available[i] = count == stack.stackSize ? null : StockMoves.copyWithCount(stack, stack.stackSize - count);
+            }
+            if (remaining != 0) return false;
+        }
+        return !requests.isEmpty();
     }
 
     void transferToPlayer(EntityPlayer player, Iterable<ItemStack> requests) {
@@ -265,6 +368,10 @@ final class PreparationStock implements IExtendedEntityProperties {
     void sync(EntityPlayerMP player) {
         if (!subscribed || sentRevision == revision) return;
         sentRevision = revision;
+        if (fluidSubscribed && (sentFluids == null || !sameFluids(sentFluids, fluids))) {
+            sentFluids = fluids();
+            PreparationFluidNetwork.sync(player, sentFluids);
+        }
         if (syncedSlots == null) syncedSlots = new ItemStack[SIZE];
         if (resetSync) Arrays.fill(syncedSlots, null);
         List<PreparationNetwork.SlotUpdate> changes = new ArrayList<>();
@@ -300,12 +407,17 @@ final class PreparationStock implements IExtendedEntityProperties {
             list.appendTag(entry);
         }
         saved.setTag("Items", list);
+        NBTTagList tanks = new NBTTagList();
+        for (FluidStack fluid : fluids) tanks.appendTag(fluid.writeToNBT(new NBTTagCompound()));
+        saved.setTag("Fluids", tanks);
+        if (meSelection != null) saved.setTag(ME_KEY, meSelection.copy());
         root.setTag(KEY, saved);
     }
 
     @Override
     public void loadNBTData(NBTTagCompound root) {
         NBTTagCompound saved = root.getCompoundTag(KEY);
+        meSelection = saved.hasKey(ME_KEY, NBT.TAG_COMPOUND) ? saved.getCompoundTag(ME_KEY) : null;
         ItemStack chest = ItemStack.loadItemStackFromNBT(saved.getCompoundTag("Chests"));
         if (isChest(chest) && chest.stackSize > 0) expansion.setInventorySlotContents(0, chest);
         NBTTagList list = saved.getTagList("Items", NBT.TAG_COMPOUND);
@@ -316,6 +428,12 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (slot >= 0 && slot < SIZE && stack != null && stack.stackSize > 0) {
                 items.setInventorySlotContents(slot, stack);
             }
+        }
+        fluids.clear();
+        NBTTagList tanks = saved.getTagList("Fluids", NBT.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(SIZE, tanks.tagCount()); i++) {
+            FluidStack fluid = FluidStack.loadFluidStackFromNBT(tanks.getCompoundTagAt(i));
+            if (fluid != null && fluid.amount > 0) changeFluid(fluid, Math.min(fluid.amount, fluidRoom(fluid)));
         }
     }
 
@@ -332,18 +450,34 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (event.entityPlayer.worldObj.isRemote) return;
             PreparationStock previous = of(event.original);
             PreparationStock replacement = of(event.entityPlayer);
-            NBTTagCompound saved = new NBTTagCompound();
-            previous.saveNBTData(saved);
-            replacement.loadNBTData(saved);
-            replacement.subscribed = previous.subscribed;
+            if (replacement != previous) {
+                NBTTagCompound saved = new NBTTagCompound();
+                previous.saveNBTData(saved);
+                replacement.loadNBTData(saved);
+                replacement.subscribed = previous.subscribed;
+                replacement.fluidSubscribed = previous.fluidSubscribed;
+            }
+            if (previous.meConnection != null) {
+                MeConnection connection = previous.meConnection;
+                previous.clearMe();
+                MeConnection.of(replacement).resume(connection);
+            }
+        }
+
+        @SubscribeEvent
+        public void logout(PlayerLoggedOutEvent event) {
+            PreparationStock stock = of(event.player);
+            if (stock != null) stock.clearMe();
         }
 
         @SubscribeEvent
         public void tick(TickEvent.PlayerTickEvent event) {
             if (event.phase == TickEvent.Phase.END && event.player instanceof EntityPlayerMP) {
-                PreparationStock stock = of(event.player);
-                stock.sync((EntityPlayerMP) event.player);
-                stock.notifyPlayer((EntityPlayerMP) event.player);
+                EntityPlayerMP player = (EntityPlayerMP) event.player;
+                PreparationStock stock = of(player);
+                stock.sync(player);
+                if (stock.meConnection != null) stock.meConnection.tick(player);
+                stock.notifyPlayer(player);
             }
         }
     }
