@@ -1,7 +1,6 @@
 package cr.chromapie.neikit;
 
 import java.util.ArrayList;
-import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -50,12 +49,17 @@ public final class MeContinuation {
     static void tree(BookmarkGrid grid, int groupId, BookmarkGroup group, long revision) {
         Job previous = active;
         if (previous != null && previous.grid == grid && previous.group == group
-                && previous.groupId == groupId && previous.revision == revision && Settings.autoRefill) return;
+                && previous.groupId == groupId && previous.revision == revision) return;
         if (previous != null) {
             active = null;
             previous.cancel();
         }
-        if (Preparation.enabled && Settings.autoRefill && group != null) active = new Job(grid, groupId, group, revision);
+        if (Preparation.enabled && group != null) active = new Job(grid, groupId, group, revision);
+    }
+
+    static void reopen(BookmarkGrid grid, int groupId) {
+        Job job = active;
+        if (job != null && job.grid == grid && job.groupId == groupId) job.reopen();
     }
 
     public static void disconnected() {
@@ -75,14 +79,7 @@ public final class MeContinuation {
 
     public static void connectionChanged() {
         Job job = active;
-        if (job == null) return;
-        String network = PreparationClient.meNetwork();
-        if (!network.isEmpty() && !job.network.isEmpty() && !job.network.equals(network)) {
-            active = new Job(job.grid, job.groupId, job.group, job.revision);
-            job.cancel();
-            job = active;
-        }
-        job.connectionChanged(network);
+        if (job != null) job.connectionChanged(PreparationClient.meNetwork());
     }
 
     public static void stockChanged() {
@@ -90,9 +87,9 @@ public final class MeContinuation {
         if (job != null) job.stockChanged();
     }
 
-    static void machineStockChanged() {
+    static void localStockChanged() {
         Job job = active;
-        if (job != null) job.machineStockChanged();
+        if (job != null) job.localStockChanged();
     }
 
     public static void preparingTask(RecipeChainMath math) {
@@ -142,7 +139,7 @@ public final class MeContinuation {
 
     public static void scanningStock() {
         Task task = WORKER.get();
-        if (task != null) task.scannedStock = PreparationClient.stockVersion();
+        if (task != null) task.scannedStock = task.job.inventoryVersion;
     }
 
     public static boolean resume(GuiContainer gui) {
@@ -152,42 +149,35 @@ public final class MeContinuation {
         Progress progress = job.progress;
         long scanned = task.scannedStock;
         long deadline = job.fastUntil;
-        if (progress.done.isEmpty() || now() >= deadline && scanned == PreparationClient.stockVersion()) return false;
+        if (progress.done.isEmpty()) return false;
+        if (scanned != job.inventoryVersion) return running(gui, task);
+        if (!job.connected() || now() >= deadline) return false;
 
         Map<RecipeId, Delivery> deliveries = new LinkedHashMap<>();
         refillNeeds(job.plan, null, progress, deliveries, job.delivered());
-        long version = PreparationClient.stockVersion();
-        List<RecipeId> pending = new ArrayList<>();
+        boolean pending = false;
         for (Map.Entry<RecipeId, Delivery> entry : deliveries.entrySet()) {
             RecipeId recipe = entry.getKey();
             if (task.remaining(recipe) == 0) continue;
             Delivery delivery = entry.getValue();
-            if (TransferOverlay.canUseDelivery(gui, recipe, Collections.emptyList(), Collections.emptyList())) {
-                if (PreparationClient.stockVersion() != scanned) return running(gui, task);
-            } else if (now() < deadline && (!delivery.items.isEmpty() || !delivery.fluids.isEmpty())
+            if ((!delivery.items.isEmpty() || !delivery.fluids.isEmpty())
+                    && !TransferOverlay.canUseDelivery(gui, recipe, Collections.emptyList(), Collections.emptyList())
                     && TransferOverlay.canUseDelivery(gui, recipe, delivery.items, delivery.fluids)) {
-                pending.add(recipe);
+                pending = true;
+                break;
             }
         }
-        if (pending.isEmpty()) return false;
+        if (!pending) return false;
 
-        while (now() < deadline && running(gui, task)) {
-            long latest = PreparationClient.stockVersion();
-            if (latest != version) {
-                for (RecipeId recipe : pending) {
-                    if (TransferOverlay.canUseDelivery(gui, recipe, Collections.emptyList(), Collections.emptyList())) {
-                        return running(gui, task);
-                    }
-                }
-                version = latest;
-            }
-            if (!job.awaitStock(version, deadline)) break;
+        while (now() < deadline && running(gui, task) && job.connected()) {
+            if (scanned != job.inventoryVersion) return running(gui, task);
+            if (!job.awaitStock(scanned, deadline)) break;
         }
         return false;
     }
 
     private static boolean running(GuiContainer gui, Task task) {
-        return tracking(task) && task.job.connected() && gui.mc.currentScreen == gui && AutoCraftingManager.processing()
+        return tracking(task) && gui.mc.currentScreen == gui && AutoCraftingManager.processing()
                 && !Thread.currentThread().isInterrupted();
     }
 
@@ -202,9 +192,9 @@ public final class MeContinuation {
                 PreparationClient.stockVersion(), now());
     }
 
-    public static void reply(int tree, int sequence, String status, boolean pending, BitSet confirmed, int[] moved) {
+    public static void reply(int tree, int sequence, String status, boolean pending, int[] moved) {
         Job job = active;
-        if (job != null && job.id == tree) job.reply(sequence, status, pending, confirmed, moved, now());
+        if (job != null && job.id == tree) job.reply(sequence, status, pending, moved, now());
     }
 
     public static String status() {
@@ -279,17 +269,11 @@ public final class MeContinuation {
     static final class Progress {
         static final Progress EMPTY = new Progress(Collections.emptyMap(), Collections.emptyMap());
         final Map<RecipeId, Long> done;
-        final Set<RecipeId> confirmed;
         private final Map<RecipeId, Long> targets;
 
         Progress(Map<RecipeId, Long> done, Map<RecipeId, Long> targets) {
-            this(done, targets, Collections.emptySet());
-        }
-
-        Progress(Map<RecipeId, Long> done, Map<RecipeId, Long> targets, Set<RecipeId> confirmed) {
             this.done = new HashMap<>(done);
             this.targets = new HashMap<>(targets);
-            this.confirmed = new HashSet<>(confirmed);
         }
 
         long remaining(RecipeId recipe) {
@@ -308,26 +292,23 @@ public final class MeContinuation {
         final Map<RecipeId, Long> done = new HashMap<>();
         private final Set<Integer> receipts = new HashSet<>();
         private final Map<Integer, Processing> processing = new HashMap<>();
-        private final Set<RecipeId> confirmed = new HashSet<>();
-        private final Map<RecipeId, Observation> observations = new LinkedHashMap<>();
-        private final Map<RecipeId, Observation> confirmedOutputs = new LinkedHashMap<>();
         private final Map<SupplyKey, Long> delivered = new HashMap<>();
         private final Poll refill = new Poll();
-        private final Poll observe = new Poll();
         volatile Progress progress = Progress.EMPTY;
         private volatile Plan plan = Plan.NO_TREE;
         private volatile long fastUntil;
+        private volatile long inventoryVersion;
         private volatile String network = "";
         private volatile long order;
         private int sequence;
         private GuiScreen screen;
         private long stockVersion;
+        private boolean refillEnabled;
         private List<Need> needs = Collections.emptyList();
         private List<Need> sentNeeds = Collections.emptyList();
         private List<String> pending = Collections.emptyList();
         private long missingItems;
         private long missingFluids;
-        private Map<Integer, Observation> checking = Collections.emptyMap();
 
         Job(BookmarkGrid grid, int groupId, BookmarkGroup group, long revision) {
             this.grid = grid;
@@ -339,35 +320,33 @@ public final class MeContinuation {
         }
 
         boolean matches(RecipeChainMath math) {
-            return autoRefillEnabled() && PreparationClient.supportsMe()
-                    && (grid == null || ItemPanels.bookmarkPanel != null && ItemPanels.bookmarkPanel.getGrid() == grid)
+            return (grid == null || ItemPanels.bookmarkPanel != null && ItemPanels.bookmarkPanel.getGrid() == grid)
                     && math.recipeResults.stream().anyMatch(result -> result.groupId == groupId);
         }
 
         boolean connected() {
-            return !network.isEmpty() && network.equals(PreparationClient.meNetwork())
+            return autoRefillEnabled() && PreparationClient.supportsMe()
+                    && !network.isEmpty() && network.equals(PreparationClient.meNetwork())
                     && PreparationClient.meStatus().isEmpty() && !PreparationClient.meLinking();
         }
 
         synchronized void connectionChanged(String selected) {
-            if (network.isEmpty()) network = selected;
-            if (selected.isEmpty()) {
+            if (!network.equals(selected)) {
+                network = selected;
                 resetRequests();
-                fastUntil = 0;
-                return;
             }
             refill.retryNow();
-            observe.retryNow();
             notifyAll();
         }
 
         synchronized void stockChanged() {
             refill.wake();
-            observe.wake();
         }
 
-        synchronized void machineStockChanged() {
+        synchronized void localStockChanged() {
+            inventoryVersion++;
             refill.wake();
+            notifyAll();
         }
 
         synchronized void cancel() {
@@ -377,9 +356,7 @@ public final class MeContinuation {
 
         private void resetRequests() {
             refill.clear();
-            observe.clear();
             sentNeeds = Collections.emptyList();
-            checking = Collections.emptyMap();
             notifyAll();
         }
 
@@ -389,21 +366,7 @@ public final class MeContinuation {
 
         synchronized long start(Map<RecipeId, Long> limits) {
             if (id != 0 && this != active) return order;
-            if (!done.isEmpty() && processing.isEmpty() && orderComplete()) {
-                // Starting a new order also retires receipts from the previous execution.
-                order++;
-                cancel();
-                targets.clear();
-                done.clear();
-                receipts.clear();
-                confirmed.clear();
-                confirmedOutputs.clear();
-                observations.clear();
-                delivered.clear();
-                fastUntil = 0;
-                updateNeeds(Collections.emptyList());
-                plan = Plan.NO_TREE;
-            }
+            if (orderComplete()) reopen();
             if (targets.isEmpty()) {
                 if (plan.state == Plan.State.ACTIVE) {
                     for (Plan.Step step : plan.steps) if (step.recipe != null) targets.put(step.recipe, step.crafts);
@@ -419,9 +382,21 @@ public final class MeContinuation {
         }
 
         private boolean orderComplete() {
-            return targets.keySet().stream().noneMatch(recipe -> progress.remaining(recipe) > 0)
-                    || plan == Plan.COMPLETE || plan.state == Plan.State.ACTIVE && plan.blocked.isEmpty()
-                            && plan.steps.stream().noneMatch(step -> step.crafts > 0 || step.status == Plan.Status.GATHER);
+            return plan == Plan.COMPLETE || targets.keySet().stream().noneMatch(recipe -> progress.remaining(recipe) > 0);
+        }
+
+        synchronized void reopen() {
+            if (done.isEmpty() || !processing.isEmpty()) return;
+            order++;
+            cancel();
+            targets.clear();
+            done.clear();
+            receipts.clear();
+            delivered.clear();
+            fastUntil = 0;
+            updateNeeds(Collections.emptyList());
+            plan = Plan.NO_TREE;
+            publishProgress();
         }
 
         synchronized int reserve(Task task, RecipeId recipe, int request, int crafts) {
@@ -442,8 +417,10 @@ public final class MeContinuation {
         }
 
         synchronized void record(Task task, RecipeId recipe, int request, int crafts) {
-            release(task, request);
-            if (task.order != order || id != 0 && this != active || crafts <= 0 || !receipts.add(request)) return;
+            if (task.order != order || id != 0 && this != active) return;
+            Processing reserved = processing.remove(request);
+            if (reserved == null || !recipe.equals(reserved.recipe) || crafts <= 0 || !receipts.add(request)) return;
+            crafts = Math.min(crafts, reserved.crafts);
             task.done.merge(recipe, (long) crafts, Long::sum);
             record(recipe, crafts);
         }
@@ -460,8 +437,8 @@ public final class MeContinuation {
         }
 
         private void publishProgress() {
-            if (!targets.equals(progress.targets) || !done.equals(progress.done) || !confirmed.equals(progress.confirmed)) {
-                progress = new Progress(done, targets, confirmed);
+            if (!targets.equals(progress.targets) || !done.equals(progress.done)) {
+                progress = new Progress(done, targets);
             }
         }
 
@@ -469,8 +446,8 @@ public final class MeContinuation {
             return new HashMap<>(delivered);
         }
 
-        synchronized boolean awaitStock(long version, long deadline) {
-            if (PreparationClient.stockVersion() != version) return true;
+        synchronized boolean awaitStock(long scanned, long deadline) {
+            if (inventoryVersion != scanned) return true;
             try {
                 // The window and NEI worker can be canceled without changing stock.
                 wait(Math.max(1, Math.min(100, deadline - now())));
@@ -485,8 +462,7 @@ public final class MeContinuation {
                 long version, long time) {
             if (version != stockVersion) {
                 stockVersion = version;
-                notifyAll();
-                refill.wake();
+                localStockChanged();
             }
             if (current != screen) {
                 screen = current;
@@ -494,121 +470,60 @@ public final class MeContinuation {
             }
             if (plan != next) {
                 plan = next;
-                updateObservations(next);
                 refill.wake();
             }
+            boolean enabled = autoRefillEnabled() && PreparationClient.supportsMe();
+            if (refillEnabled != enabled) {
+                refillEnabled = enabled;
+                refill.wake();
+            }
+            if (plan.state != Plan.State.ACTIVE && !needs.isEmpty()) updateNeeds(Collections.emptyList());
             if (done.isEmpty()) return;
             if (refill.due(time)) {
-                updateNeeds(refillNeeds(plan, machines, progress, null, delivered));
+                updateNeeds(refillEnabled ? refillNeeds(plan, machines, progress, null, delivered) : Collections.emptyList());
                 if (connected() && !needs.isEmpty()) {
                     List<MeRefill> requests = new ArrayList<>();
                     for (Need need : needs) requests.add(need.request);
-                    if (send(refill, requests, time)) sentNeeds = needs;
-                } else refill.defer(time, 0, true);
-            }
-            if (connected() && observe.due(time) && !observations.isEmpty()) checkOutputs(time);
-            if (connected() && refill.sent == 0 && observe.sent == 0
-                    && (needs.isEmpty() && refill.watching || observations.isEmpty() && observe.watching)) {
-                cancel();
-            }
-        }
-
-        private void updateObservations(Plan next) {
-            Map<RecipeId, Observation> pending = new LinkedHashMap<>();
-            addObservations(next.steps, pending);
-            addObservations(next.blocked, pending);
-            if (!observations.equals(pending)) {
-                observations.clear();
-                observations.putAll(pending);
-                observe.wake();
-            }
-        }
-
-        private void addObservations(List<Plan.Step> steps, Map<RecipeId, Observation> pending) {
-            for (Plan.Step step : steps) {
-                if (step.status != Plan.Status.OUTPUT_UNCONFIRMED || step.outputShortfall <= 0
-                        || confirmed.contains(step.recipe)) continue;
-                Plan.Product product = step.items.get(0);
-                FluidStack fluid = product.fluid ? StackInfo.getFluid(product.icon) : null;
-                int amount = (int) Math.min(Integer.MAX_VALUE, step.outputShortfall);
-                MeRefill need = MeRefill.observe(product.icon, fluid, amount);
-                Observation target = observations.get(step.recipe);
-                if (target == null || target.amount != amount || !target.need.sameOutput(need)) {
-                    target = new Observation(step.recipe, amount, need);
-                }
-                pending.put(step.recipe, target);
-            }
-        }
-
-        private void checkOutputs(long time) {
-            List<MeRefill> requests = new ArrayList<>();
-            // Final products with the same identity share the observed stock.
-            for (Observation previous : confirmedOutputs.values()) {
-                if (observations.values().stream().anyMatch(pending -> previous.need.sameOutput(pending.need))) {
-                    requests.add(previous.need);
+                    send(requests, time);
+                } else {
+                    if (needs.isEmpty() && refill.watching) cancel();
+                    refill.defer(time, 0, true);
                 }
             }
-            Map<Integer, Observation> targets = new HashMap<>();
-            for (Observation pending : observations.values()) {
-                targets.put(requests.size(), pending);
-                requests.add(pending.need);
-            }
-            if (send(observe, requests, time)) checking = targets;
         }
 
-        private boolean send(Poll poll, List<MeRefill> requests, long time) {
+        private void send(List<MeRefill> requests, long time) {
             if (!PreparationClient.refillMe(id, ++sequence, requests)) {
-                poll.error = "request_too_large";
-                poll.defer(time, 0, true);
-                return false;
+                refill.error = "request_too_large";
+                refill.defer(time, 0, true);
+                return;
             }
-            poll.sent = sequence;
-            poll.timeout = time + REPLY_MS;
-            poll.dirty = false;
-            return true;
+            sentNeeds = needs;
+            refill.sent = sequence;
+            refill.timeout = time + REPLY_MS;
+            refill.dirty = false;
         }
 
-        synchronized void reply(int received, String status, boolean watching, BitSet observed,
-                int[] moved, long time) {
-            if (received == 0 || network.isEmpty() || !network.equals(PreparationClient.meNetwork())) return;
-            if (received == refill.sent) {
-                boolean deliveredStock = false;
-                for (int i = 0; i < Math.min(moved.length, sentNeeds.size()); i++) {
-                    if (moved[i] <= 0) continue;
-                    sentNeeds.get(i).settle(moved[i], delivered);
-                    deliveredStock = true;
-                }
-                sentNeeds = Collections.emptyList();
-                stockVersion = PreparationClient.stockVersion();
-                notifyAll();
-                refill.watching = watching || !status.isEmpty();
-                refill.finish(status, time, fastUntil);
-                if (deliveredStock) refill.wake();
-            } else if (received == observe.sent) {
-                boolean changed = false;
-                for (Map.Entry<Integer, Observation> entry : checking.entrySet()) {
-                    Observation target = entry.getValue();
-                    if (observations.get(target.recipe) == target && observed.get(entry.getKey())) {
-                        confirmedOutputs.put(target.recipe, target);
-                        observations.remove(target.recipe);
-                        changed |= confirmed.add(target.recipe);
-                    }
-                }
-                if (changed) publishProgress();
-                observe.watching = watching || !status.isEmpty();
-                observe.finish(status, time, 0);
-                checking = Collections.emptyMap();
+        synchronized void reply(int received, String status, boolean watching, int[] moved, long time) {
+            if (received == 0 || received != refill.sent) return;
+            boolean deliveredStock = false;
+            for (int i = 0; i < Math.min(moved.length, sentNeeds.size()); i++) {
+                if (moved[i] <= 0) continue;
+                sentNeeds.get(i).settle(moved[i], delivered);
+                deliveredStock = true;
             }
+            sentNeeds = Collections.emptyList();
+            refill.watching = watching || !status.isEmpty();
+            refill.finish(status, time, fastUntil);
+            if (deliveredStock) refill.wake();
         }
 
         synchronized String status() {
-            if (needs.isEmpty() && observations.isEmpty()) return "";
+            if (!refillEnabled || needs.isEmpty()) return "";
             String state = PreparationClient.meStatus();
             if (!state.isEmpty()) return state;
             if (PreparationClient.meNetwork().isEmpty()) return "me.unbound";
-            if (!needs.isEmpty() && !refill.error.isEmpty()) return refill.error;
-            if (!observations.isEmpty() && !observe.error.isEmpty()) return observe.error;
-            return needs.isEmpty() ? "me_confirming" : "me_waiting";
+            return refill.error.isEmpty() ? "me_waiting" : refill.error;
         }
 
         private void updateNeeds(List<Need> next) {
@@ -693,18 +608,6 @@ public final class MeContinuation {
             sent = 0;
             watching = false;
             retryNow();
-        }
-    }
-
-    private static final class Observation {
-        final RecipeId recipe;
-        final int amount;
-        final MeRefill need;
-
-        Observation(RecipeId recipe, int amount, MeRefill need) {
-            this.recipe = recipe;
-            this.amount = amount;
-            this.need = need;
         }
     }
 

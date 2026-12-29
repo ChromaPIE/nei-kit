@@ -14,6 +14,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
 
 import appeng.api.config.SecurityPermissions;
+import appeng.api.networking.IGrid;
 import appeng.api.networking.security.BaseActionSource;
 import appeng.api.networking.storage.IBaseMonitor;
 import appeng.api.storage.IMEMonitor;
@@ -27,20 +28,47 @@ final class MeConnection {
     static final int MAX_CHOICES = 8;
     private static final int STATUS_INTERVAL = 20;
 
+    private final PreparationStock stock;
     private final Map<String, AeAccess.Link> known = new LinkedHashMap<>();
     private final Watch<IAEItemStack> items = new Watch<>();
     private final Watch<IAEFluidStack> fluids = new Watch<>();
+    private MeNetworkIdentity saved;
     private AeAccess.Link selected;
     private AeAccess.Link manualReturn;
+    private Container lastWindow;
+    private boolean started;
     private String lastStatus = "";
     private int lastTree;
     private int lastSequence;
+    private int lastDeposit;
 
-    private MeConnection() {}
+    private MeConnection(PreparationStock stock) {
+        this.stock = stock;
+        saved = MeNetworkIdentity.load(stock.meSelection);
+    }
 
     static MeConnection of(PreparationStock stock) {
-        if (stock.meConnection == null) stock.meConnection = new MeConnection();
+        if (stock.meConnection == null) stock.meConnection = new MeConnection(stock);
         return stock.meConnection;
+    }
+
+    void start(EntityPlayerMP player) {
+        if (started) return;
+        started = true;
+        if (player.isEntityAlive()) restore();
+    }
+
+    boolean started() {
+        return started;
+    }
+
+    void resume(MeConnection previous) {
+        started = previous.started;
+        lastTree = previous.lastTree;
+        lastSequence = previous.lastSequence;
+        lastDeposit = previous.lastDeposit;
+        known.putAll(previous.known);
+        lastStatus = null;
     }
 
     String bind(EntityPlayerMP player, int window) {
@@ -54,36 +82,60 @@ final class MeConnection {
 
     private String bind(AeAccess.Open opening) {
         if (opening.access == null) return opening.failure;
-        if (opening.access.link == null) return "me_terminal";
-        choose(opening.access.link);
-        return "";
+        AeAccess.Link link = opening.access.link;
+        return link == null ? "me_terminal" : choose(link);
     }
 
     String select(EntityPlayerMP player, String id) {
         AeAccess.Link link = known.get(id);
         if (link == null) return "me_network";
-        String failure = link.status(player);
-        if (failure.isEmpty()) choose(link);
-        return failure;
+        String failure = link.selectionStatus(player);
+        return failure.isEmpty() ? choose(link) : failure;
     }
 
-    private void choose(AeAccess.Link link) {
+    private String choose(AeAccess.Link link) {
+        IGrid grid = link.grid();
+        MeNetworkIdentity identity = MeNetworkIdentity.capture(grid);
+        if (identity == null) return "me_network";
+        String failure = identity.status(grid);
+        if (!failure.isEmpty()) return failure;
         if (!id().equals(link.id())) clearWatch();
+        saved = identity;
+        stock.meSelection = identity.save();
         selected = link;
         manualReturn = null;
+        remember(link);
+        return "";
+    }
+
+    private void remember(AeAccess.Link link) {
         known.remove(link.id());
         known.put(link.id(), link);
         if (known.size() > MAX_CHOICES) known.remove(known.keySet().iterator().next());
     }
 
-    void unbind() {
+    private void restore() {
+        if (saved == null || selected != null && saved.matches(selected.grid())) return;
+        if (selected != null) clearWatch();
+        IGrid grid = saved.resolve();
+        if (grid == null) return;
+        if (selected != null) known.remove(selected.id());
+        selected = new AeAccess.Link(grid);
+        remember(selected);
+    }
+
+    void unbind(EntityPlayerMP player) {
         clearWatch();
+        saved = null;
+        stock.meSelection = null;
         selected = null;
         manualReturn = null;
+        lastWindow = player.openContainer;
     }
 
     String id() {
-        return selected == null ? "" : selected.id();
+        if (selected != null) return selected.id();
+        return saved == null ? "" : saved.id();
     }
 
     List<String> choices() {
@@ -91,11 +143,21 @@ final class MeConnection {
     }
 
     String refreshStatus(EntityPlayerMP player) {
-        lastStatus = selected == null ? "" : selected.status(player);
+        if (started && player.isEntityAlive()) restore();
+        lastStatus = saved == null ? "" : status(player);
         return lastStatus;
     }
 
-    // Keep the cursor through cancellation and network switches so old receipts cannot be replayed.
+    private String status(EntityPlayerMP player) {
+        String failure = selectionStatus();
+        return failure.isEmpty() ? selected.status(player) : failure;
+    }
+
+    private String selectionStatus() {
+        return selected == null ? "me_network" : saved.status(selected.grid());
+    }
+
+    // Keep request cursors through cancellation and network switches so old requests cannot be replayed.
     boolean accept(int tree, int sequence) {
         if (tree < lastTree || tree == lastTree && sequence <= lastSequence) return false;
         if (tree != lastTree) clearWatch();
@@ -104,19 +166,35 @@ final class MeConnection {
         return true;
     }
 
+    boolean acceptDeposit(int request) {
+        if (request <= lastDeposit) return false;
+        lastDeposit = request;
+        return true;
+    }
+
     AeAccess.Open open(EntityPlayerMP player) {
-        return selected == null ? new AeAccess.Open("me_network") : selected.open(player, SecurityPermissions.EXTRACT);
+        return open(player, SecurityPermissions.EXTRACT);
+    }
+
+    AeAccess.Open openForInsert(EntityPlayerMP player) {
+        return open(player, SecurityPermissions.INJECT);
+    }
+
+    private AeAccess.Open open(EntityPlayerMP player, SecurityPermissions permission) {
+        String failure = selectionStatus();
+        return failure.isEmpty() ? selected.open(player, permission) : new AeAccess.Open(failure);
     }
 
     void rememberTerminal(AeAccess.Link link) {
-        if (selected == null) manualReturn = link;
+        if (saved == null) manualReturn = link;
     }
 
     AeAccess.Link returnLink() {
-        return selected == null ? manualReturn : selected;
+        if (saved == null) return manualReturn;
+        return selectionStatus().isEmpty() ? selected : null;
     }
 
-    void watch(List<MeRefill> needs, boolean observe) {
+    void watch(List<MeRefill> needs) {
         Set<IAEItemStack> itemVariants = new HashSet<>();
         Set<IAEFluidStack> fluidVariants = new HashSet<>();
         for (MeRefill need : needs) {
@@ -129,8 +207,8 @@ final class MeConnection {
                 if (variant != null) fluidVariants.add(variant);
             }
         }
-        items.watch(itemVariants, observe);
-        fluids.watch(fluidVariants, observe);
+        items.watch(itemVariants);
+        fluids.watch(fluidVariants);
     }
 
     void clearWatch() {
@@ -139,11 +217,25 @@ final class MeConnection {
     }
 
     void tick(EntityPlayerMP player) {
-        if (selected == null || !items.dirty && !fluids.dirty && player.ticksExisted % STATUS_INTERVAL != 0) return;
+        if (!started || !player.isEntityAlive()) return;
+        Container open = player.openContainer;
+        boolean newWindow = open != lastWindow;
+        lastWindow = open;
+        if (saved == null) {
+            if (newWindow && bind(AeAccess.opened(player, open)).isEmpty()) {
+                MeRefillNetwork.autoLinked(player, this);
+            }
+            return;
+        }
+
+        boolean periodic = lastStatus == null || player.ticksExisted % STATUS_INTERVAL == 0;
+        if (!periodic && !items.dirty && !fluids.dirty) return;
+        String before = id();
+        if (periodic) restore();
         boolean watching = items.active() || fluids.active();
         AeAccess.Open opening = watching ? open(player) : null;
-        String status = watching ? opening.failure : selected.status(player);
-        if (!lastStatus.equals(status)) {
+        String status = watching ? opening.failure : status(player);
+        if (!status.equals(lastStatus) || !id().equals(before)) {
             lastStatus = status;
             MeRefillNetwork.sendState(player, this, 0, "", status);
         }
@@ -155,19 +247,17 @@ final class MeConnection {
     }
 
     private static final class Watch<T extends IAEStack<T>> implements IMEMonitorHandlerReceiver<T> {
-        private Set<T> refill = Collections.emptySet();
-        private Set<T> observe = Collections.emptySet();
+        private Set<T> watched = Collections.emptySet();
         private IMEMonitor<T> monitor;
         private boolean dirty;
 
         boolean active() {
-            return !refill.isEmpty() || !observe.isEmpty();
+            return !watched.isEmpty();
         }
 
-        void watch(Set<T> variants, boolean observing) {
-            Set<T> previous = observing ? observe : refill;
-            if (observing) observe = variants;
-            else refill = variants;
+        void watch(Set<T> variants) {
+            Set<T> previous = watched;
+            watched = variants;
             if (!active()) {
                 connect(null);
                 dirty = false;
@@ -175,8 +265,7 @@ final class MeConnection {
         }
 
         void clear() {
-            refill = Collections.emptySet();
-            observe = Collections.emptySet();
+            watched = Collections.emptySet();
             connect(null);
             dirty = false;
         }
@@ -204,7 +293,7 @@ final class MeConnection {
         public void postChange(IBaseMonitor<T> sender, Iterable<T> changes, BaseActionSource source) {
             if (sender != monitor || dirty) return;
             for (T change : changes) {
-                if (refill.contains(change) || observe.contains(change)) {
+                if (watched.contains(change)) {
                     dirty = true;
                     return;
                 }

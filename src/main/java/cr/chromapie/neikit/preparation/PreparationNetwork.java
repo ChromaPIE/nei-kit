@@ -38,7 +38,6 @@ public final class PreparationNetwork {
         CHANNEL.toClient(new TakeResult());
         BATCH_CHANNEL.toServer(new Batch());
         BATCH_CHANNEL.toClient(new BatchResult());
-        BATCH_CHANNEL.toServer(new SortInventory());
     }
 
     static boolean send(IPacket packet) {
@@ -84,7 +83,7 @@ public final class PreparationNetwork {
         }
     }
 
-    static boolean sendBatchAction(IPacket packet) {
+    static boolean sendBatch(Batch packet) {
         return send(BATCH_CHANNEL, packet);
     }
 
@@ -157,53 +156,6 @@ public final class PreparationNetwork {
         @SideOnly(Side.CLIENT)
         public IPacket executeClient(NetHandlerPlayClient handler) {
             PreparationClient.batchResult(handler, requestId, moved);
-            return null;
-        }
-    }
-
-    public static final class SortInventory implements IPacket {
-        private int window;
-        private final int[] order = new int[27];
-        private final ItemStack[] expected = new ItemStack[27];
-
-        public SortInventory() {}
-
-        SortInventory(int window, List<Integer> indices, ItemStack[] inventory) {
-            this.window = window;
-            for (int i = 0; i < order.length; i++) {
-                order[i] = indices.get(i);
-                expected[i] = inventory[i + 9];
-            }
-        }
-
-        @Override
-        public void encode(PacketBuffer buf) throws IOException {
-            buf.writeByte(window);
-            for (int i = 0; i < order.length; i++) {
-                buf.writeByte(order[i]);
-                buf.writeItemStackToBuffer(expected[i]);
-            }
-        }
-
-        @Override
-        public void decode(PacketBuffer buf) throws IOException {
-            window = buf.readUnsignedByte();
-            for (int i = 0; i < order.length; i++) {
-                order[i] = buf.readUnsignedByte();
-                expected[i] = buf.readItemStackFromBuffer();
-            }
-        }
-
-        @Override
-        public IPacket executeServer(NetHandlerPlayServer handler) {
-            EntityPlayerMP player = handler.playerEntity;
-            Container container = player.openContainer;
-            if (container.windowId != window || !player.isEntityAlive() || player.inventory.getItemStack() != null
-                    || !container.canInteractWith(player) || !container.isPlayerNotUsingContainer(player)) return null;
-            if (StockMoves.reorder(player.inventory.mainInventory, order, expected)) {
-                player.inventory.markDirty();
-                container.detectAndSendChanges();
-            }
             return null;
         }
     }

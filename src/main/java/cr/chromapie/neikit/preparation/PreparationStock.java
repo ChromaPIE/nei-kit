@@ -29,6 +29,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 
 final class PreparationStock implements IExtendedEntityProperties {
     private static final String KEY = "neikit.preparation";
+    private static final String ME_KEY = "MeNetwork";
     static final int CHESTS = 32;
     static final int CHEST_SIZE = 27;
     static final int PAGE_SIZE = 54;
@@ -71,6 +72,7 @@ final class PreparationStock implements IExtendedEntityProperties {
     private final List<FluidStack> fluids = new ArrayList<>();
     private boolean fluidSubscribed;
     private List<FluidStack> sentFluids;
+    NBTTagCompound meSelection;
     MeConnection meConnection;
 
     private void clearMe() {
@@ -408,12 +410,14 @@ final class PreparationStock implements IExtendedEntityProperties {
         NBTTagList tanks = new NBTTagList();
         for (FluidStack fluid : fluids) tanks.appendTag(fluid.writeToNBT(new NBTTagCompound()));
         saved.setTag("Fluids", tanks);
+        if (meSelection != null) saved.setTag(ME_KEY, meSelection.copy());
         root.setTag(KEY, saved);
     }
 
     @Override
     public void loadNBTData(NBTTagCompound root) {
         NBTTagCompound saved = root.getCompoundTag(KEY);
+        meSelection = saved.hasKey(ME_KEY, NBT.TAG_COMPOUND) ? saved.getCompoundTag(ME_KEY) : null;
         ItemStack chest = ItemStack.loadItemStackFromNBT(saved.getCompoundTag("Chests"));
         if (isChest(chest) && chest.stackSize > 0) expansion.setInventorySlotContents(0, chest);
         NBTTagList list = saved.getTagList("Items", NBT.TAG_COMPOUND);
@@ -446,13 +450,18 @@ final class PreparationStock implements IExtendedEntityProperties {
             if (event.entityPlayer.worldObj.isRemote) return;
             PreparationStock previous = of(event.original);
             PreparationStock replacement = of(event.entityPlayer);
-            replacement.meConnection = previous.meConnection;
-            previous.clearMe();
-            NBTTagCompound saved = new NBTTagCompound();
-            previous.saveNBTData(saved);
-            replacement.loadNBTData(saved);
-            replacement.subscribed = previous.subscribed;
-            replacement.fluidSubscribed = previous.fluidSubscribed;
+            if (replacement != previous) {
+                NBTTagCompound saved = new NBTTagCompound();
+                previous.saveNBTData(saved);
+                replacement.loadNBTData(saved);
+                replacement.subscribed = previous.subscribed;
+                replacement.fluidSubscribed = previous.fluidSubscribed;
+            }
+            if (previous.meConnection != null) {
+                MeConnection connection = previous.meConnection;
+                previous.clearMe();
+                MeConnection.of(replacement).resume(connection);
+            }
         }
 
         @SubscribeEvent

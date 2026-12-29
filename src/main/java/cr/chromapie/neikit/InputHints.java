@@ -20,7 +20,6 @@ import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.I18n;
-import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.Container;
@@ -32,19 +31,16 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkPosition;
 import net.minecraftforge.fluids.IFluidHandler;
 
-import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import codechicken.lib.gui.GuiDraw;
 import codechicken.nei.api.IGuiContainerOverlay;
 import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.guihook.IContainerDrawHandler;
-import codechicken.nei.guihook.IContainerInputHandler;
 import codechicken.nei.recipe.AutoCraftingManager;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.StackInfo;
-import cpw.mods.fml.client.registry.ClientRegistry;
 import cr.chromapie.neikit.InputAllocation.Hint;
 import cr.chromapie.neikit.MachineSnapshot.Port;
 import cr.chromapie.neikit.preparation.Preparation;
@@ -52,7 +48,7 @@ import cr.chromapie.neikit.preparation.PreparationClient;
 import cr.chromapie.neikit.transfer.TransferNetwork;
 import cr.chromapie.neikit.transfer.TransferOverlay;
 
-public final class InputHints implements IContainerDrawHandler, IContainerInputHandler {
+public final class InputHints implements IContainerDrawHandler {
     static final InputHints INSTANCE = new InputHints();
     private static final int EDGE = 17;
     private static final int PERIMETER = 4 * EDGE;
@@ -75,56 +71,9 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     private boolean tracking;
     private GuiContainer inventoryScreen;
     private Plan inventoryPlan;
-    private KeyBinding sortKey;
-
-    void registerSortKey() {
-        sortKey = new KeyBinding("neikit.preparation.sort", Keyboard.KEY_NONE, "key.categories.neikit");
-        ClientRegistry.registerKeyBinding(sortKey);
-        GuiContainerManager.addInputHandler(this);
-    }
 
     boolean enabled() {
-        return Settings.inputHints || Settings.recipePreview || sortKey != null && sortKey.getKeyCode() != Keyboard.KEY_NONE;
-    }
-
-    @Override
-    public boolean keyTyped(GuiContainer gui, char key, int code) {
-        return code > 0 && code == sortKey.getKeyCode() && !Keyboard.isRepeatEvent() && sort(gui);
-    }
-
-    @Override
-    public boolean mouseClicked(GuiContainer gui, int x, int y, int button) {
-        return button >= 0 && sortKey.getKeyCode() < 0 && button - 100 == sortKey.getKeyCode() && sort(gui);
-    }
-
-    private boolean sort(GuiContainer gui) {
-        if (screen == null || gui != screen || gui.mc.currentScreen != gui || window == null
-                || window.candidates.isEmpty() || AutoCraftingManager.processing() || !PreparationClient.supportsBatches()
-                || gui.mc.thePlayer == null || gui.mc.thePlayer.openContainer != window.container
-                || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
-        PreparationClient.sortInventory(screen, order(gui.mc.thePlayer.inventory.mainInventory, window.candidates));
-        return true;
-    }
-
-    static List<Integer> order(ItemStack[] inventory, List<Plan.Step> steps) {
-        List<Integer> indices = new ArrayList<>();
-        for (int i = 0; i < 27; i++) indices.add(i);
-        List<List<ItemStack>> inputs = new ArrayList<>();
-        for (Plan.Step step : steps) inputs.addAll(step.sortInputs);
-        int[] ranks = new int[27];
-        for (int i = 0; i < ranks.length; i++) {
-            ItemStack stack = inventory[i + 9];
-            ranks[i] = stack == null ? inputs.size() + 1 : inputs.size();
-            if (stack == null) continue;
-            for (int j = 0; j < inputs.size(); j++) {
-                if (inputs.get(j).stream().anyMatch(item -> StackInfo.equalItemAndNBT(item, stack, true))) {
-                    ranks[i] = j;
-                    break;
-                }
-            }
-        }
-        indices.sort(Comparator.comparingInt(i -> ranks[i]));
-        return indices;
+        return Settings.inputHints || Settings.recipePreview;
     }
 
     void closeScreen() {
@@ -152,7 +101,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     public static boolean manualFocusAvailable(GuiContainer gui) {
         if (gui instanceof IGuiContainerOverlay) gui = ((IGuiContainerOverlay) gui).getFirstScreen();
         Window current = INSTANCE.window;
-        return (Settings.inputHints || Settings.recipePreview) && INSTANCE.tracking && current != null
+        return INSTANCE.enabled() && INSTANCE.tracking && current != null
                 && gui != null && gui == INSTANCE.screen && current.container == gui.inventorySlots
                 && !current.matching.isEmpty();
     }
@@ -185,7 +134,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         }
         if (window != null && window.tile != null && window.tile.isInvalid()) window = null;
         boolean changed = probe.watch(mc, window != null && window.watch ? window.container : null);
-        if (changed) MeContinuation.machineStockChanged();
+        if (changed) MeContinuation.localStockChanged();
         if (NeiKit.machineTransfer) TransferOverlay.watch(transfer && window != null ? gui : null,
                 window == null ? null : window.tile, probe.inputs, catalog, changed);
         if (window == null || !hints) return plan;
@@ -246,7 +195,7 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         final List<ItemStack> virtualMolds;
         private Map<ItemStack, List<Hint>> highlighted = Collections.emptyMap();
         private final Map<ChunkPosition, List<Plan.Step>> matching = new LinkedHashMap<>();
-        private List<Plan.Step> candidates = Collections.emptyList();
+        private Plan.Step manualTarget;
         private final BitSet seenPlayer = new BitSet();
         private final BitSet seenMachine = new BitSet();
         private Slot[] slots = new Slot[0];
@@ -286,9 +235,10 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
                 }
                 prioritize();
             }
-            Plan.Step target = candidates.isEmpty() ? null : candidates.get(0);
+            Plan.Step target = manualTarget;
             boolean manual = Settings.inputHints && gui.mc.currentScreen == gui && !AutoCraftingManager.processing() && target != null
-                    && (target.batchCrafts > 0 || selected != null && selected.getOverlayHandler(gui) == null);
+                    && (target.batchCrafts > 0 || selected != null && target.recipe.equals(CraftingHighlight.recipeId(selected))
+                            && selected.getOverlayHandler(gui) == null);
             RecipeId next = manual ? target.recipe : null;
             changed |= !Objects.equals(manualRecipe, next);
             manualRecipe = next;
@@ -320,10 +270,12 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
         }
 
         private void prioritize() {
-            candidates = matching.values().stream().flatMap(List::stream).distinct().collect(Collectors.toList());
-            RecipeId selected = CraftingHighlight.recipeId(preferred);
+            List<Plan.Step> candidates = matching.values().stream().flatMap(List::stream).distinct()
+                    .collect(Collectors.toList());
+            RecipeId selected = plan.unfinishedSelection(CraftingHighlight.recipeId(preferred));
             if (selected != null) candidates.removeIf(step -> !selected.equals(step.recipe));
             else candidates.sort(Comparator.comparing(step -> step.batchCrafts <= 0));
+            manualTarget = candidates.isEmpty() ? null : candidates.get(0);
             display = selected != null || Settings.recipePreview || candidates.stream().anyMatch(step -> step.batchCrafts > 0)
                     ? plan.forMachine(candidates, selected) : plan;
         }
@@ -503,12 +455,5 @@ public final class InputHints implements IContainerDrawHandler, IContainerInputH
     @Override public void postRenderObjects(GuiContainer gui, int x, int y) {
         if (Preparation.enabled && gui == Minecraft.getMinecraft().currentScreen) PreparationClient.drawNotice(gui);
     }
-    @Override public void onKeyTyped(GuiContainer gui, char key, int code) {}
-    @Override public boolean lastKeyTyped(GuiContainer gui, char key, int code) { return false; }
-    @Override public void onMouseClicked(GuiContainer gui, int x, int y, int button) {}
-    @Override public void onMouseUp(GuiContainer gui, int x, int y, int button) {}
-    @Override public boolean mouseScrolled(GuiContainer gui, int x, int y, int delta) { return false; }
-    @Override public void onMouseScrolled(GuiContainer gui, int x, int y, int delta) {}
-    @Override public void onMouseDragged(GuiContainer gui, int x, int y, int button, long time) {}
     @Override public void renderSlotUnderlay(GuiContainer gui, Slot slot) {}
 }

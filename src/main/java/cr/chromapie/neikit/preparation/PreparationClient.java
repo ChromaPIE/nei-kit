@@ -3,7 +3,6 @@ package cr.chromapie.neikit.preparation;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -81,6 +80,7 @@ public final class PreparationClient {
     private static List<FluidStack> incomingFluids;
     private static NetworkManager subscribed;
     private static NetworkManager subscribedFluids;
+    private static volatile NetworkManager subscribedMe;
     private static PreparationButton button;
     private static Supplier<PullPriority> priority;
     private static final PreparationReadiness READINESS = new PreparationReadiness();
@@ -140,7 +140,7 @@ public final class PreparationClient {
     }
 
     public static boolean supportsMe() {
-        return available() && meRemote == remote;
+        return available() && meRemote == remote && subscribedMe == remote;
     }
 
     public static String meNetwork() {
@@ -176,6 +176,14 @@ public final class PreparationClient {
         return requestSelection(MeRefillNetwork.Action.STATUS, 0, "", false);
     }
 
+    public static boolean depositMe() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (meLinking() || meNetwork.isEmpty() || !(mc.currentScreen instanceof PreparationScreen)) return false;
+        PreparationScreen screen = (PreparationScreen) mc.currentScreen;
+        return mc.thePlayer != null && mc.thePlayer.openContainer == screen.inventorySlots
+                && requestSelection(MeRefillNetwork.Action.DEPOSIT, screen.inventorySlots.windowId, meNetwork, false);
+    }
+
     public static boolean meCommand(String action) {
         switch (action) {
             case "bind": return requestSelection(MeRefillNetwork.Action.BIND, 0, "", true);
@@ -204,30 +212,26 @@ public final class PreparationClient {
             meNetworks = Collections.unmodifiableList(state.choices);
             if (response) {
                 pendingSelection = 0;
-                reportMeResult(state.error);
+                reportMeResult(state.message);
             }
             if (changed || response) MeContinuation.connectionChanged();
         });
     }
 
-    private static void reportMeResult(String error) {
+    private static void reportMeResult(String message) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer == null) return;
-        if (!error.isEmpty()) {
-            if (!reportSelection && mc.currentScreen instanceof PreparationScreen) notice(error);
-            else mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + error));
+        if (!message.isEmpty()) {
+            if (!reportSelection && mc.currentScreen instanceof PreparationScreen) notice(message);
+            else mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + message));
         } else if (reportSelection) {
             if (meNetwork.isEmpty()) mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation.me.unbound"));
             else {
                 String key = meStatus.isEmpty() ? "neikit.command.me.connected" : "neikit.preparation." + meStatus;
-                mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.command.me.status", shortId(meNetwork),
-                        new ChatComponentTranslation(key)));
+                mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.command.me.status",
+                        MeRefillNetwork.shortId(meNetwork), new ChatComponentTranslation(key)));
             }
         }
-    }
-
-    static String shortId(String id) {
-        return id.substring(0, Math.min(8, id.length()));
     }
 
     static void meChanged(NetHandlerPlayClient handler) {
@@ -244,10 +248,9 @@ public final class PreparationClient {
         return supportsMe() && !meLinking() && MeRefillNetwork.refill(tree, sequence, meNetwork, needs);
     }
 
-    static void meReply(NetHandlerPlayClient handler, int tree, int sequence, String status, boolean pending,
-            BitSet confirmed, int[] moved) {
+    static void meReply(NetHandlerPlayClient handler, int tree, int sequence, String status, boolean pending, int[] moved) {
         Minecraft.getMinecraft().func_152344_a(() -> {
-            if (connected(handler)) MeContinuation.reply(tree, sequence, status, pending, confirmed, moved);
+            if (connected(handler)) MeContinuation.reply(tree, sequence, status, pending, moved);
         });
     }
 
@@ -479,17 +482,11 @@ public final class PreparationClient {
         return gui;
     }
 
-    public static void sortInventory(GuiContainer gui, List<Integer> order) {
-        if (!supportsBatches() || gui.mc.thePlayer.inventory.getItemStack() != null) return;
-        if (!PreparationNetwork.sendBatchAction(new PreparationNetwork.SortInventory(gui.inventorySlots.windowId, order,
-                gui.mc.thePlayer.inventory.mainInventory))) oversizedRequest(gui.mc);
-    }
-
     public static boolean pullBatch(GuiContainer gui, Batch batch) {
         if (!supportsBatches() || gui.mc.thePlayer.inventory.getItemStack() != null || pendingBatch != null) return false;
         pendingBatch = batch;
         batchDeadline = Minecraft.getSystemTime() + 10000;
-        if (!PreparationNetwork.sendBatchAction(new PreparationNetwork.Batch(gui.inventorySlots.windowId, ++batchId,
+        if (!PreparationNetwork.sendBatch(new PreparationNetwork.Batch(gui.inventorySlots.windowId, ++batchId,
                 batch.materials.values()))) {
             pendingBatch = null;
             oversizedRequest(gui.mc);
@@ -614,6 +611,11 @@ public final class PreparationClient {
                 notice("timeout");
             }
             if (subscribed != connection) resetConnection(connection);
+            if (connection == null || meRemote != connection) {
+                subscribedMe = null;
+            } else if (subscribedMe != connection && MeRefillNetwork.select(MeRefillNetwork.Action.HELLO, ++selectionId, 0, "")) {
+                subscribedMe = connection;
+            }
             if (meLinking() && Minecraft.getSystemTime() >= selectionDeadline) {
                 pendingSelection = 0;
                 reportMeResult("me_timeout");

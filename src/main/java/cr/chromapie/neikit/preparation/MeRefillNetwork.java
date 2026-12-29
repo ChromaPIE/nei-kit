@@ -2,14 +2,15 @@ package cr.chromapie.neikit.preparation;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.Container;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.PacketBuffer;
+import net.minecraft.util.ChatComponentTranslation;
 
 import com.gtnewhorizon.gtnhlib.network.base.IPacket;
 import com.gtnewhorizon.gtnhlib.network.base.NetworkChannel;
@@ -18,11 +19,11 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 public final class MeRefillNetwork {
-    static final String NAME = "neikit:me2";
+    static final String NAME = "neikit:me4";
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
     private static final int MAX_NEEDS = 96;
 
-    enum Action { LINK, BIND, SELECT, UNBIND, STATUS }
+    enum Action { HELLO, LINK, BIND, SELECT, UNBIND, STATUS, DEPOSIT }
 
     private MeRefillNetwork() {}
 
@@ -43,10 +44,19 @@ public final class MeRefillNetwork {
         return PreparationNetwork.send(CHANNEL, selection);
     }
 
-    static void sendState(EntityPlayerMP player, MeConnection connection, int request, String error, String status) {
+    static String shortId(String id) {
+        return id.substring(0, Math.min(8, id.length()));
+    }
+
+    static void autoLinked(EntityPlayerMP player, MeConnection connection) {
+        sendState(player, connection, 0, "", connection.refreshStatus(player));
+        player.addChatMessage(new ChatComponentTranslation("neikit.preparation.me_auto_linked", shortId(connection.id())));
+    }
+
+    static void sendState(EntityPlayerMP player, MeConnection connection, int request, String message, String status) {
         State state = new State();
         state.request = request;
-        state.error = error;
+        state.message = message;
         state.status = status;
         state.network = connection.id();
         state.choices = connection.choices();
@@ -66,8 +76,8 @@ public final class MeRefillNetwork {
         @Override
         public void encode(PacketBuffer buf) throws IOException {
             buf.writeByte(action.ordinal()).writeInt(request);
-            if (action == Action.LINK) buf.writeByte(window);
-            if (action == Action.SELECT) buf.writeStringToBuffer(network);
+            if (action == Action.LINK || action == Action.DEPOSIT) buf.writeByte(window);
+            if (action == Action.SELECT || action == Action.DEPOSIT) buf.writeStringToBuffer(network);
         }
 
         @Override
@@ -76,35 +86,60 @@ public final class MeRefillNetwork {
             request = buf.readInt();
             if (id >= Action.values().length || request <= 0) throw new IOException("Invalid ME selection");
             action = Action.values()[id];
-            if (action == Action.LINK) window = buf.readUnsignedByte();
-            if (action == Action.SELECT) network = buf.readStringFromBuffer(36);
+            if (action == Action.LINK || action == Action.DEPOSIT) window = buf.readUnsignedByte();
+            if (action == Action.SELECT || action == Action.DEPOSIT) {
+                network = buf.readStringFromBuffer(36);
+                if (network.isEmpty()) throw new IOException("Missing ME network");
+            }
         }
 
         @Override
         public IPacket executeServer(NetHandlerPlayServer handler) {
             EntityPlayerMP player = handler.playerEntity;
             PreparationStock stock = PreparationStock.of(player);
-            if (!player.isEntityAlive() || !stock.subscribed()) return null;
             MeConnection connection = MeConnection.of(stock);
-            String error = "";
-            switch (action) {
-                case LINK: error = connection.bind(player, window); break;
-                case BIND:
-                    error = connection.bindTarget(player);
-                    if ("me_range".equals(error) || "me_terminal".equals(error)) error = "me_target";
-                    break;
-                case SELECT: error = connection.select(player, network); break;
-                case UNBIND: connection.unbind(); break;
-                case STATUS: break;
+            if (action != Action.HELLO && (!player.isEntityAlive() || !stock.subscribed() || !connection.started())) {
+                return null;
             }
-            sendState(player, connection, request, error, connection.refreshStatus(player));
+            String message = "";
+            switch (action) {
+                case HELLO:
+                    if (!stock.subscribed()) stock.subscribe(player);
+                    connection.start(player);
+                    break;
+                case LINK: message = connection.bind(player, window); break;
+                case BIND:
+                    message = connection.bindTarget(player);
+                    if ("me_range".equals(message) || "me_terminal".equals(message)) message = "me_target";
+                    break;
+                case SELECT: message = connection.select(player, network); break;
+                case UNBIND: connection.unbind(player); break;
+                case STATUS: break;
+                case DEPOSIT:
+                    if (!connection.acceptDeposit(request)) return null;
+                    message = deposit(player, stock, connection);
+                    break;
+            }
+            sendState(player, connection, request, message, connection.refreshStatus(player));
             return null;
+        }
+
+        private String deposit(EntityPlayerMP player, PreparationStock stock, MeConnection connection) {
+            Container open = player.openContainer;
+            if (!(open instanceof PreparationContainer) || open.windowId != window
+                    || ((PreparationContainer) open).stock != stock || !open.canInteractWith(player)
+                    || !open.isPlayerNotUsingContainer(player)) return "me_deposit_window";
+            if (!network.equals(connection.id())) return "me_network";
+            String message = MeDeposit.move(player, stock, connection);
+            stock.sync(player);
+            open.detectAndSendChanges();
+            return message;
         }
     }
 
     public static final class State implements IPacket {
         int request;
-        String error;
+        String message;
         String status;
         String network;
         List<String> choices;
@@ -112,7 +147,7 @@ public final class MeRefillNetwork {
         @Override
         public void encode(PacketBuffer buf) throws IOException {
             buf.writeInt(request);
-            buf.writeStringToBuffer(error);
+            buf.writeStringToBuffer(message);
             buf.writeStringToBuffer(status);
             buf.writeStringToBuffer(network);
             buf.writeByte(choices.size());
@@ -122,7 +157,7 @@ public final class MeRefillNetwork {
         @Override
         public void decode(PacketBuffer buf) throws IOException {
             request = buf.readInt();
-            error = buf.readStringFromBuffer(32);
+            message = buf.readStringFromBuffer(32);
             status = buf.readStringFromBuffer(32);
             network = buf.readStringFromBuffer(36);
             int count = buf.readUnsignedByte();
@@ -198,9 +233,7 @@ public final class MeRefillNetwork {
             }
             needs = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
-                MeRefill need = MeRefill.read(buf);
-                if (i > 0 && needs.get(0).observing() != need.observing()) throw new IOException("Mixed ME actions");
-                needs.add(need);
+                needs.add(MeRefill.read(buf));
             }
         }
 
@@ -219,6 +252,7 @@ public final class MeRefillNetwork {
         Reply handle(EntityPlayerMP player, PreparationStock stock) {
             if (!player.isEntityAlive() || !stock.subscribed()) return null;
             MeConnection connection = MeConnection.of(stock);
+            if (!connection.started()) return null;
             if (!needs.isEmpty() && !network.equals(connection.id())) return reply("me_network", null);
             if (!connection.accept(tree, sequence)) return null;
             if (needs.isEmpty()) {
@@ -228,7 +262,7 @@ public final class MeRefillNetwork {
             AeAccess.Open opening = connection.open(player);
             if (opening.access == null) return reply(opening.failure, null);
             MeRefill.Result result = MeRefill.refill(player, stock, opening.access, needs);
-            connection.watch(result.pending, needs.get(0).observing());
+            connection.watch(result.pending);
             return reply(result.full ? "me_full" : "", result);
         }
 
@@ -239,7 +273,6 @@ public final class MeRefillNetwork {
             reply.status = status;
             if (result != null) {
                 reply.pending = !result.pending.isEmpty();
-                reply.confirmed = result.confirmed;
                 reply.moved = result.moved;
             }
             return reply;
@@ -251,16 +284,13 @@ public final class MeRefillNetwork {
         private int sequence;
         private String status;
         private boolean pending;
-        private BitSet confirmed = new BitSet();
         private int[] moved = new int[0];
 
         @Override
         public void encode(PacketBuffer buf) throws IOException {
             buf.writeInt(tree).writeInt(sequence);
             buf.writeStringToBuffer(status);
-            byte[] bits = confirmed.toByteArray();
-            buf.writeBoolean(pending).writeByte(bits.length).writeBytes(bits);
-            buf.writeByte(moved.length);
+            buf.writeBoolean(pending).writeByte(moved.length);
             for (int count : moved) buf.writeVarIntToBuffer(count);
         }
 
@@ -270,11 +300,6 @@ public final class MeRefillNetwork {
             sequence = buf.readInt();
             status = buf.readStringFromBuffer(32);
             pending = buf.readBoolean();
-            int size = buf.readUnsignedByte();
-            if (size > (MAX_NEEDS + 7) / 8) throw new IOException("Invalid ME confirmations");
-            byte[] bits = new byte[size];
-            buf.readBytes(bits);
-            confirmed = BitSet.valueOf(bits);
             int count = buf.readUnsignedByte();
             if (count > MAX_NEEDS) throw new IOException("Invalid ME delivery count");
             moved = new int[count];
@@ -287,7 +312,7 @@ public final class MeRefillNetwork {
         @Override
         @SideOnly(Side.CLIENT)
         public IPacket executeClient(NetHandlerPlayClient handler) {
-            PreparationClient.meReply(handler, tree, sequence, status, pending, confirmed, moved);
+            PreparationClient.meReply(handler, tree, sequence, status, pending, moved);
             return null;
         }
     }

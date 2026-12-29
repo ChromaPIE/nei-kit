@@ -49,7 +49,7 @@ public final class Plan {
     }
 
     enum Status {
-        GATHER, READY, STAGED, WAITING, ME_PENDING, PROCESSED, OUTPUT_UNCONFIRMED, OUTPUT_CONFIRMED;
+        GATHER, READY, STAGED, WAITING, PROCESSED;
 
         boolean ready() {
             return this == READY || this == STAGED;
@@ -89,6 +89,7 @@ public final class Plan {
     }
 
     Plan forMachine(List<Step> matching, RecipeId selected) {
+        selected = unfinishedSelection(selected);
         Step focus = null;
         for (Step step : matching) {
             if (step.recipe == null) continue;
@@ -111,12 +112,19 @@ public final class Plan {
         return new Plan(steps, blocked, workbenchReady, display, focus.recipe);
     }
 
+    RecipeId unfinishedSelection(RecipeId selected) {
+        if (selected == null) return null;
+        for (Step step : steps) {
+            if (selected.equals(step.recipe) && step.status == Status.PROCESSED) return null;
+        }
+        return selected;
+    }
+
     static final class Step {
         final Status status;
         final long crafts;
         final long batchCrafts;
         final long processedCrafts;
-        final transient long outputShortfall;
         final transient RecipeId recipe;
         final transient String handlerId;
         final String handler;
@@ -125,7 +133,6 @@ public final class Plan {
         private final transient List<ItemStack> inputIcons;
         final transient List<MachineReadiness.Demand> machineDemands;
         final transient List<MachineReadiness.OrderedInput> orderedInputs;
-        final transient List<List<ItemStack>> sortInputs;
         final transient int recipeColor;
         final List<Product> items;
 
@@ -139,17 +146,16 @@ public final class Plan {
                 List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
                 RecipeId recipe, int recipeColor, long batchCrafts) {
             this(status, crafts, handlerId, handler, circuits, reusableItems, items, machineDemands, orderedInputs,
-                    recipe, recipeColor, batchCrafts, 0, 0);
+                    recipe, recipeColor, batchCrafts, 0);
         }
 
         Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
                 List<ItemStack> reusableItems, List<Product> items,
                 List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
-                RecipeId recipe, int recipeColor, long batchCrafts, long processedCrafts, long outputShortfall) {
+                RecipeId recipe, int recipeColor, long batchCrafts, long processedCrafts) {
             this.recipe = recipe;
             this.batchCrafts = batchCrafts;
             this.processedCrafts = processedCrafts;
-            this.outputShortfall = outputShortfall;
             this.status = status;
             this.crafts = crafts;
             this.handlerId = handlerId;
@@ -168,11 +174,6 @@ public final class Plan {
             this.items = Collections.unmodifiableList(items);
             this.machineDemands = Collections.unmodifiableList(machineDemands);
             this.orderedInputs = Collections.unmodifiableList(orderedInputs);
-            this.sortInputs = orderedInputs.isEmpty()
-                    ? machineDemands.stream().map(input -> input.items).filter(itemsList -> !itemsList.isEmpty())
-                            .collect(Collectors.toList())
-                    : orderedInputs.stream().filter(input -> input.item != null).map(input -> input.alternatives)
-                            .collect(Collectors.toList());
             this.recipeColor = recipeColor;
         }
 

@@ -63,7 +63,6 @@ public final class PreparationLayoutChecks {
 
     public static void run() {
         checkBarrel();
-        checkReorder();
         ItemStack iron = new ItemStack(Items.iron_ingot);
         ItemStack coal = new ItemStack(Items.coal);
         ItemStack[] staged = {iron, coal};
@@ -189,23 +188,6 @@ public final class PreparationLayoutChecks {
         check(older.fluids().isEmpty() && older.capacity() == stock.capacity(), "Old saves load with empty native fluid stock");
         stock.changeFluid(first, -1);
         check(stock.used() == 2, "Withdrawing the last mB frees a capacity slot");
-    }
-
-    private static void checkReorder() {
-        ItemStack[] bag = new ItemStack[37];
-        ItemStack iron = new ItemStack(Items.iron_ingot);
-        ItemStack coal = new ItemStack(Items.coal);
-        bag[0] = bag[35] = iron;
-        bag[9] = bag[36] = coal;
-        int[] order = new int[27];
-        for (int i = 0; i < order.length; i++) order[i] = 26 - i;
-        ItemStack[] expected = Arrays.copyOfRange(bag, 9, 36);
-        check(StockMoves.reorder(bag, order, expected) && bag[9] == iron && bag[35] == coal
-                && bag[0] == iron && bag[36] == coal, "Sorting is confined to the 27 backpack slots");
-        check(!StockMoves.reorder(bag, order, expected) && bag[9] == iron, "Stale sort requests are rejected");
-        order[26] = order[0];
-        check(!StockMoves.reorder(bag, order, Arrays.copyOfRange(bag, 9, 36)) && bag[9] == iron,
-                "Duplicate sort indices leave the backpack intact");
     }
 
     private static void checkChainInventory() {

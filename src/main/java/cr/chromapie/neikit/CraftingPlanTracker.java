@@ -134,6 +134,7 @@ final class CraftingPlanTracker {
             if (cursor != null) snapshot.add(cursor);
             changed = !snapshot.equals(inventory);
             inventory = snapshot;
+            if (changed) MeContinuation.localStockChanged();
         }
         Batch latest = Preparation.enabled ? PreparationClient.extractedRecipe() : null;
         if (latest != null && !latest.hasMaterials(inventory) && !loaded.test(latest)) {

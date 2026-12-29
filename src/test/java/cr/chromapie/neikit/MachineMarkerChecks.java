@@ -125,7 +125,6 @@ public final class MachineMarkerChecks {
         checkCraftingCompletion();
         checkCraftableMaterialPull();
         checkRecipeBatches();
-        checkInventoryOrder();
         checkFluidPull();
         checkStagedReadiness();
         checkUnlinkedCraftCount();
@@ -273,7 +272,10 @@ public final class MachineMarkerChecks {
             MeContinuation.release(task, 1);
             check(MeContinuation.reserve(task, recipe, 1, 1) == 1,
                     "A failed send releases the reservation for the same recipe");
-            MeContinuation.recorded(task, recipe, 1, 1);
+            MeContinuation.recorded(task, recipe, 1, 0);
+            check(MeContinuation.remaining(recipe, 1) == 1 && MeContinuation.reserve(task, recipe, 2, 1) == 1,
+                    "A failed machine run releases the reservation without crediting a craft");
+            MeContinuation.recorded(task, recipe, 2, 1);
             stock = ItemStackAmount.of(Collections.singletonList(material));
             iterator = new RecipeChainIterator(math, Collections.emptyList());
             iterator.updateInventory(stock);
@@ -301,8 +303,10 @@ public final class MachineMarkerChecks {
         addPullRecipe(chain, "item.iron_ingot.name", new ItemStack(Items.iron_ingot), 1, new ItemStack(Items.redstone));
         addPullRecipe(chain, "item.gold_ingot.name", product, 1, intermediate);
         addPullRecipe(chain, "item.gold_ingot.name", new ItemStack(Items.stick), 1, new ItemStack(Items.emerald));
+        addPullRecipe(chain, "item.gold_ingot.name", new ItemStack(Items.brick), 1, new ItemStack(Items.coal));
         RecipeId producer = chain.get(0).recipeId;
         RecipeId consumer = chain.get(2).recipeId;
+        RecipeId independent = chain.get(4).recipeId;
         ItemStackAmount staged = new ItemStackAmount();
         staged.add(intermediate, 2L);
         RecipeChainMath math = RecipeChainMath.of(chain, Collections.emptySet());
@@ -338,9 +342,8 @@ public final class MachineMarkerChecks {
             Plan plan = solver.calculate(empty, staged, Collections.emptyList(), null, job.progress);
             Plan.Step upstream = plan.steps.stream().filter(step -> producer.equals(step.recipe)).findFirst().get();
             Plan.Step downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
-            check(upstream.crafts == 0 && upstream.processedCrafts == 4
-                            && upstream.status == (received == 4 ? Plan.Status.PROCESSED : Plan.Status.ME_PENDING),
-                    "Keep the first step processed while the ME output arrives in two parts");
+            check(upstream.crafts == 0 && upstream.processedCrafts == 4 && upstream.status == Plan.Status.PROCESSED,
+                    "A completed producer stays processed while its output is in transit");
             check(downstream.crafts == 1 && downstream.machineDemands.get(0).requested == 6
                             && downstream.machineDemands.get(0).shortfall == 4 - received
                             && downstream.status == (received == 4 ? Plan.Status.STAGED : Plan.Status.WAITING),
@@ -348,20 +351,26 @@ public final class MachineMarkerChecks {
             if (received < 4) staged.add(intermediate, 2L);
         }
         job.record(consumer, 2, 1);
-        Plan plan = solver.calculate(empty, empty, Collections.emptyList(), null, job.progress);
+        ItemStackAmount outsideMe = ItemStackAmount.of(Collections.singletonList(new ItemStack(Items.emerald)));
+        Plan plan = solver.calculate(outsideMe, empty, Collections.emptyList(), null, job.progress);
         Plan.Step downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
-        check(downstream.status == Plan.Status.OUTPUT_UNCONFIRMED && downstream.outputShortfall == 1,
-                "Processing the final step leaves its output unconfirmed until stock is observed");
-        MeContinuation.Progress observed = new MeContinuation.Progress(job.done, job.targets, Collections.singleton(consumer));
-        plan = solver.calculate(empty, empty, Collections.emptyList(), null, observed);
-        downstream = plan.steps.stream().filter(step -> consumer.equals(step.recipe)).findFirst().get();
-        check(downstream.status == Plan.Status.OUTPUT_CONFIRMED && downstream.crafts == 0,
-                "The final ME receipt confirms the result without adding it to local stock");
-
-        job.record(chain.get(4).recipeId, 3, 1);
+        check(downstream.status == Plan.Status.PROCESSED && downstream.crafts == 0
+                        && MeContinuation.refills(plan, Collections.emptyMap(), job.progress, null).isEmpty(),
+                "A final processing receipt needs no stock or ME request");
+        Plan.Step next = plan.steps.stream().filter(step -> independent.equals(step.recipe)).findFirst().get();
+        check(next.status == Plan.Status.READY && next.crafts == 1
+                        && independent.equals(plan.forMachine(Collections.singletonList(next), consumer).preview),
+                "An independent machine remains ready and takes focus after the selected step is processed");
+        job.connectionChanged("another-network");
+        check(job.progress.done.get(consumer) == 1, "Changing ME networks preserves machine receipts");
+        job.record(independent, 3, 1);
+        job.record(chain.get(6).recipeId, 4, 1);
+        plan = solver.calculate(empty, empty, Collections.emptyList(), null, job.progress);
+        check(plan == Plan.COMPLETE, "All final processing receipts complete the tree with empty local and ME stock");
+        job.tick(plan, Collections.emptyMap(), null, 0, 0);
         job.target(math);
         check(job.progress.done.isEmpty() && job.progress.remaining(producer) == 4 && job.progress.remaining(consumer) == 1,
-                "Starting a new order restores the quotas even when the previous output is still unconfirmed");
+                "Starting a new order restores the quotas with the previous output outside local stock");
 
         staged = new ItemStackAmount();
         staged.add(intermediate, 2L);
@@ -379,21 +388,6 @@ public final class MachineMarkerChecks {
                             && MeContinuation.refills(plan, Collections.emptyMap(), partial.progress, null).isEmpty(),
                     "Receipt stock clears the wait while any unprocessed upstream crafts remain available");
         }
-    }
-
-    private static void checkInventoryOrder() {
-        ItemStack[] inventory = new ItemStack[37];
-        inventory[0] = new ItemStack(Items.iron_ingot);
-        inventory[9] = new ItemStack(Items.coal);
-        inventory[11] = new ItemStack(Items.gold_ingot);
-        inventory[12] = new ItemStack(Items.iron_ingot);
-        Plan.Step recipe = hintStep(Items.diamond, Arrays.asList(
-                new MachineReadiness.Demand(Collections.singletonList(inventory[12]), Collections.emptyList(), 1, 0),
-                new MachineReadiness.Demand(Collections.singletonList(inventory[11]), Collections.emptyList(), 1, 0)),
-                Collections.emptyList());
-        List<Integer> order = InputHints.order(inventory, Collections.singletonList(recipe));
-        check(order.size() == 27 && order.subList(0, 4).equals(Arrays.asList(3, 2, 0, 1)),
-                "Recipe inputs precede unrelated stacks and empty slots in the backpack");
     }
 
     private static void checkRecipeBatches() {
@@ -775,11 +769,6 @@ public final class MachineMarkerChecks {
         check(first.recipe.hashCode() == other.recipe.hashCode() && first.recipeColor != other.recipeColor,
                 "Equal handler and input count still produce distinct colors");
         List<Plan.Step> recipes = Arrays.asList(first, other);
-        ItemStack[] backpack = new ItemStack[36];
-        backpack[9] = gold;
-        backpack[10] = stick;
-        backpack[11] = iron;
-        check(InputHints.order(backpack, recipes).get(0) == 1, "Sorting puts the focused recipe's first input first");
         InputAllocation allocation = new InputAllocation(Arrays.asList(gold, iron, stick), null);
         allocation.allocate(machine(directDualPort(LEFT, Collections.emptyList(), Collections.emptyList())), LEFT, recipes);
         check(allocation.hints.get(iron).get(0).product.getItem() == Items.diamond && !allocation.hints.containsKey(gold),

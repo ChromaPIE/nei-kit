@@ -30,10 +30,10 @@ final class EntangledAccess {
             Object gui = api.gui.get(view);
             if (!api.isSubGui.getDeclaringClass().isInstance(gui) || !(boolean) api.isSubGui.invoke(gui, open)) return false;
             ItemStack viewer = (ItemStack) api.viewer.get(view);
-            if (viewer == null || viewer.getItem() != api.viewerItem || !viewer.hasTagCompound()) return false;
+            if (viewer == null || viewer.getItem() != api.viewerItem || !viewer.hasTagCompound()
+                    || !viewer.getTagCompound().hasKey("Link", NBT.TAG_COMPOUND)) return false;
             NBTTagCompound binding = viewer.getTagCompound().getCompoundTag("Link");
-            return binding.hasKey("aePart", NBT.TAG_STRING) && hasViewer(api, player, binding)
-                    && (boolean) api.valid.invoke(view);
+            return hasViewer(api, player, binding) && (boolean) api.valid.invoke(view);
         } catch (ReflectiveOperationException | LinkageError error) {
             api.warn(error);
             return false;

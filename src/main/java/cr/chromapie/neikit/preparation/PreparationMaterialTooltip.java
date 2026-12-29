@@ -8,6 +8,7 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumChatFormatting;
+import net.minecraftforge.fluids.FluidStack;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -57,7 +58,11 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     PreparationMaterialTooltip(ItemSlot slot) {
         parent(slot);
         setAutoUpdate(true);
-        tooltipBuilder(tooltip -> slot.buildTooltip(slot.getSlot().getStack(), tooltip));
+        tooltipBuilder(tooltip -> {
+            FluidStack fluid = material == null ? null : material.fluid;
+            if (fluid == null) slot.buildTooltip(slot.getSlot().getStack(), tooltip);
+            else tooltip.addFromFluid(fluid).newLine().addLine(fluidAmount(fluid.amount));
+        });
     }
 
     void material(PreparationReadiness.Step step, PreparationLayout.Cell cell) {
@@ -69,21 +74,16 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         material = cell;
         materialStatus = status;
         heading.clearText();
-        if (step != null) {
-            String handler = step.recipe.getHandlerName();
-            heading.add(ingredientStatus(missing, cell.fluidUse > 0)).addLine(INLINE_GAP);
-            heading.add(producerStatus(status)).addLine(INLINE_GAP);
-            heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
-            heading.addLine(IKey.lang(KEY + "recipe_material"));
-            product(step.result, EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName()));
-            if (cell.required > 0) heading.newLine().add(IKey.lang(KEY + "shared", cell.required, cell.available));
-            if (cell.fluidUse > 0) heading.newLine().add(IKey.lang(KEY + "fluid_use", fluidAmount(cell.fluidUse))).add(INLINE_GAP);
-        }
-        if (cell.fluid != null) {
-            if (step != null) heading.newLine();
-            heading.add(IKey.lang(KEY + "fluid_staged", fluidAmount(cell.fluid.amount)));
-            heading.newLine();
-            heading.add(IKey.lang(KEY + "fluid_actions"));
+        if (step == null) return;
+        String handler = step.recipe.getHandlerName();
+        heading.add(ingredientStatus(missing, cell.fluidUse > 0)).addLine(INLINE_GAP);
+        heading.add(producerStatus(status)).addLine(INLINE_GAP);
+        heading.add(PreparationIcons.environment(handler)).add(INLINE_GAP).add(skyBlueName(RecipeMachines.title(handler)));
+        heading.addLine(IKey.lang(KEY + "recipe_material"));
+        product(step.result, EnumChatFormatting.getTextWithoutFormattingCodes(step.result.getDisplayName()));
+        if (cell.required > 0) heading.newLine().add(IKey.lang(KEY + "shared", cell.required, cell.available));
+        if (cell.fluid == null && cell.fluidUse > 0) {
+            heading.newLine().add(IKey.lang(KEY + "fluid_use", fluidAmount(cell.fluidUse))).add(INLINE_GAP);
         }
     }
 
@@ -149,8 +149,9 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     @Override
     public void draw(GuiContext context, ItemStack item) {
         headingArea = null;
-        super.draw(context, item);
-        if (headingArea != null) drawHeading(context, headingArea);
+        // ModularUI and Chromatic Tooltips render native fluids through the fluid tooltip builder.
+        super.draw(context, material != null && material.fluid != null ? null : item);
+        drawHeading(context, headingArea);
     }
 
     @Override
@@ -183,12 +184,16 @@ public final class PreparationMaterialTooltip extends RichTooltip {
         Rectangle itemArea = new Rectangle(bounds.x + FRAME_PADDING, bounds.y + FRAME_PADDING, bounds.width,
                 bounds.height);
         Rectangle headingArea = tooltip.placeHeading(context, itemArea, context.getScreenArea().width);
-        bounds.setLocation(itemArea.x - FRAME_PADDING, itemArea.y - FRAME_PADDING);
+        if (headingArea != null) {
+            bounds.setLocation(itemArea.x - FRAME_PADDING, itemArea.y - FRAME_PADDING);
+            tooltip.headingArea = null;
+        }
         drawItemTooltip.run();
         tooltip.drawHeading(context, headingArea);
     }
 
     private Rectangle placeHeading(GuiContext context, Rectangle itemArea, int width) {
+        if (heading.isEmpty()) return null;
         RichText headingText = (RichText) heading.getRichText();
         headingText.setupRenderer(headingMeasure, 0, 0, width - 2 * SCREEN_PADDING, -1, 0xFFFFFFFF, false);
         headingLines = headingText.compileAndDraw(headingMeasure, context, true);
@@ -200,6 +205,7 @@ public final class PreparationMaterialTooltip extends RichTooltip {
     }
 
     private void drawHeading(GuiContext context, Rectangle area) {
+        if (area == null) return;
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glPushMatrix();
         try {

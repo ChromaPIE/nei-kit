@@ -44,7 +44,6 @@ final class PlanSolver extends RecipeChainMath {
     private final Set<RecipeId> waiting = new HashSet<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineShortfalls = new HashMap<>();
     private final Map<RecipeId, Map<BookmarkItem, Long>> machineRequested = new HashMap<>();
-    private final Map<RecipeId, Long> outputShortfalls = new HashMap<>();
     private final Map<BookmarkItem, Long> preparationUsed = new IdentityHashMap<>();
     private final Map<ItemStack, RecipeId> containerOrigins = new IdentityHashMap<>();
     private final Set<ItemStack> preparationTools = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -85,7 +84,6 @@ final class PlanSolver extends RecipeChainMath {
         waiting.clear();
         machineShortfalls.clear();
         machineRequested.clear();
-        outputShortfalls.clear();
         preparationUsed.clear();
         containerOrigins.clear();
         preparationTools.clear();
@@ -95,7 +93,7 @@ final class PlanSolver extends RecipeChainMath {
 
         List<Plan.Step> steps = gatherSteps();
         Map<RecipeId, Plan.Step> crafts = craftSteps(extracted);
-        if (steps.isEmpty() && crafts.isEmpty()) {
+        if (steps.isEmpty() && crafts.values().stream().noneMatch(step -> step.crafts > 0)) {
             return Plan.COMPLETE;
         }
         boolean materialsReady = steps.isEmpty();
@@ -109,7 +107,7 @@ final class PlanSolver extends RecipeChainMath {
     private RecipeId prioritize(List<Plan.Step> display, Map<RecipeId, Plan.Step> crafts,
             ItemStackAmount inventory, RecipeId extracted) {
         Plan.Step focus = crafts.get(extracted);
-        if (focus != null && display.remove(focus)) {
+        if (focus != null && focus.crafts > 0 && display.remove(focus)) {
             display.add(0, focus);
             return extracted;
         }
@@ -166,13 +164,7 @@ final class PlanSolver extends RecipeChainMath {
     protected void calculationStepTrigger(BookmarkItem ingredient, BookmarkItem producer, long requested,
             long containers, long inventory, long outstanding, long produced) {
         RecipeId consumer = ingredient.type == BookmarkItemType.INGREDIENT ? ingredient.recipeId : null;
-        if (consumer == null) {
-            if (ingredient.type == BookmarkItemType.RESULT && progress.done.containsKey(ingredient.recipeId)
-                    && StackInfo.equalItemAndNBT(ingredient.itemStack, ingredient.recipeId.getResult(), true)) {
-                outputShortfalls.merge(ingredient.recipeId, ingredient.getStackSize(outstanding + containers), Long::sum);
-            }
-            return;
-        }
+        if (consumer == null) return;
         if (requested > 0) {
             machineRequested.computeIfAbsent(consumer, key -> new IdentityHashMap<>()).merge(ingredient, requested, Long::sum);
         }
@@ -286,19 +278,12 @@ final class PlanSolver extends RecipeChainMath {
             }
             long batch = extracted != null && recipe.equals(extracted.recipe) ? Math.min(times, extracted.crafts) : 0;
             List<MachineReadiness.Demand> demands = machineDemands(recipe, batch);
-            Plan.Status status = waiting.contains(recipe) ? Plan.Status.WAITING
+            Plan.Status status = times == 0 ? Plan.Status.PROCESSED : waiting.contains(recipe) ? Plan.Status.WAITING
                     : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
-            long outputShortfall = outputShortfalls.getOrDefault(recipe, 0L);
-            if (times == 0) {
-                if (outputRecipes.getOrDefault(recipe, 0L) > 0) {
-                    status = outputShortfall == 0 || progress.confirmed.contains(recipe)
-                            ? Plan.Status.OUTPUT_CONFIRMED : Plan.Status.OUTPUT_UNCONFIRMED;
-                } else status = planned == 0 ? Plan.Status.PROCESSED : Plan.Status.ME_PENDING;
-            }
             String handlerId = recipe.getHandlerName();
             crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
                     circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe),
-                    recipe, colors.get(recipe), batch, processed, outputShortfall));
+                    recipe, colors.get(recipe), batch, processed));
         });
         return crafts;
     }

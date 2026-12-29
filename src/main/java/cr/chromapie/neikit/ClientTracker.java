@@ -87,7 +87,6 @@ public final class ClientTracker {
 
     private void register() {
         GuiContainerManager.addDrawHandler(InputHints.INSTANCE);
-        if (Preparation.enabled) InputHints.INSTANCE.registerSortKey();
         FMLCommonHandler.instance().bus().register(this);
         FMLCommonHandler.instance().bus().register(machineProbe);
         MinecraftForge.EVENT_BUS.register(this);
@@ -119,10 +118,11 @@ public final class ClientTracker {
                         PreparationClient.resetBatches();
                     }
                     selection = new Selection(grid, groupId, group, NEIClientConfig.world);
-                } else if (reopening && selection != null) {
+                } else if (reopening && selection != null && selection.tracker.isComplete()) {
+                    MeContinuation.reopen(grid, groupId);
                     selection.tracker.reopen();
                 }
-                if (group != null && group.crafting != null && MeContinuation.autoRefillEnabled()
+                if (group != null && group.crafting != null && Preparation.enabled
                         && selection.world.nbt.getBoolean(SNAPSHOT_KEY)) {
                     selection.updateTree();
                     selection.linkTree();

@@ -41,6 +41,7 @@ import appeng.api.storage.IStorageMonitorable;
 import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.api.util.DimensionalCoord;
+import appeng.container.AEBaseContainer;
 import appeng.container.implementations.ContainerMEMonitorable;
 import appeng.helpers.WirelessTerminalGuiObject;
 import appeng.util.Platform;
@@ -61,6 +62,27 @@ final class AeAccess {
         this.source = source;
     }
 
+    static Open opened(EntityPlayerMP player, Container open) {
+        if (!(open instanceof AEBaseContainer) || player.openContainer != open || !player.isEntityAlive()
+                || !open.isPlayerNotUsingContainer(player)) return new Open("me_terminal");
+        AEBaseContainer container = (AEBaseContainer) open;
+        if (!container.isValidContainer() || !ForgeHooks.canInteractWith(player, open)) return new Open("me_terminal");
+        BaseActionSource source = container.getActionSource();
+        if (!(source instanceof PlayerSource)) return new Open("me_terminal");
+        PlayerSource action = (PlayerSource) source;
+        if (action.player != player || action.via == null) return new Open("me_terminal");
+        if (action.via instanceof WirelessTerminalGuiObject) {
+            return wireless(player, (WirelessTerminalGuiObject) action.via, null);
+        }
+        if (!EntangledAccess.canUse(player, open, true)) return new Open("me_range");
+        IGridNode node = action.via.getActionableNode();
+        IGrid grid = node == null ? null : node.getGrid();
+        String failure = check(grid, player, null);
+        if (!failure.isEmpty()) return new Open(failure);
+        return new Open(new AeAccess(new Link(grid), grid.getCache(IStorageGrid.class),
+                grid.getCache(IEnergyGrid.class), action));
+    }
+
     static Open terminal(EntityPlayerMP player, Container open) {
         if (!(open instanceof ContainerMEMonitorable) || player.openContainer != open || !player.isEntityAlive()
                 || !open.canInteractWith(player) || !open.isPlayerNotUsingContainer(player)
@@ -69,13 +91,15 @@ final class AeAccess {
         Object host = terminal.getTarget();
         IEnergySource power = terminal.getPowerSource();
         if (!(host instanceof IStorageMonitorable) || power == null) return new Open("me_terminal");
+        if (host instanceof WirelessTerminalGuiObject) {
+            return wireless(player, (WirelessTerminalGuiObject) host, SecurityPermissions.EXTRACT);
+        }
         if (host instanceof IPortableCell) {
             IPortableCell cell = (IPortableCell) host;
             if (Platform.getItemFromPlayerInventoryBySlotIndex(player, cell.getInventorySlot()) != cell.getItemStack()) {
                 return new Open("me_terminal");
             }
         }
-        if (host instanceof WirelessTerminalGuiObject) return wireless(player, (WirelessTerminalGuiObject) host);
         Link link = null;
         if (host instanceof IActionHost) {
             IGridNode node = ((IActionHost) host).getActionableNode();
@@ -91,15 +115,18 @@ final class AeAccess {
         return new Open(new AeAccess(link, (IStorageMonitorable) host, power, terminal.getActionSource()));
     }
 
-    private static Open wireless(EntityPlayerMP player, WirelessTerminalGuiObject terminal) {
+    private static Open wireless(EntityPlayerMP player, WirelessTerminalGuiObject terminal, SecurityPermissions permission) {
         ItemStack item = terminal.getItemStack();
+        if (item == null || Platform.getItemFromPlayerInventoryBySlotIndex(player, terminal.getInventorySlot()) != item) {
+            return new Open("me_terminal");
+        }
         IWirelessTermHandler handler = AEApi.instance().registries().wireless().getWirelessTerminalHandler(item);
         if (handler == null) return new Open("me_terminal");
         WirelessTerminalGuiObject current = new WirelessTerminalGuiObject(handler, item, player, player.worldObj,
                 terminal.getInventorySlot(), 0, 0);
         IGrid grid = current.getGrid();
         if (grid == null || grid != terminal.getGrid()) return new Open("me_network");
-        String failure = check(grid, player, SecurityPermissions.EXTRACT);
+        String failure = check(grid, player, permission);
         if (!failure.isEmpty()) return new Open(failure);
         if (!current.rangeCheck()) return new Open("me_range");
         IGridNode node = current.getActionableNode();
@@ -164,7 +191,13 @@ final class AeAccess {
             return "me_network";
         }
         ISecurityGrid security = grid.getCache(ISecurityGrid.class);
-        if (security == null || !security.hasPermission(player, permission)) return "me_permission";
+        if (security == null) return "me_permission";
+        // Selecting a network accepts either storage permission.
+        boolean allowed = permission == null
+                ? security.hasPermission(player, SecurityPermissions.EXTRACT)
+                        || security.hasPermission(player, SecurityPermissions.INJECT)
+                : security.hasPermission(player, permission);
+        if (!allowed) return "me_permission";
         IEnergyGrid energy = grid.getCache(IEnergyGrid.class);
         IPathingGrid pathing = grid.getCache(IPathingGrid.class);
         if (energy == null || !energy.isNetworkPowered() || pathing != null && pathing.isNetworkBooting() || !powered(energy)) {
@@ -202,21 +235,13 @@ final class AeAccess {
         return extracted == null ? 0 : (int) extracted.getStackSize();
     }
 
-    long available(ItemStack item, long amount) {
+    int put(ItemStack item, int amount) {
         IMEMonitor<IAEItemStack> monitor = items();
         if (monitor == null) return 0;
-        IAEItemStack request = AEItemStack.create(StockMoves.copyWithCount(item, 1));
-        IAEItemStack found = monitor.extractItems(request.setStackSize(amount), Actionable.SIMULATE, source);
-        return found == null ? 0 : found.getStackSize();
-    }
-
-    long available(FluidStack fluid, long amount) {
-        IMEMonitor<IAEFluidStack> monitor = fluids();
-        if (monitor == null) return 0;
-        IAEFluidStack request = fluidRequest(fluid, amount);
+        IAEItemStack request = AEItemStack.create(StockMoves.copyWithCount(item, amount));
         if (request == null) return 0;
-        IAEFluidStack found = monitor.extractItems(request, Actionable.SIMULATE, source);
-        return found == null ? 0 : found.getStackSize();
+        IAEItemStack left = Platform.poweredInsert(power, monitor, request, source);
+        return amount - (left == null ? 0 : (int) left.getStackSize());
     }
 
     int put(FluidStack fluid, int amount) {
@@ -262,13 +287,17 @@ final class AeAccess {
             return id.toString();
         }
 
-        private IGrid grid() {
+        IGrid grid() {
             IGrid current = grid.get();
             return current != null && id.equals(current.getId()) ? current : null;
         }
 
         String status(EntityPlayerMP player) {
             return check(grid(), player, SecurityPermissions.EXTRACT);
+        }
+
+        String selectionStatus(EntityPlayerMP player) {
+            return check(grid(), player, null);
         }
 
         Open open(EntityPlayerMP player, SecurityPermissions permission) {
