@@ -34,9 +34,9 @@ final class MachineReadiness {
                 }
             }
         } else {
-            Allocation allocation = new Allocation(demands, supplies(ports));
+            StockAllocation allocation = allocate(demands, supplies(ports));
             for (int i = 0; i < demands.size(); i++) allocation.satisfy(i, demands.get(i).requested);
-            for (int i = 0; i < demands.size(); i++) for (long amount : allocation.assigned[i]) loaded[i] += amount;
+            for (int i = 0; i < demands.size(); i++) loaded[i] = allocation.assigned(i);
         }
         return loaded;
     }
@@ -234,7 +234,8 @@ final class MachineReadiness {
         }
 
         boolean matches(ItemStack stack) {
-            return stack != null && items.stream().anyMatch(item -> NEIClientUtils.areStacksSameTypeCraftingWithNBT(item, stack));
+            return stack != null && items.stream().anyMatch(item -> RecipeForms.filled(item) || RecipeForms.filled(stack)
+                    ? RecipeForms.matchesItem(item, stack) : NEIClientUtils.areStacksSameTypeCraftingWithNBT(item, stack));
         }
 
         boolean matches(FluidStack stack) {
@@ -266,7 +267,7 @@ final class MachineReadiness {
         Choice(List<Demand> demands, List<MachineSnapshot.Port> ports) {
             this.demands = demands;
             this.ports = ports;
-            Allocation allocation = new Allocation(demands, supplies(ports));
+            StockAllocation allocation = allocate(demands, supplies(ports));
             double unmet = 0;
             boolean hadShortage = false;
             for (int i = 0; i < demands.size(); i++) {
@@ -288,10 +289,7 @@ final class MachineReadiness {
             double handling = 0;
             for (int i = 0; i < demands.size(); i++) {
                 long needed = demands.get(i).requested;
-                long existing = 0;
-                for (long assignment : allocation.assigned[i]) {
-                    existing += assignment;
-                }
+                long existing = allocation.assigned(i);
                 missing[i] = Math.max(0, needed - existing - allocation.satisfy(i, Math.max(0, needed - existing)));
                 if (needed > 0) {
                     handling += (double) missing[i] / needed;
@@ -390,66 +388,12 @@ final class MachineReadiness {
         }
     }
 
-    static final class Allocation {
-        final List<Supply> supplies;
-        final long[][] assigned;
-        final boolean[][] matches;
-
-        Allocation(List<Demand> demands, List<Supply> supplies) {
-            this.supplies = supplies;
-            assigned = new long[demands.size()][supplies.size()];
-            matches = new boolean[demands.size()][supplies.size()];
-            for (int i = 0; i < demands.size(); i++) {
-                Demand demand = demands.get(i);
-                for (int j = 0; j < supplies.size(); j++) {
-                    Supply supply = supplies.get(j);
-                    matches[i][j] = supply.item == null ? demand.matches(supply.fluid) : demand.matches(supply.item);
-                }
-            }
-        }
-
-        long satisfy(int demand, long required) {
-            return satisfy(demand, required, supplies.size());
-        }
-
-        long satisfy(int demand, long required, int supplyLimit) {
-            long allocated = 0;
-            while (allocated < required) {
-                long moved = move(demand, required - allocated, new boolean[supplyLimit]);
-                if (moved == 0) {
-                    break;
-                }
-                allocated += moved;
-            }
-            return allocated;
-        }
-
-        // Reassign a shared alternative when another slot needs the only compatible stack.
-        private long move(int demand, long amount, boolean[] visited) {
-            for (int stock = 0; stock < visited.length; stock++) {
-                if (!matches[demand][stock] || visited[stock]) {
-                    continue;
-                }
-                visited[stock] = true;
-                Supply supply = supplies.get(stock);
-                long available = Math.min(amount, supply.remaining);
-                if (available > 0) {
-                    assigned[demand][stock] += available;
-                    supply.remaining -= available;
-                    return available;
-                }
-                for (int other = 0; other < assigned.length; other++) {
-                    if (other != demand && assigned[other][stock] > 0) {
-                        long moved = move(other, Math.min(amount, assigned[other][stock]), visited);
-                        if (moved > 0) {
-                            assigned[other][stock] -= moved;
-                            assigned[demand][stock] += moved;
-                            return moved;
-                        }
-                    }
-                }
-            }
-            return 0;
-        }
+    private static StockAllocation allocate(List<Demand> demands, List<Supply> supplies) {
+        return new StockAllocation(demands.size(), supplies.size(), i -> supplies.get(i).remaining, (i, j) -> {
+            Demand demand = demands.get(i);
+            Supply supply = supplies.get(j);
+            boolean matches = supply.item == null ? demand.matches(supply.fluid) : demand.matches(supply.item);
+            return matches ? supply.remaining : 0;
+        });
     }
 }

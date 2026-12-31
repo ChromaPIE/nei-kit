@@ -22,7 +22,7 @@ abstract class PreparationInventoryMixin {
     @Inject(method = "of(Lnet/minecraft/client/gui/inventory/GuiContainer;)Lcodechicken/nei/ItemStackAmount;",
             at = @At("HEAD"), cancellable = true)
     private static void neikit$includePreparationInventory(GuiContainer gui, CallbackInfoReturnable<ItemStackAmount> ci) {
-        if (PreparationClient.isPreparationScreen(gui)) {
+        if (PreparationClient.isPreparationScreen(gui) || PreparationClient.hasWorkbenchStock(gui)) {
             ci.setReturnValue(PreparationClient.workbenchInventory(gui));
         }
     }

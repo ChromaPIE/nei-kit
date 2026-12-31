@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,12 +18,15 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.chunk.Chunk;
 
 import codechicken.nei.NEIClientConfig;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.registry.GameRegistry;
+import cr.chromapie.neikit.MachineSnapshot.Port;
 
 final class MachineTracker {
     private static final int REFRESH_TICKS = 3;
@@ -30,6 +34,7 @@ final class MachineTracker {
     private static final int DISTANT_SCAN_INTERVAL = 20;
 
     final RecipeMachines catalog = new RecipeMachines();
+    final MachineProcessing processing = new MachineProcessing();
     private final MachineFavorites favorites = new MachineFavorites();
     private final MachineProbeClient probe;
     private final boolean gregTech = Loader.isModLoaded("gregtech");
@@ -50,6 +55,9 @@ final class MachineTracker {
     private final Map<ChunkPosition, Marker> resolved = new HashMap<>();
     private final Set<Plan.Step> blocked = new HashSet<>();
     private WorldClient world;
+    private Plan stockBasis;
+    private Plan stockPlan;
+    private Map<ChunkPosition, List<List<Port>>> reachableStock = Collections.emptyMap();
     private Plan plan;
     private int radius;
     private int catalogRevision;
@@ -87,19 +95,23 @@ final class MachineTracker {
         return true;
     }
 
-    void tick(Minecraft mc, Plan current, Set<String> preparation, Set<String> pull) {
-        if (!Settings.machineMarkers) current = Plan.NO_TREE;
+    void tick(Minecraft mc, Plan current, Set<String> preparation, Set<String> pull, boolean craftableStock) {
+        boolean showProcessing = Settings.processingProgress && (Settings.machineMarkers || Settings.hudEnabled);
+        processing.begin(showProcessing && mc.thePlayer != null ? mc.theWorld : null, current);
+        if (!Settings.machineMarkers && !showProcessing && !craftableStock) current = Plan.NO_TREE;
+        boolean tracking = !processing.retained().isEmpty();
         Set<String> handlers = preparation;
         if (!preparation.containsAll(pull)) {
             handlers = new HashSet<>(preparation);
             handlers.addAll(pull);
         }
-        boolean active = (current.state == Plan.State.ACTIVE || !handlers.isEmpty()) && mc.theWorld != null && mc.thePlayer != null;
+        boolean active = (current.state == Plan.State.ACTIVE || !handlers.isEmpty() || tracking)
+                && mc.theWorld != null && mc.thePlayer != null;
         boolean updated = probe.begin(mc, active ? mc.theWorld : null);
         awaitingFluids = false;
         if (!probe.available()) handlers = Collections.emptySet();
         if (handlers.isEmpty()) fluids = MachineFluids.EMPTY;
-        if (!active || current.state != Plan.State.ACTIVE && handlers.isEmpty()) {
+        if (!active || current.state != Plan.State.ACTIVE && handlers.isEmpty() && !tracking) {
             if (world != null) {
                 world = null;
                 plan = null;
@@ -116,6 +128,7 @@ final class MachineTracker {
                 resolved.clear();
                 plain.watch(null, Collections.emptySet());
             }
+            processing.end(Collections.emptySet());
             return;
         }
         int newRevision = catalog.refresh();
@@ -161,11 +174,12 @@ final class MachineTracker {
             resolved.clear();
             plain.watch(world, plainBlocks);
         }
-        if (byBlock.isEmpty()) {
+        if (byBlock.isEmpty() && !tracking) {
             markers = Collections.emptyList();
             inputMarkers = Collections.emptyList();
             candidates = Collections.emptyList();
             fluids = MachineFluids.EMPTY;
+            processing.end(Collections.emptySet());
             return;
         }
 
@@ -177,7 +191,7 @@ final class MachineTracker {
             scanX = player.posX;
             scanY = player.posY;
             scanZ = player.posZ;
-            candidates = nearbyMachines(player);
+            candidates = byBlock.isEmpty() ? Collections.emptyList() : nearbyMachines(player);
             if (gregTech && probeAvailable) {
                 if (ticksUntilDistantScan <= 0) {
                     distant = distantControllers(player);
@@ -197,12 +211,68 @@ final class MachineTracker {
                 }
             }
         }
-        awaitingFluids = probe.poll(candidates, pull);
-        if (scan || updated) {
-            resolveMarkers();
+        List<Marker> watched = tracking ? trackedCandidates() : candidates;
+        awaitingFluids = probe.poll(watched, pull);
+        if (scan || updated || tracking || processing.hasSamples()) {
+            resolveMarkers(watched);
         }
+        processing.end(resolved.keySet());
         boolean forPull = !pull.isEmpty() && !awaitingFluids;
         if (!fluidHandlers.isEmpty() && (scan || updated || forPull)) collectFluids(player, forPull);
+    }
+
+    Plan withReachableStock(Minecraft mc, Plan base) {
+        if (base.state != Plan.State.ACTIVE || mc.theWorld != world || mc.thePlayer == null || mc.playerController == null) {
+            stockBasis = null;
+            stockPlan = null;
+            reachableStock = Collections.emptyMap();
+            return base;
+        }
+        Map<ChunkPosition, List<List<Port>>> nearby = new LinkedHashMap<>();
+        for (Marker candidate : candidates) {
+            MachineSnapshot snapshot = probe.snapshot(candidate.pos, candidate.tile);
+            if (snapshot == null || !snapshot.formed || candidate.allSteps.isEmpty()) continue;
+            List<List<Port>> groups = new ArrayList<>();
+            boolean controller = reachable(mc, candidate.pos);
+            for (List<Port> group : snapshot.inputGroups(null)) {
+                if ((controller || group.stream().anyMatch(port -> reachable(mc, port.pos)))
+                        && group.stream().anyMatch(port -> !port.networked && (!port.items.isEmpty() || !port.fluids.isEmpty()))) {
+                    groups.add(group);
+                }
+            }
+            if (!groups.isEmpty()) nearby.put(candidate.pos, groups);
+        }
+        if (stockBasis == base && reachableStock.equals(nearby)) return stockPlan;
+        stockBasis = base;
+        reachableStock = nearby;
+        Map<RecipeId, List<CraftableRounds.Machine>> stock = new LinkedHashMap<>();
+        Map<Port, List<CraftableRounds.Supply>> shared = new IdentityHashMap<>();
+        for (Marker candidate : candidates) {
+            List<List<Port>> groups = nearby.get(candidate.pos);
+            if (groups == null) continue;
+            MachineSnapshot snapshot = probe.snapshot(candidate.pos, candidate.tile);
+            for (List<Port> group : groups) {
+                CraftableRounds.Machine loaded = CraftableRounds.Machine.group(group, snapshot.ordered, Collections.emptyList(), shared);
+                for (Plan.Step step : candidate.allSteps) {
+                    RecipeMachines.Category category = catalog.get(step.handlerId);
+                    if (category != null && (snapshot.recipeMap == null || GregTechRecipes.matchesMap(category.handler, snapshot.recipeMap))) {
+                        stock.computeIfAbsent(step.recipe, key -> new ArrayList<>()).add(loaded);
+                    }
+                }
+            }
+        }
+        stockPlan = stock.isEmpty() ? base : base.withCraftableRounds(stock);
+        return stockPlan;
+    }
+
+    private static boolean reachable(Minecraft mc, ChunkPosition pos) {
+        EntityPlayer player = mc.thePlayer;
+        Vec3 target = Vec3.createVectorHelper(pos.chunkPosX + 0.5, pos.chunkPosY + 0.5, pos.chunkPosZ + 0.5);
+        double reach = mc.playerController.getBlockReachDistance();
+        if (player.getDistanceSq(target.xCoord, target.yCoord, target.zCoord) > reach * reach) return false;
+        Vec3 eye = Vec3.createVectorHelper(player.posX, player.posY + player.getEyeHeight(), player.posZ);
+        MovingObjectPosition hit = mc.theWorld.rayTraceBlocks(eye, target);
+        return hit == null || hit.blockX == pos.chunkPosX && hit.blockY == pos.chunkPosY && hit.blockZ == pos.chunkPosZ;
     }
 
     private void collectFluids(EntityPlayer player, boolean forPull) {
@@ -250,16 +320,49 @@ final class MachineTracker {
         return found;
     }
 
-    private void resolveMarkers() {
-        List<Marker> result = new ArrayList<>(candidates.size());
+    private List<Marker> trackedCandidates() {
+        Map<ChunkPosition, Marker> watched = new LinkedHashMap<>();
+        for (Marker candidate : candidates) watched.put(candidate.pos, candidate);
+        processing.retained().forEach((pos, tracked) -> {
+            Marker candidate = watched.get(pos);
+            TileEntity tile = candidate == null ? loadedTile(pos) : candidate.tile;
+            if (tile == null || tile.isInvalid()) return;
+            List<Plan.Step> steps = candidate == null ? Collections.emptyList() : candidate.allSteps;
+            List<Plan.Step> additions = new ArrayList<>();
+            for (Plan.Step step : tracked.values()) {
+                if (!hiddenCategories.contains(step.handlerId)
+                        && steps.stream().noneMatch(existing -> step.recipe.equals(existing.recipe))) additions.add(step);
+            }
+            if (additions.isEmpty()) return;
+            List<Plan.Step> combined = new ArrayList<>(steps);
+            combined.addAll(additions);
+            Marker retained = new Marker(pos, tile, combined, combined, Collections.emptyList(), null, null,
+                    Collections.emptyMap(), steps.size(), Collections.emptySet());
+            if (candidate != null) retained.fluidHandlers = candidate.fluidHandlers;
+            watched.put(pos, retained);
+        });
+        return new ArrayList<>(watched.values());
+    }
+
+    private TileEntity loadedTile(ChunkPosition pos) {
+        int x = pos.chunkPosX;
+        int z = pos.chunkPosZ;
+        if (!world.getChunkProvider().chunkExists(x >> 4, z >> 4)) return null;
+        return world.getTileEntity(x, pos.chunkPosY, z);
+    }
+
+    private void resolveMarkers(List<Marker> watched) {
+        List<Marker> result = new ArrayList<>(watched.size());
         Map<ChunkPosition, InputMarker> ports = new LinkedHashMap<>();
         Set<ChunkPosition> seen = new HashSet<>();
-        for (Marker candidate : candidates) {
+        for (Marker candidate : watched) {
             MachineSnapshot snapshot = probe.snapshot(candidate.pos, candidate.tile);
+            Set<RecipeId> processingRows = processing.observe(candidate.pos, candidate.tile, candidate.allSteps, snapshot);
             Marker previous = resolved.get(candidate.pos);
-            if (previous == null || previous.tile != candidate.tile || previous.allSteps != candidate.allSteps
-                    || previous.snapshot != snapshot) {
-                previous = resolve(candidate, snapshot, previous);
+            if (previous == null || previous.tile != candidate.tile || !previous.allSteps.equals(candidate.allSteps)
+                    || previous.snapshot != snapshot || previous.plannedRows != candidate.plannedRows
+                    || !previous.processingRows.equals(processingRows)) {
+                previous = resolve(candidate, snapshot, previous, processingRows);
                 resolved.put(candidate.pos, previous);
             }
             if (!previous.steps.isEmpty()) {
@@ -274,13 +377,16 @@ final class MachineTracker {
         inputMarkers = new ArrayList<>(ports.values());
     }
 
-    private Marker resolve(Marker source, MachineSnapshot snapshot, Marker previous) {
+    private Marker resolve(Marker source, MachineSnapshot snapshot, Marker previous, Set<RecipeId> processingRows) {
         List<Plan.Step> steps = new ArrayList<>();
         List<Plan.Status> statuses = new ArrayList<>();
         Map<ChunkPosition, Integer> inputs = new LinkedHashMap<>();
-        for (Plan.Step step : source.allSteps) {
+        for (int i = 0; i < source.allSteps.size(); i++) {
+            Plan.Step step = source.allSteps.get(i);
+            boolean processing = processingRows.contains(step.recipe);
+            if (i >= source.plannedRows && !processing) continue;
             MachineReadiness.Result local = MachineReadiness.evaluate(step, snapshot);
-            if (blocked.contains(step) && !local.status.ready()) {
+            if (!processing && blocked.contains(step) && !local.status.ready()) {
                 continue;
             }
             steps.add(step);
@@ -295,7 +401,8 @@ final class MachineTracker {
         MachineShape shape = previous != null && previous.shape.members.equals(members)
                 ? previous.shape : new MachineShape(source.pos, members);
         List<Plan.Step> visible = previous != null && previous.steps.equals(steps) ? previous.steps : steps;
-        return new Marker(source.pos, source.tile, source.allSteps, visible, statuses, snapshot, shape, inputs);
+        return new Marker(source.pos, source.tile, source.allSteps, visible, statuses, snapshot, shape, inputs,
+                source.plannedRows, processingRows);
     }
 
     private void indexBlocks() {
@@ -421,6 +528,8 @@ final class MachineTracker {
         final List<Plan.Step> allSteps;
         final List<Plan.Step> steps;
         final List<Plan.Status> statuses;
+        final int plannedRows;
+        final Set<RecipeId> processingRows;
         final MachineSnapshot snapshot;
         final MachineShape shape;
         final Map<ChunkPosition, Integer> inputs;
@@ -432,11 +541,19 @@ final class MachineTracker {
 
         Marker(ChunkPosition pos, TileEntity tile, List<Plan.Step> allSteps, List<Plan.Step> steps, List<Plan.Status> statuses,
                 MachineSnapshot snapshot, MachineShape shape, Map<ChunkPosition, Integer> inputs) {
+            this(pos, tile, allSteps, steps, statuses, snapshot, shape, inputs, allSteps.size(), Collections.emptySet());
+        }
+
+        private Marker(ChunkPosition pos, TileEntity tile, List<Plan.Step> allSteps, List<Plan.Step> steps,
+                List<Plan.Status> statuses, MachineSnapshot snapshot, MachineShape shape, Map<ChunkPosition, Integer> inputs,
+                int plannedRows, Set<RecipeId> processingRows) {
             this.pos = pos;
             this.tile = tile;
             this.allSteps = allSteps;
             this.steps = steps;
             this.statuses = statuses;
+            this.plannedRows = plannedRows;
+            this.processingRows = processingRows;
             this.snapshot = snapshot;
             this.shape = shape;
             this.inputs = inputs;

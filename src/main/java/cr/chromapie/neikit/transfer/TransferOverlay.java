@@ -1,5 +1,8 @@
 package cr.chromapie.neikit.transfer;
 
+import static cr.chromapie.neikit.NeiKit.DEBUG_AUTO_TRANSFER;
+import static cr.chromapie.neikit.transfer.TransferNetwork.LOG;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -8,14 +11,15 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import net.minecraft.block.Block;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -25,6 +29,7 @@ import net.minecraftforge.fluids.FluidStack;
 import org.lwjgl.opengl.GL11;
 
 import com.cleanroommc.modularui.utils.item.SlotItemHandler;
+import com.cleanroommc.modularui.value.sync.IntSyncValue;
 import com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot;
 
 import codechicken.lib.gui.GuiDraw;
@@ -54,17 +59,21 @@ import cr.chromapie.neikit.preparation.PreparationClient;
 import cr.chromapie.neikit.preparation.StockMoves;
 import cr.chromapie.neikit.transfer.MachineRecipe.FluidInput;
 import cr.chromapie.neikit.transfer.MachineRecipe.Ingredient;
+import cr.chromapie.neikit.transfer.TransferPlanner.Stock;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
+import gregtech.api.metatileentity.implementations.MTEBasicTank;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.api.recipe.RecipeMaps;
 import gregtech.api.util.GTModHandler;
+import gregtech.api.util.GTRecipe;
 import gregtech.api.util.GTOreDictUnificator;
 import gregtech.api.util.GTUtility;
 import gregtech.api.util.item.GhostCircuitItemStackHandler;
 import gregtech.nei.GTNEIDefaultHandler;
+import gregtech.nei.GTNEIDefaultHandler.CachedDefaultRecipe;
 import gregtech.nei.GTNEIDefaultHandler.FixedPositionedStack;
 
 @SideOnly(Side.CLIENT)
@@ -72,6 +81,7 @@ public final class TransferOverlay implements IOverlayHandler {
     private static final AtomicInteger IDS = new AtomicInteger();
     private static final Map<Integer, ProcessingRequest> REPLIES = new ConcurrentHashMap<>();
     private static final long REPLY_TIMEOUT = TimeUnit.SECONDS.toNanos(20);
+    private static final long STALL_WAIT = TimeUnit.SECONDS.toNanos(15);
     private static volatile List<TransferOverlay> targets = Collections.emptyList();
 
     private final GuiContainer screen;
@@ -126,8 +136,10 @@ public final class TransferOverlay implements IOverlayHandler {
     public static void watch(GuiContainer gui, TileEntity tile, Map<ChunkPosition, MachineSnapshot> machines,
             RecipeMachines catalog, boolean changed) {
         long now = System.nanoTime();
+        CraftingProgress.prune(now);
         REPLIES.forEach((id, request) -> {
-            if (now - request.lastReply >= REPLY_TIMEOUT && REPLIES.remove(id, request)) {
+            if (!request.tracked && now - request.lastReply >= REPLY_TIMEOUT && REPLIES.remove(id, request)) {
+                if (DEBUG_AUTO_TRANSFER) LOG.debug("Machine batch {} receipt timed out", id);
                 MeContinuation.release(request.task, id);
             }
         });
@@ -245,37 +257,66 @@ public final class TransferOverlay implements IOverlayHandler {
     @Override
     public int transferRecipe(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
         Preview preview = preview(handler, index);
-        return send(gui, preview.recipe, multiplier, 0) ? multiplier : 0;
+        return send(gui, preview.recipe, multiplier, 0, null) ? multiplier : 0;
     }
 
-    private boolean send(GuiContainer gui, MachineRecipe recipe, int count, int id) {
+    private boolean send(GuiContainer gui, MachineRecipe recipe, int count, int id, MachineWork.Expected expected) {
         if (gui != screen || gui.mc.currentScreen != gui || gui.mc.thePlayer.openContainer != gui.inventorySlots
-                || gui.mc.thePlayer.inventory.getItemStack() != null || !active(gui)) return false;
-        if (TransferNetwork.send(gui.inventorySlots.windowId, id, controller, snapshot.recipeMap, recipe, count)) return true;
+                || gui.mc.thePlayer.inventory.getItemStack() != null || !active(gui)) {
+            if (DEBUG_AUTO_TRANSFER && id != 0) LOG.debug("Machine batch {} skipped after window or cursor changed", id);
+            return false;
+        }
+        int dimension = gui.mc.theWorld.provider.dimensionId;
+        if (TransferNetwork.send(gui.inventorySlots.windowId, id, dimension, controller, snapshot.recipeMap, recipe, count, expected)) {
+            if (DEBUG_AUTO_TRANSFER && id != 0) LOG.debug("Sent machine batch {} for {} rounds", id, count);
+            return true;
+        }
+        if (DEBUG_AUTO_TRANSFER && id != 0) LOG.debug("Machine batch {} could not be sent", id);
         PreparationClient.oversizedRequest(gui.mc);
         return false;
     }
 
     @Override
     public boolean canCraft(GuiContainer gui, IRecipeHandler handler, int index) {
-        return gui.mc.thePlayer.inventory.getItemStack() == null
-                && MeContinuation.remaining(RecipeId.of(handler, index), 1) > 0
-                && preview(handler, index).missing == 0;
+        if (gui.mc.thePlayer.inventory.getItemStack() != null) return false;
+        RecipeId recipe = MeContinuation.dispatchedRecipe(handler, index);
+        ProcessingRequest pending = pending(gui, recipe, MeContinuation.processingTask());
+        if (pending != null) return pending.waiting();
+        if (MeContinuation.remaining(recipe, 1) == 0) {
+            if (DEBUG_AUTO_TRANSFER) LOG.debug("Machine recipe {} in {} reached its order or reservation limit", index, snapshot.recipeMap);
+            return false;
+        }
+        return readyPreview(handler, index) != null;
+    }
+
+    private Preview readyPreview(IRecipeHandler handler, int index) {
+        Preview preview = preview(handler, index);
+        if (preview.missing == 0) return preview;
+        if (DEBUG_AUTO_TRANSFER) LOG.debug("Machine recipe {} in {} has {} unavailable input rows", index, snapshot.recipeMap, preview.missing);
+        return null;
     }
 
     @Override
     public boolean craft(GuiContainer gui, IRecipeHandler handler, int index, int multiplier) {
         if (gui.mc.func_152345_ab()) return false;
-        RecipeId recipe = RecipeId.of(handler, index);
+        RecipeId recipe = MeContinuation.dispatchedRecipe(handler, index);
+        MeContinuation.Task task = MeContinuation.processingTask();
         boolean crafted = false;
-        while (multiplier > 0 && AutoCraftingManager.processing() && gui.mc.currentScreen == gui) {
+        ProcessingRequest pending = pending(gui, recipe, task);
+        if (pending != null) {
+            Integer done = awaitBatch(gui, task, pending);
+            if (done == null) return false;
+            crafted = done > 0;
+        }
+        MachineWork.Expected expected = TransferNetwork.progressAvailable() ? expected(handler, index) : null;
+        while (multiplier > 0 && running(gui, task)) {
             TransferOverlay current = forRecipe(gui, handler, index);
             if (current == null) break;
-            Preview preview = current.preview(handler, index);
-            if (preview.missing > 0) break;
+            Preview preview = current.readyPreview(handler, index);
+            if (preview == null) break;
             int count = MeContinuation.remaining(recipe, multiplier);
             if (count <= 0) break;
-            int done = current.process(gui, preview.recipe, recipe, count);
+            int done = current.process(gui, preview.recipe, recipe, expected, task, count);
             if (done <= 0) break;
             multiplier -= done;
             crafted = true;
@@ -283,55 +324,132 @@ public final class TransferOverlay implements IOverlayHandler {
         return crafted;
     }
 
-    private int process(GuiContainer gui, MachineRecipe recipe, RecipeId step, int crafts) {
+    private ProcessingRequest pending(GuiContainer gui, RecipeId step, MeContinuation.Task task) {
+        if (task == null || REPLIES.isEmpty() || gui.mc.theWorld == null) return null;
+        int dimension = gui.mc.theWorld.provider.dimensionId;
+        for (ProcessingRequest request : REPLIES.values()) {
+            if (request.dimension == dimension && request.controller.equals(controller) && step.equals(request.step)
+                    && StockMoves.sameItem(step.getResult(), request.step.getResult())
+                    && request.task != null && task.sameOrder(request.task)) return request;
+        }
+        return null;
+    }
+
+    private static boolean running(GuiContainer gui, MeContinuation.Task task) {
+        return gui.mc.currentScreen == gui && AutoCraftingManager.processing()
+                && MeContinuation.submitting(task) && !Thread.currentThread().isInterrupted();
+    }
+
+    private static MachineWork.Expected expected(IRecipeHandler handler, int index) {
+        if (handler instanceof GTNEIDefaultHandler) {
+            Object cached = ((GTNEIDefaultHandler) handler).arecipes.get(index);
+            if (cached instanceof CachedDefaultRecipe) {
+                GTRecipe recipe = ((CachedDefaultRecipe) cached).mRecipe;
+                return new MachineWork.Expected(recipe.mOutputs, recipe.mFluidOutputs);
+            }
+        }
+        ItemStack[] items = handler.getResultStacks(index).stream().filter(stack -> stack.items.length > 0)
+                .map(stack -> stack.items[0]).toArray(ItemStack[]::new);
+        return new MachineWork.Expected(items, null);
+    }
+
+    private int process(GuiContainer gui, MachineRecipe recipe, RecipeId step, MachineWork.Expected expected,
+            MeContinuation.Task task, int crafts) {
         int id = IDS.incrementAndGet();
-        ProcessingRequest request = new ProcessingRequest(step, MeContinuation.processingTask());
-        int allowed = MeContinuation.reserve(request.task, step, id, crafts);
-        if (allowed == 0) return 0;
+        int allowed = MeContinuation.reserve(task, step, id, crafts);
+        if (allowed == 0) {
+            if (DEBUG_AUTO_TRANSFER) LOG.debug("Machine batch {} could not reserve any of its {} requested rounds", id, crafts);
+            return 0;
+        }
+        ProcessingRequest request = new ProcessingRequest(step, task, gui.mc.theWorld.provider.dimensionId,
+                controller, allowed, expected != null);
         REPLIES.put(id, request);
         boolean sent = false;
         try {
-            sent = send(gui, recipe, allowed, id);
+            sent = running(gui, task) && send(gui, recipe, allowed, id, expected);
             if (!sent) return 0;
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-            while (gui.mc.currentScreen == gui && AutoCraftingManager.processing() && System.nanoTime() < deadline) {
+            Integer done = awaitBatch(gui, task, request);
+            if (done != null) return done;
+            if (DEBUG_AUTO_TRANSFER && running(gui, task)) LOG.debug("Worker stopped waiting for machine batch {}", id);
+            return 0;
+        } finally {
+            if (!sent && REPLIES.remove(id, request)) MeContinuation.release(task, id);
+        }
+    }
+
+    private static Integer awaitBatch(GuiContainer gui, MeContinuation.Task task, ProcessingRequest request) {
+        try {
+            while (running(gui, task) && request.waiting()) {
                 Integer count = request.response.poll(100, TimeUnit.MILLISECONDS);
-                if (count == null) continue;
-                if (count >= 0) return count;
-                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                if (count != null) return count;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } finally {
-            if ((!sent || !MeContinuation.tracking(request.task)) && REPLIES.remove(id, request)) {
-                MeContinuation.release(request.task, id);
-            }
         }
-        return 0;
+        return null;
     }
 
     static void processed(int id, int count) {
-        ProcessingRequest request = count >= 0 ? REPLIES.remove(id) : REPLIES.get(id);
-        if (request != null) {
-            request.lastReply = System.nanoTime();
-            if (count >= 0) MeContinuation.recorded(request.task, request.step, id, count);
-            request.response.offer(count);
+        ProcessingRequest request = REPLIES.get(id);
+        if (request == null || request.tracked) return;
+        request.lastReply = System.nanoTime();
+        if (count >= 0 && REPLIES.remove(id, request)) {
+            int done = MeContinuation.recorded(request.task, request.step, id, Math.min(count, request.crafts), true);
+            if (DEBUG_AUTO_TRANSFER) LOG.debug("Received machine batch {} completion for {} rounds", id, done);
+            request.response.offer(done);
+        }
+    }
+
+    static void processed(int id, int dimension, ChunkPosition controller, int submitted, int completed,
+            int active, int elapsed, int duration, boolean running, boolean finished) {
+        ProcessingRequest request = REPLIES.get(id);
+        if (request == null || !request.tracked || request.dimension != dimension || !request.controller.equals(controller)
+                || submitted > request.crafts || finished && !REPLIES.remove(id, request)) return;
+        request.lastReply = System.nanoTime();
+        int done = MeContinuation.recorded(request.task, request.step, id, completed, finished);
+        if (running || done > request.completed) request.lastMovement = request.lastReply;
+        request.completed = done;
+        if (submitted > 0) {
+            CraftingProgress.update(request.step, dimension, controller, request.task,
+                    id, active, elapsed, duration, running, finished);
+        }
+        if (finished) {
+            if (DEBUG_AUTO_TRANSFER) LOG.debug("Received machine batch {} completion for {}/{} loaded rounds", id, done, submitted);
+            request.response.offer(done);
         }
     }
 
     static void disconnect() {
+        REPLIES.forEach((id, request) -> MeContinuation.release(request.task, id));
         REPLIES.clear();
+        CraftingProgress.clear();
     }
 
     private static final class ProcessingRequest {
         final RecipeId step;
         final MeContinuation.Task task;
-        final BlockingQueue<Integer> response = new LinkedBlockingQueue<>();
+        final int dimension;
+        final ChunkPosition controller;
+        final int crafts;
+        final boolean tracked;
+        final BlockingQueue<Integer> response = new ArrayBlockingQueue<>(1);
         volatile long lastReply = System.nanoTime();
+        volatile long lastMovement = lastReply;
+        int completed;
 
-        ProcessingRequest(RecipeId step, MeContinuation.Task task) {
+        boolean waiting() {
+            long now = System.nanoTime();
+            return now - lastReply < REPLY_TIMEOUT && (!tracked || now - lastMovement < STALL_WAIT);
+        }
+
+        ProcessingRequest(RecipeId step, MeContinuation.Task task, int dimension, ChunkPosition controller, int crafts,
+                boolean tracked) {
             this.step = step;
             this.task = task;
+            this.dimension = dimension;
+            this.controller = controller;
+            this.crafts = crafts;
+            this.tracked = tracked;
         }
     }
 
@@ -387,45 +505,111 @@ public final class TransferOverlay implements IOverlayHandler {
         return (stack.getChance() == 0 || stack.realStackSize == 0) && GTUtility.isAnyIntegratedCircuit(stack.item);
     }
 
-    private final class Preview {
+    private final class Preview implements TransferPlanner.Capacity {
         final MachineRecipe recipe = new MachineRecipe();
         final List<ItemOverlayState> states = new ArrayList<>();
-        final List<Port> group;
-        final Map<Integer, List<ItemStack>> loaded = new HashMap<>();
-        final List<ItemStack> stock = new ArrayList<>();
-        final int firstContainer;
-        final List<FluidStack> delivery;
+        final List<Integer> itemLanes = new ArrayList<>();
+        final List<Integer> itemLimits = new ArrayList<>();
+        final List<Integer> tankLanes = new ArrayList<>();
+        final Stock stock;
+        boolean configurableCircuit;
         int missing;
 
         Preview(List<Port> group, List<PositionedStack> ingredients, List<ItemStack> smelting,
                 List<ItemStack> items, List<FluidStack> fluids) {
-            this.group = group;
-            delivery = fluids;
             recipe.ordered = snapshot.ordered;
-            for (Port port : group) {
-                if (!port.canRoute(MachineSnapshot.ITEM)) continue;
-                List<ItemStack> lane = loaded.computeIfAbsent(recipe.ordered ? port.index : -1, key -> new ArrayList<>());
-                if (port.pos.equals(opened) && !MachineWindow.hasManualMoldSlots(open)) {
-                    for (Slot slot : inputs) {
-                        if (!slot.getHasStack()) continue;
-                        lane.add(slot.getStack());
-                        if (recipe.ordered) break;
-                    }
-                } else lane.addAll(port.items);
-            }
-            for (Slot slot : outputs) if (slot.getHasStack()) stock.add(slot.getStack());
-            firstContainer = stock.size();
-            stock.addAll(PreparationClient.stagedItems());
+            List<ItemStack> installed = new ArrayList<>();
+            List<FluidStack> tanks = new ArrayList<>();
+            for (Port port : group) if (port.pos.equals(opened)) addPort(port, installed, tanks);
+            for (Port port : group) if (!port.pos.equals(opened)) addPort(port, installed, tanks);
             ItemStack[] player = screen.mc.thePlayer.inventory.mainInventory;
-            for (int i = 0; i < Math.min(player.length, StockMoves.PLAYER_STORAGE_SLOTS); i++) {
-                if (player[i] != null && player[i].stackSize > 0) stock.add(player[i]);
-            }
-            stock.addAll(items);
+            ItemStack[] inventory = new ItemStack[Math.min(player.length, StockMoves.PLAYER_STORAGE_SLOTS)];
+            for (int i = 0; i < inventory.length; i++) inventory[i] = player[(i + InventoryPlayer.getHotbarSize()) % inventory.length];
+            List<ItemStack> staged = new ArrayList<>(PreparationClient.stagedItems());
+            staged.addAll(items);
+            stock = new Stock(installed.toArray(new ItemStack[0]), outputs.stream().map(Slot::getStack).toArray(ItemStack[]::new),
+                    staged.toArray(new ItemStack[0]), inventory);
+            stock.cover = MachineWindow.coverStock(screen.inventorySlots, open);
+            if (special != null) stock.special = special.getStack();
+            stock.tanks = tanks.toArray(new FluidStack[0]);
+            if (open instanceof MTEBasicMachine) stock.outputTank = ((MTEBasicMachine) open).getDrainableStack();
+            List<FluidStack> stagedFluids = new ArrayList<>(PreparationClient.stagedFluids());
+            stagedFluids.addAll(fluids);
+            stock.stagedFluids = stagedFluids.toArray(new FluidStack[0]);
             evaluate(ingredients, smelting);
+        }
+
+        private void addPort(Port port, List<ItemStack> installed, List<FluidStack> tanks) {
+            if (port.networked || port.kinds == 0) return;
+            boolean local = port.pos.equals(opened);
+            MetaTileEntity owner = local ? open : MachinePorts.machine(screen.mc.theWorld, port.pos);
+            if (owner instanceof MTEBasicTank) configurableCircuit |= MachineWindow.GregTech.canConfigureCircuit(owner);
+            int lane = recipe.ordered ? port.index : -1;
+            if (port.canRoute(MachineSnapshot.ITEM)) {
+                List<ItemStack> items = port.items;
+                int slots = items.size();
+                if (local && !inputs.isEmpty() && !MachineWindow.hasManualMoldSlots(open)) {
+                    items = new ArrayList<>();
+                    for (Slot slot : inputs) {
+                        if (!recipe.ordered || slot.getHasStack()) items.add(slot.getStack());
+                    }
+                    slots = inputs.size();
+                } else if (owner != null) {
+                    int physicalSlots = 0;
+                    for (int i = 0; i < owner.getInventoryHandler().getSlots(); i++) {
+                        if (MachineWindow.GregTech.itemSlot(owner, i)) physicalSlots++;
+                    }
+                    slots = Math.max(slots, physicalSlots);
+                } else if (slots == 0) {
+                    slots = 1;
+                }
+                if (recipe.ordered) slots = Math.min(1, slots);
+                for (int i = 0; i < slots; i++) {
+                    ItemStack stack = i < items.size() ? items.get(i) : null;
+                    installed.add(stack);
+                    itemLanes.add(lane);
+                    itemLimits.add(local && !recipe.ordered && !MachineWindow.hasManualMoldSlots(open) && i < inputs.size()
+                            ? inputs.get(i).getSlotStackLimit() : 64);
+                }
+            }
+            if (port.canRoute(MachineSnapshot.FLUID)) {
+                int slots = Math.max(port.fluidSlots, port.fluids.size());
+                if (recipe.ordered) slots = Math.min(1, slots);
+                for (int i = 0; i < slots; i++) {
+                    tanks.add(i < port.fluids.size() ? port.fluids.get(i) : null);
+                    tankLanes.add(lane);
+                }
+            }
+        }
+
+        @Override public int itemLane(int slot) { return itemLanes.get(slot); }
+        @Override public int tankLane(int slot) { return tankLanes.get(slot); }
+        @Override public boolean keepUnrelated() { return !(open instanceof MTEBasicMachine); }
+        @Override public int coverLimit(int slot, ItemStack stack) { return 1; }
+
+        @Override
+        public int limit(int slot, ItemStack stack) {
+            int limit = slot >= 0 ? itemLimits.get(slot) : special == null ? 0 : special.getSlotStackLimit();
+            return Math.min(limit, stack.getMaxStackSize());
+        }
+
+        @Override
+        public int tankLimit(int slot, FluidStack fluid, FluidStack[] contents) {
+            return open instanceof MTEBasicMachine ? ((MTEBasicMachine) open).getCapacity() : Integer.MAX_VALUE;
+        }
+
+        @Override
+        public boolean reusableItem(int slot, ItemStack stack) {
+            RecipeMap<?> map = recipeMap();
+            if (map == null) return false;
+            Set<GTUtility.ItemId> tools = map.getNonConsumedInputItemIds();
+            return tools.contains(GTUtility.ItemId.create(stack)) || tools.contains(GTUtility.ItemId.createAsWildcardWithNBT(stack));
         }
 
         private void evaluate(List<PositionedStack> ingredients, List<ItemStack> smelting) {
             Map<PositionedStack, Ingredient> required = new IdentityHashMap<>();
+            Map<PositionedStack, FluidInput> requiredFluids = new IdentityHashMap<>();
+            Set<PositionedStack> circuits = Collections.newSetFromMap(new IdentityHashMap<>());
             if (smelting != null) {
                 if (smelting.isEmpty()) {
                     missing++;
@@ -436,64 +620,86 @@ public final class TransferOverlay implements IOverlayHandler {
                 required.put(ingredients.get(0), input);
             }
             int itemSlot = 0;
+            int fluidSlot = 0;
             for (PositionedStack position : ingredients) {
                 if (!(position instanceof FixedPositionedStack)) continue;
                 FixedPositionedStack stack = (FixedPositionedStack) position;
-                if (stack.isFluid() || !stack.isInput() && !(open instanceof MTEBasicMachine)) continue;
-                if (!recipe.ordered && circuit(stack)) {
-                    recipe.circuit = stack.item.getItemDamage();
-                    continue;
-                }
-                int lane = recipe.ordered ? itemSlot++ : -1;
-                Ingredient input = new Ingredient(choices(stack, lane), stack.getChance() == 0 ? 0 : stack.realStackSize, lane);
-                if (stack.isInput()) recipe.inputs.add(input);
-                else recipe.special = input;
-                required.put(stack, input);
-            }
-            List<Ingredient> shortages = new ArrayList<>(recipe.inputs);
-            shortages.sort(Comparator.comparingInt(input -> input.choices.size()));
-            if (recipe.special != null) shortages.add(recipe.special);
-            int mold = recipe.moldIndex(molds);
-            shortages.removeIf(input -> {
-                int needed = Math.max(1, input.amount);
-                if (input == recipe.special) {
-                    if (special != null && input.accepts(special.getStack())) needed -= special.getStack().stackSize;
-                } else if (input.amount == 0 && mold >= 0 && input.accepts(molds.get(mold))) {
-                    needed = 0;
-                } else {
-                    needed = claim(input, loaded.getOrDefault(input.lane, Collections.emptyList()), needed);
-                }
-                return claim(input, stock, needed) <= 0;
-            });
-            int fluidSlot = 0;
-            for (PositionedStack position : ingredients) {
-                boolean supplied = !shortages.contains(required.get(position));
-                if (position instanceof FixedPositionedStack && ((FixedPositionedStack) position).isFluid()
-                        && (!(open instanceof MTEBasicMachine) || ((MTEBasicMachine) open).getCapacity() > 0)) {
+                if (stack.isFluid()) {
+                    if (open instanceof MTEBasicMachine && ((MTEBasicMachine) open).getCapacity() <= 0) continue;
                     int lane = recipe.ordered ? fluidSlot++ : -1;
                     FluidStack fluid = chooseFluid(position, lane);
                     if (fluid != null) {
-                        supplied = enough(fluid, lane);
                         recipe.addFluid(fluid, lane);
+                        requiredFluids.put(position, new FluidInput(fluid, lane));
                     }
+                    continue;
                 }
+                boolean specialSlot = !stack.isInput();
+                if (specialSlot && !(open instanceof MTEBasicMachine)) continue;
+                if (!specialSlot && !recipe.ordered && circuit(stack)) {
+                    recipe.circuit = stack.item.getItemDamage();
+                    circuits.add(position);
+                    continue;
+                }
+                int lane = recipe.ordered ? itemSlot++ : -1;
+                int amount = stack.getChance() == 0 || specialSlot && MachineRecipe.reusableSpecial(open) ? 0 : stack.realStackSize;
+                Ingredient input = new Ingredient(choices(stack, lane, amount == 0, specialSlot), amount, lane);
+                if (specialSlot) recipe.special = input;
+                else recipe.inputs.add(input);
+                required.put(stack, input);
+            }
+            int mold = recipe.ordered ? -1 : recipe.moldIndex(molds);
+            ItemStack virtual = mold < 0 ? null : molds.get(mold);
+            boolean configurableMold = selectMoldAvailable(mold);
+            TransferPlanner planner = new TransferPlanner(recipe, virtual, stock, this);
+            TransferPlanner.Assessment assessment = planner.assess();
+            for (PositionedStack position : ingredients) {
+                FluidInput fluid = requiredFluids.get(position);
+                Ingredient input = required.get(position);
+                boolean supplied = fluid == null ? assessment.supplied(input) : assessment.supplied(fluid.fluid, fluid.lane);
+                if (!configurableMold && input != null && input.reusable() && input.accepts(virtual)) supplied = false;
+                if (circuits.contains(position) && recipe.circuit > 0 && !configurableCircuit) supplied = false;
                 if (!supplied) missing++;
                 states.add(new ItemOverlayState(position, supplied));
             }
+            if ((!assessment.complete || !configurableMold) && missing == 0) missing++;
         }
 
-        private List<ItemStack> choices(PositionedStack stack, int lane) {
+        private boolean selectMoldAvailable(int mold) {
+            if (recipe.ordered || molds.isEmpty() || !(open instanceof MTEBasicMachine)
+                    || ((MTEBasicMachine) open).mMaxProgresstime <= 0) return true;
+            IntSyncValue selector = MachineWindow.Modular.moldSelector(screen.inventorySlots);
+            return selector != null && selector.getIntValue() == mold;
+        }
+
+        private List<ItemStack> choices(PositionedStack stack, int lane, boolean reusable, boolean specialSlot) {
             List<ItemStack> result = new ArrayList<>();
             for (ItemStack choice : stack.items) {
-                if (choice != null && (stack.items.length == 1 || stock.stream().anyMatch(item -> MachineRecipe.matches(choice, item))
-                        || loaded.getOrDefault(lane, Collections.emptyList()).stream().anyMatch(item -> MachineRecipe.matches(choice, item))
-                        || molds.stream().anyMatch(item -> MachineRecipe.matches(choice, item))
-                        || special != null && special.getHasStack() && MachineRecipe.matches(choice, special.getStack()))) {
+                if (choice == null || (stack.items.length > 1 && !available(choice, lane, reusable, specialSlot))) continue;
+                if (result.stream().noneMatch(selected -> StockMoves.sameItem(choice, selected))) {
                     result.add(StockMoves.copyWithCount(choice, 1));
                 }
             }
             if (result.isEmpty()) result.add(StockMoves.copyWithCount(stack.item, 1));
             return result;
+        }
+
+        private boolean available(ItemStack choice, int lane, boolean reusable, boolean specialSlot) {
+            if (specialSlot) {
+                if (MachineRecipe.matches(choice, stock.special)) return true;
+            } else {
+                for (int i = 0; i < stock.inputs.length; i++) {
+                    if (itemLane(i) == lane && MachineRecipe.matches(choice, stock.inputs[i])) return true;
+                }
+                if (reusable && !recipe.ordered && molds.stream().anyMatch(mold -> MachineRecipe.matches(choice, mold))) return true;
+            }
+            for (ItemStack[] source : new ItemStack[][] {stock.outputs, stock.staged, stock.player}) {
+                for (ItemStack item : source) if (MachineRecipe.matches(choice, item)) return true;
+            }
+            if (reusable) {
+                for (ItemStack item : stock.cover) if (MachineRecipe.matches(choice, item)) return true;
+            }
+            return false;
         }
 
         private FluidStack chooseFluid(PositionedStack stack, int lane) {
@@ -516,9 +722,9 @@ public final class TransferOverlay implements IOverlayHandler {
 
         private long stored(FluidStack fluid, int lane) {
             long held = 0;
-            for (Port port : group) {
-                if (recipe.ordered && port.index != lane) continue;
-                for (FluidStack tank : port.fluids) if (fluid.isFluidEqual(tank)) held += tank.amount;
+            for (int i = 0; i < stock.tanks.length; i++) {
+                FluidStack tank = stock.tanks[i];
+                if (tankLane(i) == lane && fluid.isFluidEqual(tank)) held += tank.amount;
             }
             return held;
         }
@@ -532,34 +738,16 @@ public final class TransferOverlay implements IOverlayHandler {
                 else otherLanes += Math.max(0, input.fluid.amount - stored(fluid, input.lane));
             }
             needed = Math.max(0, needed) + otherLanes;
-            if (open instanceof MTEBasicMachine) {
-                FluidStack output = ((MTEBasicMachine) open).getDrainableStack();
-                if (fluid.isFluidEqual(output)) needed -= output.amount;
-            }
-            for (FluidStack staged : PreparationClient.stagedFluids()) {
-                if (fluid.isFluidEqual(staged)) needed -= staged.amount;
-            }
-            for (FluidStack staged : delivery) {
-                if (fluid.isFluidEqual(staged)) needed -= staged.amount;
-            }
-            for (int i = firstContainer; i < stock.size() && needed > 0; i++) {
-                ItemStack stack = stock.get(i);
-                FluidStack content = MachineRecipe.content(stack);
-                if (fluid.isFluidEqual(content)) needed -= (long) stack.stackSize * content.amount;
+            if (fluid.isFluidEqual(stock.outputTank)) needed -= stock.outputTank.amount;
+            for (FluidStack staged : stock.stagedFluids) if (fluid.isFluidEqual(staged)) needed -= staged.amount;
+            for (ItemStack[] source : new ItemStack[][] {stock.staged, stock.player}) {
+                for (ItemStack stack : source) {
+                    FluidStack content = MachineRecipe.content(stack);
+                    if (fluid.isFluidEqual(content)) needed -= (long) stack.stackSize * content.amount;
+                }
             }
             return needed <= 0;
         }
-    }
-
-    private static int claim(Ingredient ingredient, List<ItemStack> stacks, int required) {
-        for (int i = 0; i < stacks.size() && required > 0; i++) {
-            ItemStack stack = stacks.get(i);
-            if (!ingredient.accepts(stack)) continue;
-            int taken = Math.min(stack.stackSize, required);
-            stacks.set(i, taken == stack.stackSize ? null : StockMoves.copyWithCount(stack, stack.stackSize - taken));
-            required -= taken;
-        }
-        return required;
     }
 
     public IRecipeOverlayRenderer ghosts(IRecipeHandler handler, int recipe) {

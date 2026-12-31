@@ -14,7 +14,6 @@ import net.minecraftforge.fluids.FluidStack;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
-import cr.chromapie.neikit.MachineReadiness.Allocation;
 import cr.chromapie.neikit.MachineReadiness.Demand;
 import cr.chromapie.neikit.MachineReadiness.OrderedInput;
 import cr.chromapie.neikit.MachineReadiness.Supply;
@@ -102,19 +101,24 @@ public final class MachineFluids {
                 entry.amount = Math.max(0, entry.amount);
                 supplies.add(new Supply(null, entry.fluid, entry.amount, entry.source == null));
             }
-            Allocation allocation = new Allocation(demands, supplies);
+            StockAllocation allocation = new StockAllocation(demands.size(), supplies.size(),
+                    j -> supplies.get(j).remaining, (i, j) -> demands.get(i).matches(supplies.get(j).fluid)
+                            ? supplies.get(j).remaining : 0);
             for (int i = 0; i < demands.size(); i++) {
                 long needed = demands.get(i).shortfall;
                 missing += needed - allocation.satisfy(i, needed);
             }
             for (int i = 0; i < demands.size(); i++) {
-                long amount = 0;
-                for (long assigned : allocation.assigned[i]) amount += assigned;
+                long amount = allocation.assigned(i);
                 amount += allocation.satisfy(i, demands.get(i).requested - amount);
                 if (amount > 0) loaded.put(ingredients.get(i), amount);
                 supplied += amount;
             }
-            for (int i = 0; i < supplies.size(); i++) withdrawals.get(i).amount -= supplies.get(i).remaining;
+            for (int j = 0; j < supplies.size(); j++) {
+                long amount = 0;
+                for (int i = 0; i < demands.size(); i++) amount += allocation.assigned(i, j);
+                withdrawals.get(j).amount = amount;
+            }
             withdrawals.removeIf(entry -> entry.amount == 0);
         }
     }

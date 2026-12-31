@@ -2,8 +2,10 @@ package cr.chromapie.neikit;
 
 import java.awt.Color;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +70,7 @@ public final class Plan {
     final List<Step> displaySteps;
     final List<Step> blocked;
     final transient RecipeId preview;
+    private final transient CraftableRounds stock;
 
     private Plan(State state) {
         this(state, Collections.emptyList(), Collections.emptyList(), false, Collections.emptyList(), null);
@@ -80,12 +83,42 @@ public final class Plan {
 
     private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps,
             RecipeId preview) {
+        this(state, steps, blocked, workbenchReady, displaySteps, preview, null);
+    }
+
+    private Plan(State state, List<Step> steps, List<Step> blocked, boolean workbenchReady, List<Step> displaySteps,
+            RecipeId preview, CraftableRounds stock) {
         this.preview = preview;
+        this.stock = stock;
         this.state = state;
         this.workbenchReady = workbenchReady;
         this.steps = Collections.unmodifiableList(steps);
         this.displaySteps = Collections.unmodifiableList(displaySteps);
         this.blocked = Collections.unmodifiableList(blocked);
+    }
+
+    Plan withStock(CraftableRounds stock) {
+        return new Plan(state, steps, blocked, workbenchReady, displaySteps, preview, stock)
+                .withCraftableRounds(Collections.emptyMap());
+    }
+
+    Plan withCraftableRounds(Map<RecipeId, List<CraftableRounds.Machine>> live) {
+        if (stock == null) return this;
+        Map<RecipeId, Long> counts = stock.count(this, live);
+        Map<Step, Step> changed = new IdentityHashMap<>();
+        for (List<Step> group : Arrays.asList(steps, blocked)) {
+            for (Step step : group) {
+                long count = counts.getOrDefault(step.recipe, 0L);
+                if (step.craftableCrafts != count) changed.put(step, step.withCraftableCrafts(count));
+            }
+        }
+        if (changed.isEmpty()) return this;
+        return new Plan(state, replace(steps, changed), replace(blocked, changed), workbenchReady,
+                replace(displaySteps, changed), preview, stock);
+    }
+
+    private static List<Step> replace(List<Step> steps, Map<Step, Step> updated) {
+        return steps.stream().map(step -> updated.getOrDefault(step, step)).collect(Collectors.toList());
     }
 
     Plan forMachine(List<Step> matching, RecipeId selected) {
@@ -104,12 +137,12 @@ public final class Plan {
                 focus = step;
             }
         }
-        if (focus == null) return preview == null ? this : new Plan(steps, blocked, workbenchReady, displaySteps, null);
+        if (focus == null) return preview == null ? this : new Plan(state, steps, blocked, workbenchReady, displaySteps, null, stock);
         if (focus.recipe.equals(preview) && !displaySteps.isEmpty() && displaySteps.get(0) == focus) return this;
         List<Step> display = new ArrayList<>(displaySteps);
         display.remove(focus);
         display.add(0, focus);
-        return new Plan(steps, blocked, workbenchReady, display, focus.recipe);
+        return new Plan(state, steps, blocked, workbenchReady, display, focus.recipe, stock);
     }
 
     RecipeId unfinishedSelection(RecipeId selected) {
@@ -123,6 +156,7 @@ public final class Plan {
     static final class Step {
         final Status status;
         final long crafts;
+        final long craftableCrafts;
         final long batchCrafts;
         final long processedCrafts;
         final transient RecipeId recipe;
@@ -153,7 +187,16 @@ public final class Plan {
                 List<ItemStack> reusableItems, List<Product> items,
                 List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
                 RecipeId recipe, int recipeColor, long batchCrafts, long processedCrafts) {
+            this(status, crafts, handlerId, handler, circuits, reusableItems, items, machineDemands, orderedInputs,
+                    recipe, recipeColor, batchCrafts, processedCrafts, 0);
+        }
+
+        private Step(Status status, long crafts, String handlerId, String handler, List<ItemStack> circuits,
+                List<ItemStack> reusableItems, List<Product> items,
+                List<MachineReadiness.Demand> machineDemands, List<MachineReadiness.OrderedInput> orderedInputs,
+                RecipeId recipe, int recipeColor, long batchCrafts, long processedCrafts, long craftableCrafts) {
             this.recipe = recipe;
+            this.craftableCrafts = craftableCrafts;
             this.batchCrafts = batchCrafts;
             this.processedCrafts = processedCrafts;
             this.status = status;
@@ -182,6 +225,11 @@ public final class Plan {
                 List<MachineReadiness.OrderedInput> orderedInputs) {
             this(status, crafts, handlerId, handler, circuits, reusableItems, items, machineDemands, orderedInputs,
                     null, 0, 0);
+        }
+
+        Step withCraftableCrafts(long count) {
+            return new Step(status, crafts, handlerId, handler, circuits, inputIcons.subList(circuits.size(), inputIcons.size()),
+                    items, machineDemands, orderedInputs, recipe, recipeColor, batchCrafts, processedCrafts, count);
         }
 
         List<ItemStack> inputIcons() {

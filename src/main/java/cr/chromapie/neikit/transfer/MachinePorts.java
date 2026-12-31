@@ -4,8 +4,14 @@ import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -33,7 +39,6 @@ import cr.chromapie.neikit.NeiKit;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.StockMoves;
 import cr.chromapie.neikit.transfer.TransferPlanner.Stock;
-import gregtech.api.interfaces.IConfigurationCircuitSupport;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
@@ -42,12 +47,24 @@ import gregtech.api.metatileentity.implementations.MTEBasicTank;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
 import gregtech.api.metatileentity.implementations.MTEHatchMultiInput;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
+import gregtech.api.objects.ItemData;
+import gregtech.api.recipe.RecipeMap;
+import gregtech.api.util.GTOreDictUnificator;
+import gregtech.api.util.GTRecipe;
+import gregtech.api.util.GTRecipe.RecipeItemInput;
+import gregtech.api.util.GTUtility;
+import gregtech.api.util.GTUtility.ItemId;
 import gregtech.api.util.item.GhostCircuitItemStackHandler;
 import gregtech.common.tileentities.machines.IDualInputHatch;
 import gregtech.common.tileentities.machines.MTEHatchInputBusME;
 
 final class MachinePorts implements TransferPlanner.Capacity {
+    private static final Map<MetaTileEntity, Map<MetaTileEntity, Set<ItemStack>>> INSTALLED_TOOLS = new WeakHashMap<>();
+
     private final List<Input> inputs = new ArrayList<>();
+    private final List<Input> coverSlots = new ArrayList<>();
+    private final List<IItemHandlerModifiable> covers;
+    private final Map<ItemId, Boolean> knownTools = new HashMap<>();
     private final List<Tank> tanks = new ArrayList<>();
     private final List<MetaTileEntity> owners = new ArrayList<>();
     private final List<GhostCircuitItemStackHandler> circuits = new ArrayList<>();
@@ -57,6 +74,9 @@ final class MachinePorts implements TransferPlanner.Capacity {
     private final int mold;
     private final List<ItemStack> molds;
     private final Container container;
+    private final MetaTileEntity openedOwner;
+    private final ChunkPosition opened;
+    private final IntSyncValue selector;
     final MetaTileEntity controller;
     private final MachineRecipe recipe;
 
@@ -66,10 +86,17 @@ final class MachinePorts implements TransferPlanner.Capacity {
         this.recipe = recipe;
         this.controller = controller;
         this.container = player.openContainer;
+        this.opened = opened;
+        openedOwner = machine(player.worldObj, opened);
         basic = controller instanceof MTEBasicMachine ? (MTEBasicMachine) controller : null;
         staged = Preparation.subscribedItems(player);
-        molds = MachineWindow.virtualMolds(container);
+        molds = recipe.ordered ? Collections.emptyList() : MachineWindow.virtualMolds(container);
+        selector = molds.isEmpty() ? null : MachineWindow.Modular.moldSelector(container);
         mold = recipe.moldIndex(molds);
+        covers = MachineWindow.coverInventories(container, openedOwner);
+        for (IItemHandlerModifiable cover : covers) {
+            for (int i = 0; i < cover.getSlots(); i++) coverSlots.add(new Input(openedOwner, cover, i, -1));
+        }
         if (basic != null) {
             for (int i = 0; i < basic.mInputSlotCount; i++) inputs.add(new Input(basic, basic.getInputSlot() + i, -1));
             if (basic.getCapacity() > 0) singleTank(basic, -1);
@@ -91,11 +118,8 @@ final class MachinePorts implements TransferPlanner.Capacity {
     private void register(MetaTileEntity owner) {
         if (owners.contains(owner)) return;
         owners.add(owner);
-        if (!recipe.ordered && owner instanceof IConfigurationCircuitSupport && ((IConfigurationCircuitSupport) owner).allowSelectCircuit()) {
-            int slot = ((IConfigurationCircuitSupport) owner).getCircuitSlot();
-            if (slot < 0 || slot >= owner.getInventoryHandler().getSlots()) return;
-            ItemStack current = owner.getInventoryHandler().getStackInSlot(slot);
-            if (current == null || current.stackSize == 0) circuits.add(new GhostCircuitItemStackHandler(owner));
+        if (!recipe.ordered && MachineWindow.GregTech.canConfigureCircuit(owner)) {
+            circuits.add(new GhostCircuitItemStackHandler(owner));
         }
     }
 
@@ -179,7 +203,49 @@ final class MachinePorts implements TransferPlanner.Capacity {
     @Override public boolean keepUnrelated() { return basic == null; }
 
     @Override
+    public int coverLimit(int slot, ItemStack stack) {
+        Input target = coverSlots.get(slot);
+        return target.handler.isItemValid(target.index, stack)
+                ? Math.min(target.handler.getSlotLimit(target.index), stack.getMaxStackSize()) : 0;
+    }
+
+    @Override
+    public boolean reusableItem(int slot, ItemStack stack) {
+        if (stack == null || stack.stackSize != 1) return false;
+        Map<MetaTileEntity, Set<ItemStack>> tools = INSTALLED_TOOLS.get(controller);
+        MetaTileEntity owner = slot < 0 ? basic : inputs.get(slot).owner;
+        Set<ItemStack> ownerTools = tools == null ? null : tools.get(owner);
+        if (ownerTools != null && ownerTools.contains(stack)) return true;
+        return basic != null && slot >= 0 && knownTools.computeIfAbsent(ItemId.create(stack), id -> exclusivelyReusable(stack));
+    }
+
+    private boolean exclusivelyReusable(ItemStack stack) {
+        RecipeMap<?> map = basic.getRecipeMap();
+        if (!registeredTool(map, stack)) return false;
+        ItemData association = GTOreDictUnificator.getAssociation(stack);
+        for (GTRecipe candidate : map.getAllRecipes()) {
+            for (RecipeItemInput input : candidate.getCachedCombinedItemInputs()) {
+                if (input.inputAmount > 0 && input.matchesRecipe(association, stack)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean registeredTool(RecipeMap<?> map, ItemStack stack) {
+        if (map == null || GTUtility.isAnyIntegratedCircuit(stack)) return false;
+        Set<ItemId> reusable = map.getNonConsumedInputItemIds();
+        return reusable.contains(ItemId.create(stack)) || reusable.contains(ItemId.createAsWildcardWithNBT(stack))
+                || stack.hasTagCompound() && MachineRecipe.content(stack) == null
+                        && (reusable.contains(ItemId.createWithoutNBT(stack)) || reusable.contains(ItemId.createAsWildcard(stack)));
+    }
+
+    @Override
     public int limit(int slot, ItemStack stack) {
+        return limit(slot, stack, null);
+    }
+
+    @Override
+    public int limit(int slot, ItemStack stack, ItemStack[] contents) {
         if (slot < 0) {
             if (basic == null) return 0;
             slot = basic.getSpecialSlotIndex();
@@ -191,9 +257,28 @@ final class MachinePorts implements TransferPlanner.Capacity {
                 && !(target.owner instanceof MTEHatchInputBusME)) {
             MTEHatchInputBus bus = (MTEHatchInputBus) target.owner;
             IGregTechTileEntity base = bus.getBaseMetaTileEntity();
-            if (!bus.allowPutStack(base, target.index, base.getFrontFacing(), stack)) return 0;
+            boolean allowed = contents != null && bus.getClass() == MTEHatchInputBus.class && !bus.disableLimited
+                    ? limitedBusInput(bus, target.index, stack, contents)
+                    : bus.allowPutStack(base, target.index, base.getFrontFacing(), stack);
+            if (!allowed) return 0;
         }
         return target.owner.getStackSizeLimit(target.index, stack);
+    }
+
+    private boolean limitedBusInput(MTEHatchInputBus bus, int target, ItemStack stack, ItemStack[] contents) {
+        if (!bus.disableFilter && bus.mRecipeMap != null && !bus.mRecipeMap.containsInput(stack)) return false;
+        // Evaluate GT's one-stack rule with removals and additions already selected by the planner.
+        ItemStack[] current = new ItemStack[bus.getSizeInventory()];
+        for (int i = 0; i < current.length; i++) current[i] = bus.getStackInSlot(i);
+        for (int i = 0; i < inputs.size(); i++) {
+            Input input = inputs.get(i);
+            if (input.owner == bus) current[input.index] = contents[i];
+        }
+        ItemStack unified = GTOreDictUnificator.get_nocopy(stack);
+        for (int i = 0; i < current.length; i++) {
+            if (GTUtility.areStacksEqual(unified, current[i])) return i == target;
+        }
+        return current[target] == null;
     }
 
     @Override
@@ -222,7 +307,14 @@ final class MachinePorts implements TransferPlanner.Capacity {
         for (int i = 0; i < inventory.length; i++) inventory[i] = player.inventory.mainInventory[playerSlot(i, inventory.length)];
         for (int i = 0; i < preparation.length; i++) preparation[i] = staged.getStackInSlot(i);
         Stock state = new Stock(items, outputs, preparation, inventory);
-        if (includeInventory && !recipe.fluids.isEmpty()) state.stagedFluids = Preparation.subscribedFluids(player).toArray(new FluidStack[0]);
+        if (includeInventory) {
+            state.cover = new ItemStack[coverSlots.size()];
+            for (int i = 0; i < state.cover.length; i++) {
+                ItemStack stack = coverSlots.get(i).get();
+                state.cover[i] = stack == null ? null : stack.copy();
+            }
+            if (!recipe.fluids.isEmpty()) state.stagedFluids = Preparation.subscribedFluids(player).toArray(new FluidStack[0]);
+        }
         if (basic != null) {
             state.special = basic.inventoryHandler.getStackInSlot(basic.getSpecialSlotIndex());
             state.outputTank = basic.getDrainableStack();
@@ -245,29 +337,38 @@ final class MachinePorts implements TransferPlanner.Capacity {
     }
 
     boolean canConfigure() {
-        return recipe.circuit <= 0 || !circuits.isEmpty();
+        if (recipe.circuit > 0 && circuits.isEmpty()) return false;
+        return selector == null || basic == null || !running() || currentMold(selector) == mold;
     }
 
     boolean apply(Stock before, Stock after) {
+        if (player.openContainer != container || !controller.isValid() || openedOwner == null
+                || machine(player.worldObj, opened) != openedOwner || MachineWindow.tile(container) != openedOwner.getBaseMetaTileEntity()
+                || !container.canInteractWith(player) || player.inventory.getItemStack() != null) return false;
+        if (selector != null && MachineWindow.Modular.moldSelector(container) != selector) return false;
+        boolean coverChanged = false;
+        for (int i = 0; i < after.cover.length; i++) coverChanged |= before.cover[i] != after.cover[i];
+        if (coverChanged && !sameCovers()) return false;
+        for (int i = 0; i < after.cover.length; i++) {
+            ItemStack next = after.cover[i];
+            if (before.cover[i] != next && next != null && next.stackSize > coverLimit(i, next)) return false;
+        }
         FluidStack[] current = new FluidStack[tanks.size()];
         for (int i = 0; i < tanks.size(); i++) current[i] = tanks.get(i).read.get();
         for (int i = 0; i < tanks.size(); i++) {
             if (before.tanks[i] == after.tanks[i]) continue;
             FluidStack previous = before.tanks[i];
             FluidStack next = after.tanks[i];
-            if (previous == null ? current[i] != null : !previous.isFluidStackIdentical(current[i])) return false;
-            if (next == null || next.amount > tankLimit(i, next, current)) return false;
+            if (!sameFluid(previous, current[i]) || next == null || next.amount > tankLimit(i, next, current)) return false;
         }
-        IntSyncValue selector = molds.isEmpty() ? null : MachineWindow.Modular.moldSelector(container);
         Deque<Runnable> undo = new ArrayDeque<>();
         try {
             if (selector != null) {
-                selector.updateCacheFromSource(false);
-                int previous = selector.getIntValue();
+                int previous = currentMold(selector);
                 if (previous != mold) {
                     if (basic != null && running()) return false;
-                    undo.push(() -> selectMold(selector, previous, before));
-                    if (!selectMold(selector, mold, before)) return false;
+                    undo.push(() -> selectMold(previous));
+                    selectMold(mold);
                 }
             }
             configureCircuits(undo);
@@ -277,9 +378,7 @@ final class MachinePorts implements TransferPlanner.Capacity {
                 FluidStack stored = before.tanks[i];
                 undo.push(() -> tank.write.accept(stored));
                 tank.write.accept(after.tanks[i]);
-                if (!after.tanks[i].isFluidStackIdentical(tank.read.get())) {
-                    throw new IllegalStateException("Hatch rejected fluid");
-                }
+                if (!sameFluid(after.tanks[i], tank.read.get())) throw new IllegalStateException("Hatch rejected fluid");
             }
             for (int i = 0; i < inputs.size(); i++) {
                 Input input = inputs.get(i);
@@ -291,15 +390,41 @@ final class MachinePorts implements TransferPlanner.Capacity {
                 }
                 set(undo, basic.inventoryHandler, basic.getSpecialSlotIndex(), before.special, after.special);
                 if (before.outputTank != after.outputTank) {
+                    if (!sameFluid(before.outputTank, basic.getDrainableStack())) {
+                        throw new IllegalStateException("Output tank changed before transfer");
+                    }
                     undo.push(() -> basic.setDrainableStack(before.outputTank));
                     basic.setDrainableStack(after.outputTank);
+                    if (!sameFluid(after.outputTank, basic.getDrainableStack())) {
+                        throw new IllegalStateException("Machine rejected output tank update");
+                    }
                 }
+            }
+            for (int i = 0; i < after.cover.length; i++) {
+                Input slot = coverSlots.get(i);
+                set(undo, slot.handler, slot.index, before.cover[i], after.cover[i]);
             }
             for (int i = 0; i < after.staged.length; i++) {
                 if (after.staged[i] == before.staged[i]) continue;
                 int slot = i;
+                if (!ItemStack.areItemStacksEqual(before.staged[slot], staged.getStackInSlot(slot))) {
+                    throw new IllegalStateException("Preparation stock changed before transfer");
+                }
                 undo.push(() -> staged.setInventorySlotContents(slot, before.staged[slot]));
-                staged.setInventorySlotContents(i, after.staged[i]);
+                staged.setInventorySlotContents(slot, after.staged[slot]);
+                if (!ItemStack.areItemStacksEqual(after.staged[slot], staged.getStackInSlot(slot))) {
+                    throw new IllegalStateException("Preparation storage rejected item");
+                }
+            }
+            for (int i = 0; i < after.player.length; i++) {
+                if (after.player[i] == before.player[i]) continue;
+                int slot = playerSlot(i, after.player.length);
+                if (!ItemStack.areItemStacksEqual(before.player[i], player.inventory.mainInventory[slot])) {
+                    throw new IllegalStateException("Player inventory changed before transfer");
+                }
+                ItemStack stored = before.player[i];
+                undo.push(() -> player.inventory.mainInventory[slot] = stored);
+                player.inventory.mainInventory[slot] = after.player[i];
             }
             if (before.stagedFluids.length > 0
                     && !Preparation.consumeFluids(player, Arrays.asList(before.stagedFluids), Arrays.asList(after.stagedFluids))) {
@@ -316,9 +441,8 @@ final class MachinePorts implements TransferPlanner.Capacity {
             LogManager.getLogger(NeiKit.MOD_ID).warn("Machine rejected recipe transfer", error);
             return false;
         }
-        for (int i = 0; i < after.player.length; i++) {
-            if (after.player[i] != before.player[i]) player.inventory.mainInventory[playerSlot(i, after.player.length)] = after.player[i];
-        }
+        rememberTools(after);
+        if (coverChanged) openedOwner.markDirty();
         for (MetaTileEntity owner : owners) owner.getBaseMetaTileEntity().markInventoryBeenModified();
         if (basic == null) ((MTEMultiBlockBase) controller).scheduleRecipeCheckImmediate();
         player.inventory.markDirty();
@@ -326,9 +450,42 @@ final class MachinePorts implements TransferPlanner.Capacity {
         return true;
     }
 
+    private boolean sameCovers() {
+        List<IItemHandlerModifiable> current = MachineWindow.coverInventories(container, openedOwner);
+        if (current.size() != covers.size()) return false;
+        for (int i = 0; i < covers.size(); i++) if (current.get(i) != covers.get(i)) return false;
+        return true;
+    }
+
+    private void rememberTools(Stock after) {
+        Map<MetaTileEntity, Set<ItemStack>> tools = INSTALLED_TOOLS.computeIfAbsent(controller, key -> new WeakHashMap<>());
+        for (Input input : inputs) tools.remove(input.owner);
+        RecipeMap<?> map = basic != null ? basic.getRecipeMap() : ((MTEMultiBlockBase) controller).getRecipeMap();
+        for (int i = 0; i < after.reusableInputs.length; i++) {
+            if (!after.reusableInputs[i]) continue;
+            Input input = inputs.get(i);
+            ItemStack stack = input.get();
+            if (stack == null || stack.stackSize != 1 || !registeredTool(map, stack)) continue;
+            tools.computeIfAbsent(input.owner, key -> Collections.newSetFromMap(new IdentityHashMap<>())).add(stack);
+        }
+        if (basic != null && recipe.special != null && recipe.special.reusable()) {
+            ItemStack tool = basic.inventoryHandler.getStackInSlot(basic.getSpecialSlotIndex());
+            if (tool != null && tool.stackSize == 1 && recipe.special.accepts(tool)) {
+                tools.computeIfAbsent(basic, key -> Collections.newSetFromMap(new IdentityHashMap<>())).add(tool);
+            }
+        }
+        if (tools.isEmpty()) INSTALLED_TOOLS.remove(controller);
+    }
+
+    private static boolean sameFluid(FluidStack expected, FluidStack actual) {
+        return expected == null ? actual == null : expected.isFluidStackIdentical(actual);
+    }
+
     private static void set(Deque<Runnable> undo, IItemHandlerModifiable slots, int index, ItemStack before, ItemStack after) {
         if (after == before) return;
-        undo.push(() -> slots.setStackInSlot(index, before));
+        ItemStack current = slots.getStackInSlot(index);
+        if (!ItemStack.areItemStacksEqual(before, current)) throw new IllegalStateException("Item changed before transfer");
+        undo.push(() -> slots.setStackInSlot(index, current));
         slots.setStackInSlot(index, after);
         if (!ItemStack.areItemStacksEqual(after, slots.getStackInSlot(index))) {
             throw new IllegalStateException("Machine rejected item");
@@ -344,31 +501,38 @@ final class MachinePorts implements TransferPlanner.Capacity {
             if (circuit.getCircuitConfig() == recipe.circuit || configured && !circuit.hasCircuit()) continue;
             ItemStack previous = circuit.getStackInSlot(0);
             undo.push(() -> circuit.setStackInSlot(0, previous));
-            circuit.setCircuitConfig(configured ? -1 : recipe.circuit);
+            int setting = configured ? -1 : recipe.circuit;
+            circuit.setCircuitConfig(setting);
+            if (circuit.getCircuitConfig() != setting) throw new IllegalStateException("Machine rejected circuit setting");
             configured = true;
         }
     }
 
-    private boolean selectMold(IntSyncValue selector, int index, Stock before) {
-        // GTNR only changes a singleblock mold with empty inputs. Hold the existing stock during selection.
+    private static int currentMold(IntSyncValue selector) {
+        selector.updateCacheFromSource(false);
+        return selector.getIntValue();
+    }
+
+    private void selectMold(int index) {
+        if (currentMold(selector) == index) return;
+        // The GTNR singleblock selector requires empty inputs while changing molds.
+        ItemStack[] held = new ItemStack[basic == null ? 0 : inputs.size()];
+        FluidStack fluid = basic == null ? null : basic.getFillableStack();
+        for (int i = 0; i < held.length; i++) held[i] = inputs.get(i).get();
         try {
-            if (basic != null) {
-                for (int i = 0; i < inputs.size(); i++) {
-                    if (before.inputs[i] != null) basic.inventoryHandler.setStackInSlot(inputs.get(i).index, null);
-                }
-                if (before.tanks.length > 0 && before.tanks[0] != null) basic.setFillableStack(null);
+            for (int i = 0; i < held.length; i++) {
+                if (held[i] != null) basic.inventoryHandler.setStackInSlot(inputs.get(i).index, null);
             }
+            if (fluid != null) basic.setFillableStack(null);
             selector.setIntValue(index, true, false);
-            selector.notifyUpdate();
-            return selector.getIntValue() == index;
+            if (currentMold(selector) != index) throw new IllegalStateException("GTNR rejected virtual mold setting");
         } finally {
-            if (basic != null) {
-                for (int i = 0; i < inputs.size(); i++) {
-                    if (before.inputs[i] != null) basic.inventoryHandler.setStackInSlot(inputs.get(i).index, before.inputs[i]);
-                }
-                if (before.tanks.length > 0 && before.tanks[0] != null) basic.setFillableStack(before.tanks[0]);
+            for (int i = 0; i < held.length; i++) {
+                if (held[i] != null) basic.inventoryHandler.setStackInSlot(inputs.get(i).index, held[i]);
             }
+            if (fluid != null) basic.setFillableStack(fluid);
         }
+        selector.notifyUpdate();
     }
 
     private static final class Input {
@@ -378,8 +542,12 @@ final class MachinePorts implements TransferPlanner.Capacity {
         final int lane;
 
         Input(MetaTileEntity owner, int index, int lane) {
+            this(owner, owner.getInventoryHandler(), index, lane);
+        }
+
+        Input(MetaTileEntity owner, IItemHandlerModifiable handler, int index, int lane) {
             this.owner = owner;
-            handler = owner.getInventoryHandler();
+            this.handler = handler;
             this.index = index;
             this.lane = lane;
         }

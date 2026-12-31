@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +77,10 @@ public final class InputHints implements IContainerDrawHandler {
         return Settings.inputHints || Settings.recipePreview;
     }
 
+    boolean hasMatchingWindow() {
+        return window != null && !window.matching.isEmpty();
+    }
+
     void closeScreen() {
         CraftingHighlight.select(null);
         inventoryScreen = null;
@@ -139,7 +144,7 @@ public final class InputHints implements IContainerDrawHandler {
                 window == null ? null : window.tile, probe.inputs, catalog, changed);
         if (window == null || !hints) return plan;
         window.update(gui, mc.thePlayer, plan, catalog, probe.inputs, changed);
-        return window.preferred == null ? plan : window.display;
+        return window.stockDisplay;
     }
 
     long[] loadedForRefill(Plan.Step step, Map<ChunkPosition, MachineSnapshot> snapshots, java.util.Set<ChunkPosition> used) {
@@ -200,10 +205,12 @@ public final class InputHints implements IContainerDrawHandler {
         private final BitSet seenMachine = new BitSet();
         private Slot[] slots = new Slot[0];
         private ItemStack[] stacks = new ItemStack[0];
+        private List<ItemStack> loadedItems = Collections.emptyList();
         private boolean[] playerSlot = new boolean[0];
         private ItemStack cursor;
         private Plan plan;
         private Plan display;
+        private Plan stockDisplay;
         private RecipeHandlerRef preferred;
         private RecipeId manualRecipe;
         private int revision;
@@ -234,6 +241,12 @@ public final class InputHints implements IContainerDrawHandler {
                     });
                 }
                 prioritize();
+            }
+            boolean slotsChanged = readSlots(player);
+            if (changed || slotsChanged) {
+                loadedItems = new ArrayList<>();
+                for (int i = 0; i < stacks.length; i++) if (!playerSlot[i] && stacks[i] != null) loadedItems.add(stacks[i]);
+                updateStockDisplay(loadedItems, inputs, catalog);
             }
             Plan.Step target = manualTarget;
             boolean manual = Settings.inputHints && gui.mc.currentScreen == gui && !AutoCraftingManager.processing() && target != null
@@ -267,6 +280,35 @@ public final class InputHints implements IContainerDrawHandler {
                 allocation.allocate(snapshot, pos.equals(opened) ? null : opened, Collections.singletonList(target));
             });
             highlighted = allocation.hints;
+        }
+
+        private void updateStockDisplay(List<ItemStack> loaded, Map<ChunkPosition, MachineSnapshot> inputs,
+                RecipeMachines catalog) {
+            Map<RecipeId, List<CraftableRounds.Machine>> available = new LinkedHashMap<>();
+            Map<Port, List<CraftableRounds.Supply>> shared = new IdentityHashMap<>();
+            matching.forEach((pos, steps) -> {
+                MachineSnapshot snapshot = inputs.get(pos);
+                if (snapshot == null) {
+                    Port local = new Port(opened, MachineSnapshot.ITEM, -1, false, loaded, Collections.emptyList());
+                    snapshot = new MachineSnapshot(true, false, Collections.emptyList(), Collections.singletonList(local));
+                } else if (!snapshot.ordered && snapshot.ports.stream().filter(port -> port.pos.equals(opened)
+                        && !port.networked && (port.canRoute(MachineSnapshot.ITEM) || port.index == MachineSnapshot.CONTROLLER_SLOT))
+                        .count() == 1) {
+                    snapshot = snapshot.withOpenItems(opened, loaded);
+                }
+                for (List<Port> group : snapshot.inputGroups(pos.equals(opened) ? null : opened)) {
+                    CraftableRounds.Machine candidate = CraftableRounds.Machine.group(group, snapshot.ordered, virtualMolds, shared);
+                    for (Plan.Step step : steps) {
+                        RecipeMachines.Category category = catalog.get(step.handlerId);
+                        if (category != null && (snapshot.recipeMap == null
+                                || GregTechRecipes.matchesMap(category.handler, snapshot.recipeMap))) {
+                            available.computeIfAbsent(step.recipe, key -> new ArrayList<>()).add(candidate);
+                        }
+                    }
+                }
+            });
+            Plan basis = preferred == null ? plan : display;
+            stockDisplay = available.isEmpty() ? basis : basis.withCraftableRounds(available);
         }
 
         private void prioritize() {

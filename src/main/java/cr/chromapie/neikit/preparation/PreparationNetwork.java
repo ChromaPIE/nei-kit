@@ -11,6 +11,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.util.ChatComponentTranslation;
 
 import com.gtnewhorizon.gtnhlib.network.base.IPacket;
 import com.gtnewhorizon.gtnhlib.network.base.NetworkChannel;
@@ -21,15 +22,19 @@ import io.netty.buffer.Unpooled;
 public final class PreparationNetwork {
     static final String NAME = "neikit:prep2";
     static final String BATCH_NAME = "neikit:batch1";
+    static final String WORKBENCH_NAME = "neikit:bench1";
+    static final String DEPOSIT_NAME = "neikit:deposit1";
     private static final int STOCK_BATCH = 16;
     private static final int CLIENT_PAYLOAD_LIMIT = 32766;
     private static final NetworkChannel CHANNEL = new NetworkChannel(NAME);
     private static final NetworkChannel BATCH_CHANNEL = new NetworkChannel(BATCH_NAME);
+    private static final NetworkChannel WORKBENCH_CHANNEL = new NetworkChannel(WORKBENCH_NAME);
+    private static final NetworkChannel DEPOSIT_CHANNEL = new NetworkChannel(DEPOSIT_NAME);
 
     private PreparationNetwork() {}
 
     static void initialize() {
-        CHANNEL.toServer(Subscribe.INSTANCE);
+        CHANNEL.toServer(new Subscribe());
         CHANNEL.toServer(new Pull());
         CHANNEL.toServer(new Workbench());
         CHANNEL.toClient(new Stock());
@@ -38,6 +43,16 @@ public final class PreparationNetwork {
         CHANNEL.toClient(new TakeResult());
         BATCH_CHANNEL.toServer(new Batch());
         BATCH_CHANNEL.toClient(new BatchResult());
+        WORKBENCH_CHANNEL.toServer(new Workbench());
+        DEPOSIT_CHANNEL.toServer(new Deposit());
+    }
+
+    static boolean sendWorkbench(Workbench packet, boolean nativeWorkbench) {
+        return send(nativeWorkbench ? WORKBENCH_CHANNEL : CHANNEL, packet);
+    }
+
+    static boolean sendDeposit(Deposit packet) {
+        return send(DEPOSIT_CHANNEL, packet);
     }
 
     static boolean send(IPacket packet) {
@@ -59,26 +74,106 @@ public final class PreparationNetwork {
         return true;
     }
 
-    static void sendStock(EntityPlayerMP player, int capacity, List<SlotUpdate> changes, boolean reset) {
+    static void sendStock(EntityPlayerMP player, int capacity, List<SlotUpdate> changes, boolean reset, long version) {
         for (int start = 0; start < changes.size() || start == 0; start += STOCK_BATCH) {
             int end = Math.min(changes.size(), start + STOCK_BATCH);
             CHANNEL.sendTo(new Stock(capacity, reset && start == 0, end == changes.size(),
-                    changes.subList(start, end)), player);
+                    changes.subList(start, end), version), player);
         }
     }
 
     public static final class Subscribe implements IPacket {
-        static final Subscribe INSTANCE = new Subscribe();
+        private Boolean mainInventoryOnly;
+
+        public Subscribe() {}
+
+        Subscribe(Boolean mainInventoryOnly) {
+            this.mainInventoryOnly = mainInventoryOnly;
+        }
 
         @Override
-        public void encode(PacketBuffer buf) {}
+        public void encode(PacketBuffer buf) {
+            if (mainInventoryOnly != null) buf.writeBoolean(mainInventoryOnly);
+        }
 
         @Override
-        public void decode(PacketBuffer buf) {}
+        public void decode(PacketBuffer buf) {
+            mainInventoryOnly = buf.isReadable() ? buf.readBoolean() : null;
+        }
 
         @Override
         public IPacket executeServer(NetHandlerPlayServer handler) {
-            PreparationStock.of(handler.playerEntity).subscribe(handler.playerEntity);
+            PreparationStock.of(handler.playerEntity).subscribe(handler.playerEntity, mainInventoryOnly);
+            return null;
+        }
+    }
+
+    public static final class Deposit implements IPacket {
+        private int window;
+        private long version;
+        private final int[] counts = new int[StockMoves.MAIN_INVENTORY_SLOTS];
+        private final ItemStack[] expected = new ItemStack[counts.length];
+
+        public Deposit() {}
+
+        Deposit(int window, long version, ItemStack[] inventory, int[] amounts) {
+            this.window = window;
+            this.version = version;
+            for (int i = 0; i < counts.length; i++) {
+                counts[i] = amounts[i];
+                if (counts[i] > 0) expected[i] = inventory[StockMoves.HOTBAR_SLOTS + i].copy();
+            }
+        }
+
+        @Override
+        public void encode(PacketBuffer buf) throws IOException {
+            buf.writeByte(window).writeLong(version);
+            for (int i = 0; i < counts.length; i++) {
+                buf.writeInt(counts[i]);
+                if (counts[i] > 0) {
+                    buf.writeItemStackToBuffer(expected[i]);
+                    buf.writeInt(expected[i].stackSize);
+                }
+            }
+        }
+
+        @Override
+        public void decode(PacketBuffer buf) throws IOException {
+            window = buf.readUnsignedByte();
+            version = buf.readLong();
+            for (int i = 0; i < counts.length; i++) {
+                int count = buf.readInt();
+                counts[i] = count;
+                if (count < 0) throw new IOException("Invalid preparation deposit count");
+                if (count == 0) continue;
+                ItemStack stack = buf.readItemStackFromBuffer();
+                int size = buf.readInt();
+                if (stack == null || size < count) throw new IOException("Invalid preparation deposit stack");
+                stack.stackSize = size;
+                expected[i] = stack;
+            }
+        }
+
+        @Override
+        public IPacket executeServer(NetHandlerPlayServer handler) {
+            EntityPlayerMP player = handler.playerEntity;
+            Container open = player.openContainer;
+            if (open == null || open.windowId != window || !player.isEntityAlive()
+                    || open != player.inventoryContainer && !(open instanceof PreparationContainer)
+                    || player.inventory.getItemStack() != null || !open.canInteractWith(player)
+                    || !open.isPlayerNotUsingContainer(player)) return null;
+            PreparationStock stock = PreparationStock.of(player);
+            if (stock == null || !stock.subscribed()) return null;
+            stock.sync(player);
+            int moved = stock.hasStockVersion(version) ? stock.deposit(player.inventory, counts, expected) : -1;
+            if (moved > 0) {
+                stock.noteStored(moved);
+                open.detectAndSendChanges();
+                stock.sync(player);
+            } else {
+                player.addChatMessage(new ChatComponentTranslation(moved == 0
+                        ? "neikit.preparation.deposit_full" : "neikit.preparation.deposit_changed"));
+            }
             return null;
         }
     }
@@ -344,13 +439,15 @@ public final class PreparationNetwork {
 
     public static final class Stock implements IPacket {
         int capacity;
+        long version;
         boolean reset;
         boolean last;
         List<SlotUpdate> slots;
 
         public Stock() {}
 
-        private Stock(int capacity, boolean reset, boolean last, List<SlotUpdate> slots) {
+        private Stock(int capacity, boolean reset, boolean last, List<SlotUpdate> slots, long version) {
+            this.version = version;
             this.capacity = capacity;
             this.reset = reset;
             this.last = last;
@@ -364,6 +461,7 @@ public final class PreparationNetwork {
                 buf.writeShort(slot.index);
                 buf.writeItemStackToBuffer(slot.stack);
             }
+            if (last && version != 0) buf.writeLong(version);
         }
 
         @Override
@@ -379,6 +477,7 @@ public final class PreparationNetwork {
                 if (index >= PreparationStock.SIZE) throw new IOException("Invalid preparation slot");
                 slots.add(new SlotUpdate(index, buf.readItemStackFromBuffer()));
             }
+            version = last && buf.isReadable() ? buf.readLong() : 0;
         }
 
         @Override
@@ -428,13 +527,28 @@ public final class PreparationNetwork {
         public IPacket executeServer(NetHandlerPlayServer handler) {
             EntityPlayerMP player = handler.playerEntity;
             int done = 0;
-            if (player.isEntityAlive() && player.openContainer.windowId == window
-                    && player.openContainer instanceof PreparationContainer && player.openContainer.canInteractWith(player)
-                    && player.openContainer.isPlayerNotUsingContainer(player)) {
-                PreparationContainer container = (PreparationContainer) player.openContainer;
-                done = container.process(grid, result, crafts, requestId == 0);
-                container.detectAndSendChanges();
-                container.stock.sync(player);
+            Container open = player.openContainer;
+            if (player.isEntityAlive() && open != null && open.windowId == window
+                    && player.inventory.getItemStack() == null) {
+                PreparationWorkbench workbench = PreparationWorkbench.of(open);
+                if ((open instanceof PreparationContainer || workbench != null) && open.canInteractWith(player)
+                        && open.isPlayerNotUsingContainer(player)) {
+                    PreparationStock stock;
+                    if (open instanceof PreparationContainer) {
+                        PreparationContainer container = (PreparationContainer) open;
+                        stock = container.stock;
+                        done = container.process(grid, result, crafts, requestId == 0);
+                    } else {
+                        stock = PreparationStock.of(player);
+                        if (stock != null && stock.subscribed()) {
+                            done = workbench.process(player, stock, grid, result, crafts, requestId == 0);
+                        }
+                    }
+                    if (stock != null) {
+                        open.detectAndSendChanges();
+                        stock.sync(player);
+                    }
+                }
             }
             if (requestId != 0) CHANNEL.sendTo(new WorkbenchResult(requestId, done), player);
             return null;

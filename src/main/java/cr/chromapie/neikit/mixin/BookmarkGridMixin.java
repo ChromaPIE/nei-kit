@@ -12,6 +12,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 
 import codechicken.nei.bookmark.BookmarkGrid;
+import cr.chromapie.neikit.ClientTracker;
 import cr.chromapie.neikit.CraftableMaterialPull;
 import cr.chromapie.neikit.CraftingHighlight;
 import cr.chromapie.neikit.preparation.Preparation;
@@ -27,14 +28,16 @@ abstract class BookmarkGridMixin {
         if (groupId > 0 && CraftingHighlight.active(grid.getGroup(groupId))) {
             CraftingHighlight.draw(x, y, width, height);
         } else {
+            if (color == BookmarkGrid.GROUP_CHAIN_COLOR && ClientTracker.isFocusedTree(grid, groupId)) {
+                color = CraftingHighlight.focusColor(color);
+            }
             original.call(x, y, width, height, color);
         }
     }
 
     @Inject(method = "onItemsChanged", at = @At("TAIL"))
     private void neikit$updatePreparationReadiness(CallbackInfo ci) {
-        if (!Preparation.enabled) return;
         CraftableMaterialPull.treeChanged((BookmarkGrid) (Object) this);
-        PreparationClient.treeChanged();
+        if (Preparation.enabled) PreparationClient.treeChanged();
     }
 }

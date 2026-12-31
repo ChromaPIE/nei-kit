@@ -3,15 +3,16 @@ package cr.chromapie.neikit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
-import net.minecraftforge.fluids.IFluidContainerItem;
 
 import codechicken.nei.ItemStackAmount;
 import codechicken.nei.PositionedStack;
@@ -21,26 +22,61 @@ import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
+import cpw.mods.fml.common.registry.GameRegistry;
 
 public class MaterialChain extends RecipeChainMath {
     protected static final int ON_HAND = -1;
-    private static final int SOURCE = -2;
+    protected static final int SOURCE = -2;
+    private static final Comparator<BookmarkItem> INPUT_ORDER = Comparator
+            .comparing((BookmarkItem item) -> StackInfo.isFluidDisplayItem(item.itemStack))
+            .thenComparingInt(item -> item.permutations.size());
     private final Set<String> fluidHandlers = new HashSet<>();
+    private final Map<RecipeId, List<BookmarkItem>> reusable = new HashMap<>();
     final List<MachineFluids.Withdrawal> reservedFluids = new ArrayList<>();
     MachineFluids machines = MachineFluids.EMPTY;
     private Map<BookmarkItem, Long> loaded = Collections.emptyMap();
     protected BookmarkItem current;
 
     public MaterialChain(List<BookmarkItem> chain, Set<RecipeId> collapsed) {
-        super(chain, collapsed);
+        super(RecipeForms.snapshot(chain), collapsed);
+        prepareInputs(ingredientsByRecipe, resultsByRecipe);
         for (BookmarkItem input : recipeIngredients) {
             if (!input.emptyFactor() && StackInfo.isFluidDisplayItem(input.itemStack)) {
                 fluidHandlers.add(input.recipeId.getHandlerName());
             }
         }
-        Comparator<BookmarkItem> order = Comparator.comparing((BookmarkItem item) -> StackInfo.isFluidDisplayItem(item.itemStack))
-                .thenComparingInt(item -> item.permutations.size());
-        ingredientsByRecipe.values().forEach(inputs -> inputs.sort(order));
+    }
+
+    public static void sortForms(Map<RecipeId, List<BookmarkItem>> definitions) {
+        for (List<BookmarkItem> inputs : definitions.values()) {
+            if (inputs.stream().anyMatch(item -> StackInfo.isFluidDisplayItem(item.itemStack))) inputs.sort(INPUT_ORDER);
+        }
+    }
+
+    static void prepareInputs(Map<RecipeId, List<BookmarkItem>> definitions, Map<RecipeId, List<BookmarkItem>> results) {
+        // Condensed bookmarks can omit non-consuming setups from the recipe rows.
+        results.forEach((recipe, outputs) -> {
+            if (!recipe.getHandlerName().startsWith("gt.recipe.")) return;
+            for (ItemStack raw : recipe.getIngredients()) {
+                if (raw == null || raw.stackSize != 0 || StackInfo.isFluidDisplayItem(raw)) continue;
+                List<BookmarkItem> inputs = definitions.computeIfAbsent(recipe, key -> new ArrayList<>());
+                if (inputs.stream().anyMatch(input -> RecipeForms.matchesItem(input.itemStack, raw)
+                        || input.permutations.values().stream().anyMatch(choice -> RecipeForms.matchesItem(choice, raw)))) continue;
+                inputs.add(BookmarkItem.builder(outputs.get(0).groupId, raw).recipeId(recipe)
+                        .type(BookmarkItemType.INGREDIENT).factor(0)
+                        .permutations(BookmarkItem.Builder.generatePermutations(raw)).build());
+            }
+        });
+        definitions.values().forEach(inputs -> inputs.sort(INPUT_ORDER));
+    }
+
+    static boolean setting(BookmarkItem input) {
+        return input.emptyFactor() && input.itemStack.getItem() == GameRegistry.findItem("gregtech", "gt.integrated_circuit");
+    }
+
+    protected List<BookmarkItem> reusable(RecipeId recipe) {
+        return reusable.computeIfAbsent(recipe, key -> inputs(key).stream().filter(input -> input.emptyFactor()
+                && !setting(input) && !StackInfo.isFluidDisplayItem(input.itemStack)).collect(Collectors.toList()));
     }
 
     MaterialChain(MaterialChain plan) {
@@ -65,8 +101,8 @@ public class MaterialChain extends RecipeChainMath {
     protected void countStock(ItemStackAmount held, Iterable<ItemStack> source, List<FluidStack> heldFluids,
             List<FluidStack> sourceFluids, MachineFluids fluids) {
         initialItems.clear();
-        for (ItemStack stack : held.values()) addStock(stack, ON_HAND);
         for (FluidStack fluid : heldFluids) initialItems.add(new NativeFluid(ON_HAND, fluid));
+        for (ItemStack stack : held.values()) addStock(stack, ON_HAND);
         int firstSource = initialItems.size();
         int slot = 0;
         for (ItemStack stack : source) addStock(stack, SOURCE - slot++);
@@ -113,43 +149,27 @@ public class MaterialChain extends RecipeChainMath {
     }
 
     private void addStock(ItemStack stack, int group) {
-        if (stack == null || stack.stackSize <= 0 || StackInfo.isFluidDisplayItem(stack)) return;
-        initialItems.add(StackInfo.isFluidContainer(stack) ? new StoredItem(group, stack) : BookmarkItem.of(group, stack));
+        BookmarkItem item = stockItem(group, stack);
+        if (item != null) initialItems.add(item);
+    }
+
+    static BookmarkItem stockItem(int group, ItemStack stack) {
+        return stack == null || stack.stackSize <= 0 || StackInfo.isFluidDisplayItem(stack) ? null : new StoredItem(group, stack);
     }
 
     public static boolean acceptsContainer(BookmarkItem input, ItemStack stack) {
-        if (!StackInfo.isFluidContainer(input.itemStack)) return true;
-        for (ItemStack variant : input.permutations.values()) {
-            if (StackInfo.equalItemAndNBT(variant, stack, true)) return true;
-        }
-        return false;
+        return RecipeForms.acceptsContainer(input, stack);
     }
 
     private static final class StoredItem extends BookmarkItem {
-        private Boolean shareable;
-
         private StoredItem(int group, ItemStack stack) {
             super(group, stack.stackSize, 1, PositionedStack.CHANCE_FULL, stack,
                     Builder.generatePermutations(stack), null, BookmarkItemType.ITEM);
         }
 
-        private boolean canShare() {
-            if (fluidCellAmount <= 1 || itemStack.stackSize > 1 && itemStack.getMaxStackSize() > 1
-                    || !(itemStack.getItem() instanceof IFluidContainerItem)) {
-                return false;
-            }
-            if (shareable == null) {
-                ItemStack single = itemStack.copy();
-                single.stackSize = 1;
-                FluidStack drained = ((IFluidContainerItem) single.getItem()).drain(single, 1, false);
-                shareable = drained != null && drained.amount == 1 && drained.isFluidEqual(StackInfo.getFluid(single));
-            }
-            return shareable;
-        }
-
         @Override
         public boolean containsItems(BookmarkItem input) {
-            return super.containsItems(input) && acceptsContainer(input, itemStack);
+            return RecipeForms.matches(this, input, () -> super.containsItems(input));
         }
     }
 
@@ -188,7 +208,8 @@ public class MaterialChain extends RecipeChainMath {
 
     @Override
     protected long addRequiredAmount(BookmarkItem item, long amount, long maximum, List<ItemStack> returns) {
-        long remaining = super.addRequiredAmount(item, amount, maximum, returns);
+        long remaining = RecipeForms.reserve(item, current, amount, maximum, requiredAmount,
+                volume -> super.addRequiredAmount(item, volume, maximum, returns));
         if (item instanceof NativeFluid && amount > remaining && item.groupId <= SOURCE
                 && current.type == BookmarkItemType.INGREDIENT) {
             usedFluid(SOURCE - item.groupId, current, amount - remaining);
@@ -196,10 +217,6 @@ public class MaterialChain extends RecipeChainMath {
         if (item instanceof StoredItem && amount > remaining && StackInfo.isFluidDisplayItem(current.itemStack)) {
             if (item.groupId <= SOURCE && current.type == BookmarkItemType.INGREDIENT) {
                 usedFluid(SOURCE - item.groupId, current, amount - remaining);
-            }
-            long used = requiredAmount.get(item);
-            if (used % item.fluidCellAmount != 0 && !((StoredItem) item).canShare()) {
-                requiredAmount.put(item, item.getStackSize(used) * item.fluidCellAmount);
             }
         }
         return remaining;

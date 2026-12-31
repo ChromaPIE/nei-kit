@@ -18,8 +18,9 @@ import codechicken.nei.ItemPanels;
 import codechicken.nei.KeyManager;
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.api.ShortcutInputHandler;
+import codechicken.nei.bookmark.BookmarkGrid;
+import codechicken.nei.bookmark.BookmarkGroup;
 import cr.chromapie.neikit.CraftableMaterialPull;
-import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.TerminalFluidPull;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -43,20 +44,21 @@ abstract class BookmarkPullMixin {
         return original.call(binding);
     }
 
-    @Inject(method = "handleKeyEvent", at = @At(value = "INVOKE", target =
-            "Lcodechicken/nei/BookmarkPanel;pullBookmarkItems(IZ)Z"), cancellable = true)
-    private static void neikit$pullCraftableMaterials(ItemStack stack, CallbackInfoReturnable<Boolean> ci) {
-        BookmarkPanel panel = ItemPanels.bookmarkPanel;
-        int groupId = panel.getHoveredGroupId(true);
-        if (!panel.getGrid().isCraftingMode(groupId)) return;
-        GuiContainer gui = NEIClientUtils.getGuiContainer();
-        if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
-        MeContinuation.link(panel.getGrid(), groupId, gui);
-        if (NEIClientUtils.controlKey() && !NEIClientUtils.shiftKey() && !NEIClientUtils.altKey()
-                && CraftableMaterialPull.supports(gui)) {
-            CraftableMaterialPull.pull(panel.getGrid(), groupId, gui);
-            ci.setReturnValue(true);
+    @WrapOperation(method = "handleKeyEvent", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/BookmarkPanel;pullBookmarkItems(IZ)Z"))
+    private static boolean neikit$pullCraftableMaterials(BookmarkPanel panel, int groupId, boolean shift,
+            Operation<Boolean> original) {
+        BookmarkGrid grid = panel.getGrid();
+        BookmarkGroup group = grid.getGroup(groupId);
+        if (group != null && group.crafting != null && NEIClientUtils.controlKey() && !shift && !NEIClientUtils.altKey()) {
+            GuiContainer gui = NEIClientUtils.getGuiContainer();
+            if (Preparation.enabled) gui = PreparationClient.sourceGui(gui);
+            if (CraftableMaterialPull.supports(gui)) {
+                CraftableMaterialPull.pull(grid, groupId, gui);
+                return true;
+            }
         }
+        return original.call(panel, groupId, shift);
     }
 
     @Inject(method = "pullRecipeItems", at = @At(value = "INVOKE", target =

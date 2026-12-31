@@ -1,5 +1,6 @@
 package cr.chromapie.neikit;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -22,6 +23,7 @@ import net.minecraft.world.ChunkPosition;
 import com.cleanroommc.modularui.factory.GuiData;
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.utils.item.IItemHandlerModifiable;
 import com.cleanroommc.modularui.value.sync.IntSyncValue;
 import com.cleanroommc.modularui.value.sync.ModularSyncManager;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
@@ -32,6 +34,7 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import cr.chromapie.neikit.mixin.GregTechInventoryAccess;
 import cr.chromapie.neikit.preparation.Preparation;
+import gregtech.api.interfaces.IConfigurationCircuitSupport;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
@@ -40,6 +43,7 @@ import gregtech.api.metatileentity.implementations.MTEHatch;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.api.modularui2.ProxiedMteGui.ProxiedMteGuiData;
+import gregtech.api.util.GTUtility;
 import gregtech.common.tileentities.machines.IDualInputHatch;
 import gregtech.common.tileentities.machines.MTEHatchInputBusME;
 
@@ -82,6 +86,21 @@ public final class MachineWindow {
     public static List<ItemStack> virtualMolds(Container container) {
         if (!Preparation.enabled || Modular.moldSelector(container) == null) return Collections.emptyList();
         return GtnrMolds.CATALOG;
+    }
+
+    public static List<IItemHandlerModifiable> coverInventories(Container container, MetaTileEntity owner) {
+        return owner == null || !GT || !Preparation.enabled ? Collections.emptyList() : MachineCoverSlots.open(container, owner);
+    }
+
+    public static ItemStack[] coverStock(Container container, MetaTileEntity owner) {
+        List<ItemStack> stock = new ArrayList<>();
+        for (IItemHandlerModifiable cover : coverInventories(container, owner)) {
+            for (int i = 0; i < cover.getSlots(); i++) {
+                ItemStack stack = cover.getStackInSlot(i);
+                stock.add(stack == null || stack.stackSize <= 0 ? null : stack.copy());
+            }
+        }
+        return stock.toArray(new ItemStack[0]);
     }
 
     public static boolean hasManualMoldSlots(Object bus) {
@@ -191,6 +210,16 @@ public final class MachineWindow {
             Object inventory = ((BaseSlot) slot).getItemHandler();
             if (!(inventory instanceof GregTechInventoryAccess)) return null;
             return (TileEntity) ((GregTechInventoryAccess) inventory).neikit$machine().getBaseMetaTileEntity();
+        }
+
+        public static boolean canConfigureCircuit(MetaTileEntity owner) {
+            if (!(owner instanceof IConfigurationCircuitSupport)) return false;
+            IConfigurationCircuitSupport support = (IConfigurationCircuitSupport) owner;
+            if (!support.allowSelectCircuit()) return false;
+            int slot = support.getCircuitSlot();
+            if (slot < 0 || slot >= owner.getInventoryHandler().getSlots()) return false;
+            ItemStack current = owner.getInventoryHandler().getStackInSlot(slot);
+            return current == null || current.stackSize == 0 && GTUtility.isAnyIntegratedCircuit(current);
         }
 
         public static boolean itemSlot(MetaTileEntity owner, int index) {

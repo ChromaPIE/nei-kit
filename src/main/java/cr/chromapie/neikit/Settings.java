@@ -59,9 +59,12 @@ final class Settings {
     static int machineRadius;
     static float machineScale;
     static boolean machineOutline;
+    static boolean processingProgress;
+    static boolean machineCoordinates;
     static Set<String> hiddenCategories;
     static PullPriority pullPriority;
     static boolean autoRefill;
+    static boolean mainInventoryOnly;
     static RecipeTabRules recipeTabs = RecipeTabRules.EMPTY;
 
     private static final String[] DESTINATIONS = Arrays.stream(PullPriority.values()).map(Enum::name).toArray(String[]::new);
@@ -91,7 +94,8 @@ final class Settings {
         file.getCategory(LAN).setLanguageKey(KEY + LAN).setPropertyOrder(Arrays.asList("enabled", "port"));
         if (file.hasKey(MACHINES, "manualAssign")) file.getCategory(MACHINES).remove("manualAssign");
         file.getCategory(MACHINES).setLanguageKey(KEY + MACHINES)
-                .setPropertyOrder(Arrays.asList("enabled", "inputHints", "recipePreview", "radius", "scale", "outline", HIDDEN_CATEGORIES));
+                .setPropertyOrder(Arrays.asList("enabled", "processingProgress", "showCoordinates", "inputHints", "recipePreview",
+                        "radius", "scale", "outline", HIDDEN_CATEGORIES));
         file.getCategory(RECIPE_TABS).setLanguageKey(KEY + RECIPE_TABS)
                 .setPropertyOrder(Arrays.asList(TAB_ORDER, TAB_TAIL, TAB_HIDDEN));
         file.getCategory(PREPARATION).setLanguageKey(KEY + PREPARATION);
@@ -116,6 +120,10 @@ final class Settings {
         lanPort = file.getInt("port", LAN, 8765, 1, 65535, "HTTP listening port.", KEY + "lan.port");
         machineMarkers = file.getBoolean("enabled", MACHINES, true, "Show crafting machine markers in the world.",
                 KEY + "machines.enabled");
+        processingProgress = file.getBoolean("processingProgress", MACHINES, true,
+                "Show live processing progress on recipe rows in the HUD and world markers.", KEY + "machines.processingProgress");
+        machineCoordinates = file.getBoolean("showCoordinates", MACHINES, false,
+                "Show controller coordinates on machine markers.", KEY + "machines.showCoordinates");
         inputHints = file.getBoolean("inputHints", MACHINES, true,
                 "Show remaining inputs for manual loading while a machine is open.", KEY + "machines.inputHints");
         recipePreview = file.getBoolean("recipePreview", MACHINES, false,
@@ -147,6 +155,9 @@ final class Settings {
             destination.set(PullPriority.PREPARATION_FIRST.name());
         }
         pullPriority = PullPriority.valueOf(destination.getString());
+        mainInventoryOnly = file.getBoolean("mainInventoryOnly", PREPARATION, true,
+                "Use the 27 main inventory slots for preparation pulls, batches, Fill, Shift-click and scrolling.",
+                KEY + "preparation.mainInventoryOnly");
         autoRefill = file.getBoolean("autoRefill", PREPARATION, true,
                 "Stage missing intermediate materials from the linked ME network.", KEY + "preparation.autoRefill");
         if (file.hasChanged()) {

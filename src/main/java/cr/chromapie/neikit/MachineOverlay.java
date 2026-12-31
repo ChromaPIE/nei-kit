@@ -293,13 +293,14 @@ final class MachineOverlay {
         content.clear();
     }
 
-    void draw(Minecraft mc, Plan plan) {
+    void draw(Minecraft mc, Plan plan, MachineProcessing processing) {
         try {
-            if (plan.state != Plan.State.ACTIVE || mc.theWorld == null || mc.currentScreen != null || mc.gameSettings.hideGUI
-                    || (!Settings.hudEnabled && visible.isEmpty() && visibleInputs.isEmpty())) {
+            boolean showHud = Settings.hudEnabled && (plan.state == Plan.State.ACTIVE || !processing.extraHudRows().isEmpty());
+            if (mc.theWorld == null || mc.currentScreen != null || mc.gameSettings.hideGUI
+                    || (!showHud && visible.isEmpty() && visibleInputs.isEmpty())) {
                 return;
             }
-            render(mc.fontRenderer, new ScaledResolution(mc, mc.displayWidth, mc.displayHeight), plan);
+            render(mc.fontRenderer, new ScaledResolution(mc, mc.displayWidth, mc.displayHeight), plan, processing, showHud);
         } finally {
             clearFrame();
         }
@@ -323,6 +324,16 @@ final class MachineOverlay {
             PanelContent label = content.computeIfAbsent(projected.marker.steps, steps -> layoutContent(font, steps));
             if (label != null) {
                 projected.label = label;
+                projected.panelWidth = label.width;
+                projected.panelHeight = label.height;
+                ChunkPosition pos = projected.marker.pos;
+                projected.coordinates = Settings.machineCoordinates
+                        ? HudOverlay.fit(font, pos.chunkPosX + "  " + pos.chunkPosY + "  " + pos.chunkPosZ,
+                                unscaledWidth - 2 * PAD - 2) : "";
+                if (!projected.coordinates.isEmpty()) {
+                    projected.panelWidth = Math.max(label.width, font.getStringWidth(projected.coordinates) + 2 * PAD);
+                    projected.panelHeight += font.FONT_HEIGHT + 2;
+                }
                 projected.scale = scale;
                 projected.anchorX = projected.x * screenWidth;
                 projected.anchorY = projected.y * screenHeight;
@@ -360,6 +371,7 @@ final class MachineOverlay {
         int maxWidth = Math.min(152, layoutWidth - 2 * PAD - 2);
         int recipeHeight = recipeHeight(font);
         int labelHeight = font.FONT_HEIGHT + 2;
+        if (Settings.machineCoordinates) space -= labelHeight;
         int height = 0;
         int width = 0;
         int shown = 0;
@@ -473,7 +485,7 @@ final class MachineOverlay {
         return y;
     }
 
-    private void render(FontRenderer font, ScaledResolution resolution, Plan plan) {
+    private void render(FontRenderer font, ScaledResolution resolution, Plan plan, MachineProcessing processing, boolean showHud) {
         float width = (float) resolution.getScaledWidth_double();
         float height = (float) resolution.getScaledHeight_double();
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
@@ -488,7 +500,7 @@ final class MachineOverlay {
         try {
             GL11.glDisable(GL11.GL_FOG);
             GL11.glDepthMask(false);
-            Rectangle hud = Settings.hudEnabled ? HudOverlay.draw(font, resolution, plan) : null;
+            Rectangle hud = showHud ? HudOverlay.draw(font, resolution, plan, processing) : null;
             if (visible.isEmpty() && visibleInputs.isEmpty()) {
                 return;
             }
@@ -498,8 +510,9 @@ final class MachineOverlay {
             boolean workbenchReady = plan.workbenchReady;
             drawInputs(font, width, height, hud, workbenchReady);
             drawAnchors(hud, workbenchReady);
+            long now = System.nanoTime();
             for (int i = panels.size() - 1; i >= 0; i--) {
-                drawPanel(font, panels.get(i), workbenchReady);
+                drawPanel(font, panels.get(i), workbenchReady, processing, now);
             }
         } finally {
             GL11.glPopMatrix();
@@ -651,21 +664,23 @@ final class MachineOverlay {
         tessellator.addVertex(right, bottom, 0);
     }
 
-    private void drawPanel(FontRenderer font, Projected panel, boolean workbenchReady) {
+    private void drawPanel(FontRenderer font, Projected panel, boolean workbenchReady, MachineProcessing processing, long now) {
         PanelContent label = panel.label;
         GL11.glPushMatrix();
         // The item renderer takes integer coordinates. Move the complete panel in the modelview matrix.
         GL11.glTranslatef(panel.left, panel.top, 0);
         GL11.glScalef(panel.scale, panel.scale, 1);
         try {
-            Gui.drawRect(0, 0, label.width, label.height, BACKGROUND);
+            Gui.drawRect(0, 0, panel.panelWidth, panel.panelHeight, BACKGROUND);
             int lineY = PAD;
-            int center = label.width / 2;
+            int center = panel.panelWidth / 2;
             int recipeHeight = recipeHeight(font);
             int rowContentHeight = recipeHeight - 3;
             for (CategoryRows category : label.categories) {
                 for (int index : category.indices) {
                     Plan.Step step = panel.marker.steps.get(index);
+                    RecipeProgress progress = processing.machineRow(panel.marker.pos, step.recipe);
+                    if (progress != null) progress.draw(0, lineY, panel.panelWidth, recipeHeight, now);
                     Row row = rows.get(step);
                     int left = center - row.width / 2;
                     int iconY = lineY + (rowContentHeight - ICON) / 2;
@@ -681,6 +696,10 @@ final class MachineOverlay {
             }
             if (!label.more.isEmpty()) {
                 font.drawStringWithShadow(label.more, center - label.moreWidth / 2, lineY, TEXT);
+                lineY += font.FONT_HEIGHT + 2;
+            }
+            if (!panel.coordinates.isEmpty()) {
+                font.drawStringWithShadow(panel.coordinates, center - font.getStringWidth(panel.coordinates) / 2, lineY, TEXT);
             }
         } finally {
             GL11.glPopMatrix();
@@ -765,16 +784,18 @@ final class MachineOverlay {
     private static final class Projected {
         MachineTracker.Marker marker;
         PanelContent label;
+        String coordinates;
+        int panelWidth, panelHeight;
         float x, y, depth;
         float anchorX, anchorY;
         float left, top, scale;
 
         float width() {
-            return label.width * scale;
+            return panelWidth * scale;
         }
 
         float height() {
-            return label.height * scale;
+            return panelHeight * scale;
         }
     }
 

@@ -648,6 +648,19 @@ public final class MachineMarkerChecks {
         check(result.size() == 1 && result.getOrDefault(gold, 0) == 1,
                 "Fluid already in a mixer removes the need to pull inputs for its upstream fluid producer");
         PreparationLayoutChecks.checkFluidShares(can, fluids);
+
+        chain.clear();
+        addPullRecipe(chain, "mixer", new ItemStack(Items.diamond), 1, bucket);
+        RecipeId consumer = chain.get(0).recipeId;
+        addPullRecipe(chain, "pump", water, 1, new ItemStack(Items.emerald));
+        MaterialChain graph = new MaterialChain(chain, Collections.emptySet());
+        check(!graph.preferredItems.containsKey(graph.inputs(consumer).get(0)),
+                "A native water producer cannot supply a physical bucket");
+        addPullRecipe(chain, "canner", bucket, 1, gold);
+        graph = new MaterialChain(chain, Collections.emptySet());
+        BookmarkItem upstream = graph.preferredItems.get(graph.inputs(consumer).get(0));
+        check(upstream != null && upstream.recipeId.getHandlerName().equals("canner"),
+                "The recipe that makes a filled bucket supplies the physical input");
     }
 
     private static MachineFluids mixer(MachineSnapshot... machines) {

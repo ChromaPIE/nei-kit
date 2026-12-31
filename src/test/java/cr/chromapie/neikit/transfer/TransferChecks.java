@@ -32,6 +32,8 @@ public final class TransferChecks {
         Item.itemRegistry.addObject(23101, "neikit:transfer_cell", CELL);
         CELL.setMaxStackSize(1);
         items();
+        overlappingInputs();
+        reusableToolSwitch();
         fluids();
         multiblock();
         ordered();
@@ -81,6 +83,51 @@ public final class TransferChecks {
         recipe.inputs.add(new Ingredient(Arrays.asList(iron(1), new ItemStack(Items.gold_ingot)), 1, -1));
         recipe.inputs.add(input(1, Items.iron_ingot));
         check(plan(recipe, stock(2, iron(1), new ItemStack(Items.gold_ingot)), 1) != null, "Reserve exact inputs first");
+    }
+
+    private static void overlappingInputs() {
+        ItemStack a = iron(1), b = new ItemStack(Items.gold_ingot);
+        ItemStack c = new ItemStack(Items.diamond), d = new ItemStack(Items.coal);
+        MachineRecipe recipe = new MachineRecipe();
+        recipe.inputs.add(new Ingredient(Arrays.asList(a, b), 1, -1));
+        recipe.inputs.add(new Ingredient(Arrays.asList(a, c), 1, -1));
+        recipe.inputs.add(new Ingredient(Arrays.asList(a, d), 1, -1));
+        recipe.inputs.add(new Ingredient(Arrays.asList(c, d), 1, -1));
+        for (ItemStack[] available : new ItemStack[][] {{a, b, c, d}, {b, a, c, d}}) {
+            TransferPlanner planner = new TransferPlanner(recipe, null, stock(4, available), BASIC);
+            Stock next = planner.plan(1, true);
+            check(next != null && next.crafts == 1 && next.moved == 4 && planner.assess().complete,
+                    "AB, AC, AD and CD can be filled in either inventory order");
+            Stock loaded = new Stock(available, new ItemStack[0], new ItemStack[0], new ItemStack[0]);
+            check(new TransferPlanner(recipe, null, loaded, BASIC).currentCrafts() == 1,
+                    "Installed overlapping choices cover the same craft in either slot order");
+        }
+        check(new TransferPlanner(recipe, null, stock(4, a, c, d), BASIC).plan(1, true) == null,
+                "Overlapping choices cannot reuse a consumed item");
+    }
+
+    private static void reusableToolSwitch() {
+        MachineRecipe recipe = new MachineRecipe();
+        recipe.inputs.add(input(0, Items.emerald));
+        recipe.inputs.add(input(1, Items.iron_ingot));
+        Capacity capacity = new Capacity() {
+            @Override public int limit(int slot, ItemStack stack) { return stack.getMaxStackSize(); }
+            @Override public int coverLimit(int slot, ItemStack stack) { return 1; }
+            @Override public boolean reusableItem(int slot, ItemStack stack) { return stack.getItem() == Items.diamond; }
+            @Override public boolean keepUnrelated() { return true; }
+        };
+        Stock previous = stock(2, new ItemStack(Items.coal, 64));
+        previous.inputs[0] = new ItemStack(Items.diamond);
+        previous.inputs[1] = iron(4);
+        previous.cover = new ItemStack[] {new ItemStack(Items.emerald)};
+        Stock next = new TransferPlanner(recipe, null, previous, capacity).plan(4, true);
+        check(next != null && next.crafts == 4
+                        && ItemStack.areItemStacksEqual(next.inputs[0], new ItemStack(Items.emerald))
+                        && ItemStack.areItemStacksEqual(next.inputs[1], iron(4)),
+                "A recipe switch loads one physical tool for four crafts");
+        check(ItemStack.areItemStacksEqual(next.cover[0], new ItemStack(Items.diamond))
+                        && ItemStack.areItemStacksEqual(next.player[0], new ItemStack(Items.coal, 64)),
+                "The replaced tool occupies the freed cover slot when the player inventory is full");
     }
 
     private static void fluids() {

@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import codechicken.nei.recipe.AutoCraftingManager;
 import codechicken.nei.recipe.chain.RecipeChainMath;
@@ -23,8 +24,14 @@ abstract class AutoCraftingMixin {
         MeContinuation.preparingTask(math);
     }
 
+    @Inject(method = "snapshotLayout", at = @At("HEAD"))
+    private static void neikit$beginWorkbenchTask(GuiContainer gui, CallbackInfoReturnable<ItemStack[]> ci) {
+        if (Preparation.enabled) PreparationClient.beginWorkbenchTask();
+    }
+
     @Inject(method = "restoreLayout", at = @At("HEAD"), cancellable = true)
     private static void neikit$keepPreparationLayout(GuiContainer gui, ItemStack[] layout, CallbackInfo ci) {
-        if (Preparation.enabled && (PreparationClient.isPreparationScreen(gui) || PreparationClient.isMachine(gui))) ci.cancel();
+        if (Preparation.enabled && (PreparationClient.isPreparationScreen(gui) || PreparationClient.isMachine(gui)
+                || PreparationClient.usedNativeWorkbench(gui))) ci.cancel();
     }
 }

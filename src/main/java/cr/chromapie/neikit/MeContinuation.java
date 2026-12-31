@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -25,7 +26,9 @@ import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
+import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import codechicken.nei.recipe.StackInfo;
 import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.preparation.MeRefill;
@@ -39,32 +42,31 @@ public final class MeContinuation {
     private static final long WAIT_MS = 12_000;
     private static final long REPLY_MS = 20_000;
     private static final long MAX_RETRY_MS = 30_000;
-    private static final AtomicInteger TREES = new AtomicInteger();
+    private static final AtomicInteger REFILL_IDS = new AtomicInteger();
+    private static final Map<Integer, Job> PENDING_REFILLS = new ConcurrentHashMap<>();
     private static final ThreadLocal<Task> WORKER = new ThreadLocal<>();
     private static volatile Job active;
     private static volatile Task nextWorker;
+    private static volatile Standalone standalone;
 
     private MeContinuation() {}
 
-    static void tree(BookmarkGrid grid, int groupId, BookmarkGroup group, long revision) {
+    static void tree(Job next) {
         Job previous = active;
-        if (previous != null && previous.grid == grid && previous.group == group
-                && previous.groupId == groupId && previous.revision == revision) return;
-        if (previous != null) {
-            active = null;
-            previous.cancel();
-        }
-        if (Preparation.enabled && group != null) active = new Job(grid, groupId, group, revision);
-    }
-
-    static void reopen(BookmarkGrid grid, int groupId) {
-        Job job = active;
-        if (job != null && job.grid == grid && job.groupId == groupId) job.reopen();
+        if (previous == next) return;
+        active = next;
+        if (previous != null) previous.pauseRefill();
+        if (next != null) next.connectionChanged(PreparationClient.meNetwork());
     }
 
     public static void disconnected() {
+        Job previous = active;
         active = null;
+        if (previous != null) previous.disconnectRefill();
+        PENDING_REFILLS.values().forEach(Job::disconnectRefill);
+        PENDING_REFILLS.clear();
         nextWorker = null;
+        standalone = null;
     }
 
     public static boolean autoRefillEnabled() {
@@ -98,7 +100,19 @@ public final class MeContinuation {
             return;
         }
         Job job = active;
-        if (job == null || !job.matches(math)) job = new Job(null, -1, null, 0);
+        if (job == null || !job.matches(math)) {
+            BookmarkGrid grid = ItemPanels.bookmarkPanel == null ? null : ItemPanels.bookmarkPanel.getGrid();
+            BookmarkGroup group = grid == null || math.recipeResults.isEmpty()
+                    ? null : grid.getGroup(math.recipeResults.iterator().next().groupId);
+            Map<RecipeId, Long> definition = craftLimits(math);
+            math.outputRecipes.forEach((recipe, count) -> definition.merge(recipe, count, Math::max));
+            Standalone previous = standalone;
+            if (previous == null || previous.grid != grid || previous.group != group || !previous.definition.equals(definition)) {
+                previous = new Standalone(grid, group, definition);
+                standalone = previous;
+            }
+            job = previous.job;
+        }
         nextWorker = new Task(job, math);
     }
 
@@ -106,6 +120,25 @@ public final class MeContinuation {
         Task task = nextWorker;
         if (task == null) WORKER.remove();
         else WORKER.set(task);
+    }
+
+    public static void endTask() {
+        WORKER.remove();
+    }
+
+    public static void dispatch(RecipeId recipe, RecipeHandlerRef handler) {
+        Task task = WORKER.get();
+        if (task == null) return;
+        task.recipe = recipe;
+        task.handler = handler;
+    }
+
+    public static RecipeId dispatchedRecipe(IRecipeHandler handler, int index) {
+        Task task = WORKER.get();
+        if (task != null && task.handler != null && task.handler.handler == handler && task.handler.recipeIndex == index) {
+            return task.recipe;
+        }
+        return RecipeId.of(handler, index);
     }
 
     public static Task processingTask() {
@@ -121,8 +154,12 @@ public final class MeContinuation {
     public static int remaining(RecipeId recipe, int requested) {
         Task task = processingTask();
         if (task == null) return requested;
-        if (task.job.id != 0 && !tracking(task)) return 0;
+        if (!submitting(task)) return 0;
         return (int) Math.min(requested, task.remaining(recipe));
+    }
+
+    public static boolean submitting(Task task) {
+        return task == null || task == nextWorker && (task.job.group == null || tracking(task));
     }
 
     public static int reserve(Task task, RecipeId recipe, int request, int crafts) {
@@ -134,7 +171,11 @@ public final class MeContinuation {
     }
 
     public static void recorded(Task task, RecipeId recipe, int request, int crafts) {
-        if (task != null) task.job.record(task, recipe, request, crafts);
+        recorded(task, recipe, request, crafts, true);
+    }
+
+    public static int recorded(Task task, RecipeId recipe, int request, int crafts, boolean finished) {
+        return task == null ? crafts : task.job.record(task, recipe, request, crafts, finished);
     }
 
     public static void scanningStock() {
@@ -187,14 +228,16 @@ public final class MeContinuation {
     }
 
     static void tick(Plan plan, Map<ChunkPosition, MachineSnapshot> machines) {
+        long time = now();
+        PENDING_REFILLS.forEach((tree, pending) -> pending.expireReply(tree, time));
         Job job = active;
         if (job != null) job.tick(plan, machines, Minecraft.getMinecraft().currentScreen,
-                PreparationClient.stockVersion(), now());
+                PreparationClient.stockVersion(), time);
     }
 
     public static void reply(int tree, int sequence, String status, boolean pending, int[] moved) {
-        Job job = active;
-        if (job != null && job.id == tree) job.reply(sequence, status, pending, moved, now());
+        Job job = PENDING_REFILLS.get(tree);
+        if (job != null) job.reply(tree, sequence, status, pending, moved, now());
     }
 
     public static String status() {
@@ -216,16 +259,33 @@ public final class MeContinuation {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
     }
 
+    private static final class Standalone {
+        final BookmarkGrid grid;
+        final BookmarkGroup group;
+        final Map<RecipeId, Long> definition;
+        final Job job = new Job(null, -1, null, 0);
+
+        Standalone(BookmarkGrid grid, BookmarkGroup group, Map<RecipeId, Long> definition) {
+            this.grid = grid;
+            this.group = group;
+            this.definition = definition;
+        }
+    }
+
     public static final class Task {
         final Job job;
+        private final Plan sourcePlan;
         RecipeChainMath math;
         Map<RecipeId, Long> limits;
         final Map<RecipeId, Long> done = new HashMap<>();
         volatile long order;
         long scannedStock;
+        RecipeId recipe;
+        RecipeHandlerRef handler;
 
         Task(Job job, RecipeChainMath math) {
             this.job = job;
+            sourcePlan = job.plan;
             this.math = math;
         }
 
@@ -236,11 +296,27 @@ public final class MeContinuation {
             math = null;
         }
 
+        public Plan sourcePlan() {
+            return sourcePlan.state == Plan.State.ACTIVE ? sourcePlan : job.plan;
+        }
+
+        public boolean sameOrder(Task other) {
+            return job == other.job && order == other.order;
+        }
+
+        public long target(RecipeId recipe) {
+            return order == job.order ? job.progress.targets.getOrDefault(recipe, 0L) : 0;
+        }
+
+        public long completed(RecipeId recipe) {
+            return order == job.order ? job.progress.done.getOrDefault(recipe, 0L) : 0;
+        }
+
         long remaining(RecipeId recipe) {
             synchronized (job) {
                 long limit = limits.getOrDefault(recipe, 0L);
-                long remaining = Math.max(0, limit - done.getOrDefault(recipe, 0L));
-                return Math.max(0, Math.min(remaining, job.progress.remaining(recipe) - job.reserved(recipe)));
+                long remaining = limit - done.getOrDefault(recipe, 0L) - job.reserved(recipe, this);
+                return Math.max(0, Math.min(remaining, job.progress.remaining(recipe) - job.reserved(recipe, null)));
             }
         }
     }
@@ -257,10 +333,13 @@ public final class MeContinuation {
     }
 
     private static final class Processing {
+        final Task task;
         final RecipeId recipe;
         final int crafts;
+        int completed;
 
-        Processing(RecipeId recipe, int crafts) {
+        Processing(Task task, RecipeId recipe, int crafts) {
+            this.task = task;
             this.recipe = recipe;
             this.crafts = crafts;
         }
@@ -287,7 +366,6 @@ public final class MeContinuation {
         final BookmarkGroup group;
         final int groupId;
         final long revision;
-        final int id;
         final Map<RecipeId, Long> targets = new HashMap<>();
         final Map<RecipeId, Long> done = new HashMap<>();
         private final Set<Integer> receipts = new HashSet<>();
@@ -300,7 +378,10 @@ public final class MeContinuation {
         private volatile long inventoryVersion;
         private volatile String network = "";
         private volatile long order;
+        private int refillTree;
+        private int replyTree;
         private int sequence;
+        private int lastReceipt;
         private GuiScreen screen;
         private long stockVersion;
         private boolean refillEnabled;
@@ -315,7 +396,6 @@ public final class MeContinuation {
             this.groupId = groupId;
             this.group = group;
             this.revision = revision;
-            id = group == null ? 0 : TREES.incrementAndGet();
             if (group != null) network = PreparationClient.meNetwork();
         }
 
@@ -333,7 +413,7 @@ public final class MeContinuation {
         synchronized void connectionChanged(String selected) {
             if (!network.equals(selected)) {
                 network = selected;
-                resetRequests();
+                pauseRefill();
             }
             refill.retryNow();
             notifyAll();
@@ -350,14 +430,42 @@ public final class MeContinuation {
         }
 
         synchronized void cancel() {
-            if (sequence > 0) PreparationClient.cancelMe(id, ++sequence);
+            pauseRefill();
+            resetRequests();
+        }
+
+        private synchronized void pauseRefill() {
+            if (refillTree != 0) PreparationClient.cancelMe(refillTree, ++sequence);
+            // Let an already sent withdrawal settle against this order's delivery credits.
+            refillTree = 0;
+            refill.watching = false;
+            refill.retryNow();
+            notifyAll();
+        }
+
+        private synchronized void disconnectRefill() {
+            refillTree = 0;
             resetRequests();
         }
 
         private void resetRequests() {
             refill.clear();
-            sentNeeds = Collections.emptyList();
+            clearReply();
             notifyAll();
+        }
+
+        private void clearReply() {
+            PENDING_REFILLS.remove(replyTree, this);
+            replyTree = 0;
+            sentNeeds = Collections.emptyList();
+        }
+
+        private synchronized void expireReply(int tree, long time) {
+            if (tree == replyTree && time >= refill.timeout) {
+                clearReply();
+                refill.sent = 0;
+                refill.wake();
+            }
         }
 
         synchronized void target(RecipeChainMath math) {
@@ -365,8 +473,9 @@ public final class MeContinuation {
         }
 
         synchronized long start(Map<RecipeId, Long> limits) {
-            if (id != 0 && this != active) return order;
+            if (group != null && this != active) return order;
             if (orderComplete()) reopen();
+            if (group == null && done.isEmpty() && processing.isEmpty()) targets.clear();
             if (targets.isEmpty()) {
                 if (plan.state == Plan.State.ACTIVE) {
                     for (Plan.Step step : plan.steps) if (step.recipe != null) targets.put(step.recipe, step.crafts);
@@ -400,29 +509,46 @@ public final class MeContinuation {
         }
 
         synchronized int reserve(Task task, RecipeId recipe, int request, int crafts) {
-            if (task.order != order || id != 0 && this != active) return 0;
+            if (task.order != order || !submitting(task) || request <= lastReceipt || processing.containsKey(request)) return 0;
             int allowed = (int) Math.min(crafts, task.remaining(recipe));
-            if (allowed > 0) processing.put(request, new Processing(recipe, allowed));
+            if (allowed > 0) processing.put(request, new Processing(task, recipe, allowed));
             return allowed;
         }
 
-        private long reserved(RecipeId recipe) {
+        private long reserved(RecipeId recipe, Task task) {
             long total = 0;
-            for (Processing request : processing.values()) if (recipe.equals(request.recipe)) total += request.crafts;
+            for (Processing request : processing.values()) {
+                if ((task == null || task == request.task) && recipe.equals(request.recipe)) {
+                    total += request.crafts - request.completed;
+                }
+            }
             return total;
         }
 
         synchronized void release(Task task, int request) {
-            if (task.order == order) processing.remove(request);
+            Processing reserved = processing.get(request);
+            if (reserved != null && reserved.task == task) processing.remove(request);
+        }
+
+        synchronized int record(Task task, RecipeId recipe, int request, int crafts, boolean finished) {
+            Processing reserved = processing.get(request);
+            if (task.order != order || reserved == null || reserved.task != task || !recipe.equals(reserved.recipe)) return 0;
+            int completed = Math.max(reserved.completed, Math.min(crafts, reserved.crafts));
+            int delta = completed - reserved.completed;
+            reserved.completed = completed;
+            if (finished) {
+                processing.remove(request);
+                lastReceipt = Math.max(lastReceipt, request);
+            }
+            if (delta > 0) {
+                task.done.merge(recipe, (long) delta, Long::sum);
+                record(recipe, delta);
+            }
+            return completed;
         }
 
         synchronized void record(Task task, RecipeId recipe, int request, int crafts) {
-            if (task.order != order || id != 0 && this != active) return;
-            Processing reserved = processing.remove(request);
-            if (reserved == null || !recipe.equals(reserved.recipe) || crafts <= 0 || !receipts.add(request)) return;
-            crafts = Math.min(crafts, reserved.crafts);
-            task.done.merge(recipe, (long) crafts, Long::sum);
-            record(recipe, crafts);
+            record(task, recipe, request, crafts, true);
         }
 
         synchronized void record(RecipeId recipe, int request, int crafts) {
@@ -493,29 +619,44 @@ public final class MeContinuation {
         }
 
         private void send(List<MeRefill> requests, long time) {
-            if (!PreparationClient.refillMe(id, ++sequence, requests)) {
+            if (refillTree == 0) refillTree = REFILL_IDS.incrementAndGet();
+            if (!PreparationClient.refillMe(refillTree, ++sequence, requests)) {
                 refill.error = "request_too_large";
                 refill.defer(time, 0, true);
+                if (NeiKit.DEBUG_AUTO_TRANSFER) {
+                    NeiKit.LOG.debug("ME refill tree {} sequence {} could not send {} material rows",
+                            refillTree, sequence, requests.size());
+                }
                 return;
             }
+            replyTree = refillTree;
+            PENDING_REFILLS.put(replyTree, this);
             sentNeeds = needs;
             refill.sent = sequence;
             refill.timeout = time + REPLY_MS;
             refill.dirty = false;
+            if (NeiKit.DEBUG_AUTO_TRANSFER) {
+                NeiKit.LOG.debug("ME refill tree {} sequence {} requested {} material rows",
+                        refillTree, sequence, requests.size());
+            }
         }
 
-        synchronized void reply(int received, String status, boolean watching, int[] moved, long time) {
-            if (received == 0 || received != refill.sent) return;
-            boolean deliveredStock = false;
+        synchronized void reply(int tree, int received, String status, boolean watching, int[] moved, long time) {
+            if (tree != replyTree || received == 0 || received != refill.sent) return;
+            int deliveries = 0;
             for (int i = 0; i < Math.min(moved.length, sentNeeds.size()); i++) {
                 if (moved[i] <= 0) continue;
                 sentNeeds.get(i).settle(moved[i], delivered);
-                deliveredStock = true;
+                deliveries++;
             }
-            sentNeeds = Collections.emptyList();
-            refill.watching = watching || !status.isEmpty();
+            clearReply();
+            refill.watching = tree == refillTree && (watching || !status.isEmpty());
             refill.finish(status, time, fastUntil);
-            if (deliveredStock) refill.wake();
+            if (deliveries != 0) refill.wake();
+            if (NeiKit.DEBUG_AUTO_TRANSFER) {
+                NeiKit.LOG.debug("ME refill tree {} sequence {} delivered {} material rows with status {}",
+                        tree, received, deliveries, status.isEmpty() ? "ok" : status);
+            }
         }
 
         synchronized String status() {
@@ -571,12 +712,7 @@ public final class MeContinuation {
         String error = "";
 
         boolean due(long time) {
-            if (sent != 0) {
-                if (time < timeout) return false;
-                sent = 0;
-                dirty = true;
-            }
-            return dirty || time >= next;
+            return sent == 0 && (dirty || time >= next);
         }
 
         void wake() {

@@ -8,8 +8,10 @@ import net.minecraft.item.ItemStack;
 import codechicken.nei.NEIServerUtils;
 
 public final class StockMoves {
+    static final int HOTBAR_SLOTS = 9;
     // Backhand appends the offhand after the hotbar and three inventory rows.
     public static final int PLAYER_STORAGE_SLOTS = 36;
+    static final int MAIN_INVENTORY_SLOTS = PLAYER_STORAGE_SLOTS - HOTBAR_SLOTS;
 
     private StockMoves() {}
 
@@ -28,19 +30,24 @@ public final class StockMoves {
         return Math.min(64, stack.getMaxStackSize());
     }
 
-    public static boolean fits(ItemStack[] inventory, Iterable<ItemStack> materials) {
+    public static boolean fits(ItemStack[] inventory, Iterable<ItemStack> materials, int inventoryLimit,
+            boolean mainInventoryOnly) {
         ItemStack[] snapshot = inventory.clone();
         for (ItemStack stack : materials) {
-            if (!storeInPlayer(snapshot, stack, 64)) return false;
+            if (!storeInPlayer(snapshot, stack, inventoryLimit, mainInventoryOnly)) return false;
         }
         return true;
     }
 
     static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
+        return playerRoom(slots, stack, inventoryLimit, false);
+    }
+
+    static int playerRoom(ItemStack[] slots, ItemStack stack, int inventoryLimit, boolean mainInventoryOnly) {
         int count = 0;
         int limit = Math.min(inventoryLimit, limit(stack));
         int end = Math.min(slots.length, PLAYER_STORAGE_SLOTS);
-        for (int i = 0; i < end; i++) {
+        for (int i = mainInventoryOnly ? HOTBAR_SLOTS : 0; i < end; i++) {
             ItemStack current = slots[i];
             if (current == null) {
                 count += limit;
@@ -57,14 +64,24 @@ public final class StockMoves {
 
     /** Inserts into a snapshot without mutating any of the stack objects shared with the real inventory. */
     static boolean storeInPlayer(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
-        return insert(slots, stack, inventoryLimit) == 0;
+        return storeInPlayer(slots, stack, inventoryLimit, false);
+    }
+
+    static boolean storeInPlayer(ItemStack[] slots, ItemStack stack, int inventoryLimit, boolean mainInventoryOnly) {
+        return insert(slots, stack, inventoryLimit, mainInventoryOnly) == 0;
     }
 
     public static int insert(ItemStack[] slots, ItemStack stack, int inventoryLimit) {
+        return insert(slots, stack, inventoryLimit, false);
+    }
+
+    private static int insert(ItemStack[] slots, ItemStack stack, int inventoryLimit, boolean mainInventoryOnly) {
         int remaining = stack.stackSize;
         int limit = Math.min(inventoryLimit, limit(stack));
+        if (limit <= 0) return remaining;
+        int start = mainInventoryOnly ? HOTBAR_SLOTS : 0;
         int end = Math.min(slots.length, PLAYER_STORAGE_SLOTS);
-        for (int i = 0; i < end && remaining > 0; i++) {
+        for (int i = start; i < end && remaining > 0; i++) {
             ItemStack current = slots[i];
             if (sameItem(stack, current) && current.stackSize < limit) {
                 int count = Math.min(remaining, limit - current.stackSize);
@@ -72,7 +89,7 @@ public final class StockMoves {
                 remaining -= count;
             }
         }
-        for (int i = 0; i < end && remaining > 0; i++) {
+        for (int i = start; i < end && remaining > 0; i++) {
             if (slots[i] == null) {
                 int count = Math.min(remaining, limit);
                 slots[i] = copyWithCount(stack, count);
@@ -90,15 +107,15 @@ public final class StockMoves {
 
     static ItemStack reserveIngredient(ItemStack[] staged, ItemStack[] grid, ItemStack[] player, ItemStack want,
             int amount, boolean stagingFirst) {
-        if (stagingFirst) {
-            ItemStack selected = take(staged, want, null, amount);
-            selected = take(grid, want, selected, amount);
-            return take(player, want, selected, amount);
-        }
         // A full bag may need to free a slot for the old grid or the crafted output.
-        ItemStack selected = take(grid, want, null, amount);
-        selected = take(player, want, selected, amount);
-        return take(staged, want, selected, amount);
+        return stagingFirst ? reserveIngredient(want, amount, staged, grid, player)
+                : reserveIngredient(want, amount, grid, player, staged);
+    }
+
+    static ItemStack reserveIngredient(ItemStack want, int amount, ItemStack[]... sources) {
+        ItemStack selected = null;
+        for (ItemStack[] source : sources) selected = take(source, want, selected, amount);
+        return selected;
     }
 
     private static ItemStack take(ItemStack[] source, ItemStack want, ItemStack selected, int amount) {
@@ -116,11 +133,14 @@ public final class StockMoves {
     }
 
     static void putInPlayer(InventoryPlayer inventory, ItemStack remainder) {
-        int count = Math.min(remainder.stackSize, playerRoom(inventory, remainder));
-        if (count > 0) {
-            storeInPlayer(inventory.mainInventory, copyWithCount(remainder, count), inventory.getInventoryStackLimit());
+        putInPlayer(inventory, remainder, false);
+    }
+
+    static void putInPlayer(InventoryPlayer inventory, ItemStack remainder, boolean mainInventoryOnly) {
+        int left = insert(inventory.mainInventory, remainder, inventory.getInventoryStackLimit(), mainInventoryOnly);
+        if (left != remainder.stackSize) {
+            remainder.stackSize = left;
             inventory.markDirty();
-            remainder.stackSize -= count;
         }
     }
 

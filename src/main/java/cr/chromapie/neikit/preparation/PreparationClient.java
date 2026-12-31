@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -22,6 +24,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.NetworkManager;
@@ -40,9 +43,13 @@ import codechicken.nei.api.API;
 import codechicken.nei.api.IBookmarkContainerHandler;
 import codechicken.nei.api.INEIGuiHandler;
 import codechicken.nei.api.IGuiContainerOverlay;
+import codechicken.nei.api.IOverlayHandler;
 import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkItem;
+import codechicken.nei.recipe.DefaultOverlayHandler;
+import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.TemplateRecipeHandler;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -59,11 +66,14 @@ import cr.chromapie.neikit.transfer.TransferOverlay;
 public final class PreparationClient {
     private static final PreparationInventory EMPTY = new PreparationInventory(new ItemStack[0]);
     private static final AtomicInteger CRAFT_IDS = new AtomicInteger();
+    private static final ThreadLocal<GuiContainer> NATIVE_CRAFT = new ThreadLocal<>();
     private static final Map<Integer, CompletableFuture<Integer>> CRAFTS = new ConcurrentHashMap<>();
     private static final Map<Integer, PendingTake> TAKES = new HashMap<>();
     private static int takeId;
     private static volatile NetworkManager remote;
     private static volatile NetworkManager batchRemote;
+    private static volatile NetworkManager workbenchRemote;
+    private static volatile NetworkManager depositRemote;
     private static volatile NetworkManager fluidRemote;
     private static volatile NetworkManager meRemote;
     private static volatile String meNetwork = "";
@@ -75,14 +85,18 @@ public final class PreparationClient {
     private static boolean reportSelection;
     private static volatile PreparationInventory stock = EMPTY;
     private static volatile long version;
+    private static long depositStockVersion;
     private static ItemStack[] incoming;
     private static volatile List<FluidStack> fluids = Collections.emptyList();
     private static List<FluidStack> incomingFluids;
+    private static boolean receivedFluids;
     private static NetworkManager subscribed;
     private static NetworkManager subscribedFluids;
     private static volatile NetworkManager subscribedMe;
     private static PreparationButton button;
     private static Supplier<PullPriority> priority;
+    private static BooleanSupplier mainInventoryOnly;
+    private static Boolean sentPreference;
     private static final PreparationReadiness READINESS = new PreparationReadiness();
     private static long treeRevision;
     private static int batchId;
@@ -105,8 +119,9 @@ public final class PreparationClient {
 
     private PreparationClient() {}
 
-    public static void initialize(Supplier<PullPriority> preferred, Runnable cycle) {
+    public static void initialize(Supplier<PullPriority> preferred, Runnable cycle, BooleanSupplier mainOnly) {
         priority = preferred;
+        mainInventoryOnly = mainOnly;
         button = new PreparationButton(preferred, cycle);
         FMLCommonHandler.instance().bus().register(new Events());
         PreparationCrafting crafting = new PreparationCrafting();
@@ -142,6 +157,14 @@ public final class PreparationClient {
 
     public static boolean supportsBatches() {
         return available() && batchRemote == remote;
+    }
+
+    private static boolean supportsDeposits() {
+        return available() && depositRemote == remote;
+    }
+
+    public static boolean mainInventoryOnly() {
+        return Boolean.TRUE.equals(sentPreference);
     }
 
     public static boolean supportsFluids() {
@@ -334,6 +357,7 @@ public final class PreparationClient {
         incomingFluids.addAll(part);
         if (last) {
             fluids = Collections.unmodifiableList(incomingFluids);
+            receivedFluids = true;
             incomingFluids = null;
             version++;
         }
@@ -344,7 +368,8 @@ public final class PreparationClient {
     }
 
     public static ItemStackAmount planningInventory(GuiContainer gui, ItemStackAmount inventory) {
-        return stock.plan(inventory, isPreparationScreen(gui) || isMachine(gui) || TerminalStock.supports(gui));
+        return stock.plan(inventory, isPreparationScreen(gui) || isMachine(gui) || TerminalStock.supports(gui)
+                || hasWorkbenchStock(gui));
     }
 
     public static GuiContainer inventoryScreen(GuiContainer gui) {
@@ -377,7 +402,51 @@ public final class PreparationClient {
         if (screen instanceof PreparationScreen) READINESS.takeCraftable(container, (PreparationScreen) screen, single);
     }
 
+    private static boolean supportsWorkbenches() {
+        return workbenchRemote != null && workbenchRemote == remote && available();
+    }
+
+    private static PreparationWorkbench stockedWorkbench(GuiContainer gui) {
+        return gui != null && !stock.items().isEmpty() && supportsWorkbenches()
+                ? PreparationWorkbench.of(gui.inventorySlots) : null;
+    }
+
+    public static boolean hasWorkbenchStock(GuiContainer gui) {
+        return stockedWorkbench(gui) != null;
+    }
+
+    public static IOverlayHandler workbenchOverlay(GuiContainer gui, IRecipeHandler recipe, IOverlayHandler original) {
+        if (gui == null || original == null || !(recipe instanceof TemplateRecipeHandler)) return original;
+        Class<?> type = original.getClass();
+        boolean station = type.getName().equals("tconstruct.plugins.nei.CraftingStationOverlayHandler");
+        if (!station && type != DefaultOverlayHandler.class) return original;
+        PreparationWorkbench workbench = stockedWorkbench(inventoryScreen(gui));
+        if (workbench == null || workbench.station != station) return original;
+        String identifier = ((TemplateRecipeHandler) recipe).getOverlayIdentifier();
+        return "crafting".equals(identifier) || "crafting2x2".equals(identifier)
+                ? new PreparationCrafting(workbench, original) : original;
+    }
+
+    public static void beginWorkbenchTask() {
+        NATIVE_CRAFT.remove();
+    }
+
+    public static boolean usedNativeWorkbench(GuiContainer gui) {
+        return NATIVE_CRAFT.get() == gui;
+    }
+
     public static ItemStackAmount workbenchInventory(GuiContainer gui) {
+        if (!isPreparationScreen(gui)) {
+            PreparationWorkbench workbench = PreparationWorkbench.of(gui.inventorySlots);
+            ItemStackAmount available = new ItemStackAmount();
+            if (workbench == null) return available;
+            for (Object entry : gui.inventorySlots.inventorySlots) {
+                Slot slot = (Slot) entry;
+                if (slot.getHasStack() && workbench.isSource(slot, gui.mc.thePlayer)) available.add(slot.getStack());
+            }
+            addStock(available);
+            return available;
+        }
         // The real slots include the expansion chest and the result preview.
         PreparationContainer container = (PreparationContainer) gui.inventorySlots;
         ItemStackAmount available = ItemStackAmount.of(Arrays.asList(gui.mc.thePlayer.inventory.mainInventory));
@@ -529,6 +598,33 @@ public final class PreparationClient {
         return !items.isEmpty();
     }
 
+    static boolean deposit() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null || mc.thePlayer == null || !mc.thePlayer.isEntityAlive() || !available()
+                || mc.thePlayer.inventory.getItemStack() != null) return false;
+        Container open = mc.thePlayer.openContainer;
+        if (open != mc.thePlayer.inventoryContainer && !(open instanceof PreparationContainer)) return false;
+        if (!supportsDeposits()) return depositNotice(mc, "deposit_unsupported");
+        if (depositStockVersion == 0 || incoming != null || supportsFluids() && (!receivedFluids || incomingFluids != null)) {
+            return depositNotice(mc, "deposit_waiting");
+        }
+        if (stock == EMPTY) return depositNotice(mc, "deposit_full");
+        ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
+        if (inventory.length < StockMoves.PLAYER_STORAGE_SLOTS) return false;
+        int[] counts = READINESS.depositCounts(inventory, stock, fluids);
+        if (counts == null) return depositNotice(mc, "deposit_no_tree");
+        if (Arrays.stream(counts).noneMatch(count -> count > 0)) return depositNotice(mc, "deposit_empty");
+        if (!PreparationNetwork.sendDeposit(new PreparationNetwork.Deposit(open.windowId, depositStockVersion,
+                inventory, counts))) oversizedRequest(mc);
+        return true;
+    }
+
+    private static boolean depositNotice(Minecraft mc, String key) {
+        if (isPreparationScreen(mc.currentScreen)) notice(key);
+        else mc.thePlayer.addChatMessage(new ChatComponentTranslation("neikit.preparation." + key));
+        return true;
+    }
+
     static void receiveStock(NetHandlerPlayClient handler, PreparationNetwork.Stock reply) {
         if (!connected(handler)) return;
         if (reply.reset) incoming = new ItemStack[PreparationStock.SIZE];
@@ -536,16 +632,19 @@ public final class PreparationClient {
         for (PreparationNetwork.SlotUpdate change : reply.slots) incoming[change.index] = change.stack;
         if (reply.last) {
             stock = reply.capacity == 0 ? EMPTY : new PreparationInventory(incoming);
+            depositStockVersion = reply.version;
             incoming = null;
             version++;
         }
     }
 
     static boolean fill(GuiContainer gui, ItemStack[] ingredients, ItemStack result, int count) {
-        if (!available() || gui.mc.thePlayer.openContainer != gui.inventorySlots
+        boolean nativeWorkbench = !isPreparationScreen(gui);
+        if ((nativeWorkbench ? !hasWorkbenchStock(gui) : !available())
+                || gui.mc.thePlayer.openContainer != gui.inventorySlots
                 || gui.mc.thePlayer.inventory.getItemStack() != null) return false;
-        boolean sent = PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, 0, count, ingredients,
-                result));
+        boolean sent = PreparationNetwork.sendWorkbench(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, 0,
+                count, ingredients, result), nativeWorkbench);
         if (!sent) oversizedRequest(gui.mc);
         return sent;
     }
@@ -556,16 +655,19 @@ public final class PreparationClient {
     }
 
     static boolean craft(GuiContainer gui, ItemStack[] ingredients, ItemStack result, int count) {
-        if (gui.mc.func_152345_ab() || gui.mc.currentScreen != gui || !available()) return false;
+        boolean nativeWorkbench = !isPreparationScreen(gui);
+        if (gui.mc.func_152345_ab() || gui.mc.currentScreen != gui
+                || (nativeWorkbench ? !hasWorkbenchStock(gui) : !available())) return false;
         int id = CRAFT_IDS.incrementAndGet();
         CompletableFuture<Integer> reply = new CompletableFuture<>();
         CRAFTS.put(id, reply);
         try {
-            if (!PreparationNetwork.send(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, id, count,
-                    ingredients, result))) {
+            if (!PreparationNetwork.sendWorkbench(new PreparationNetwork.Workbench(gui.inventorySlots.windowId, id, count,
+                    ingredients, result), nativeWorkbench)) {
                 oversizedRequest(gui.mc);
                 return false;
             }
+            if (nativeWorkbench) NATIVE_CRAFT.set(gui);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (gui.mc.currentScreen == gui && System.nanoTime() < deadline) {
                 try {
@@ -596,6 +698,8 @@ public final class PreparationClient {
             NetworkManager connection = "REGISTER".equals(event.operation) ? event.manager : null;
             if (event.registrations.contains(PreparationNetwork.NAME)) remote = connection;
             if (event.registrations.contains(PreparationNetwork.BATCH_NAME)) batchRemote = connection;
+            if (event.registrations.contains(PreparationNetwork.WORKBENCH_NAME)) workbenchRemote = connection;
+            if (event.registrations.contains(PreparationNetwork.DEPOSIT_NAME)) depositRemote = connection;
             if (event.registrations.contains(PreparationFluidNetwork.NAME)) fluidRemote = connection;
             if (event.registrations.contains(MeRefillNetwork.NAME) && Loader.isModLoaded("appliedenergistics2")) {
                 meRemote = connection;
@@ -606,6 +710,8 @@ public final class PreparationClient {
         public void disconnected(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
             if (remote == event.manager) remote = null;
             if (batchRemote == event.manager) batchRemote = null;
+            if (workbenchRemote == event.manager) workbenchRemote = null;
+            if (depositRemote == event.manager) depositRemote = null;
             if (fluidRemote == event.manager) fluidRemote = null;
             if (meRemote == event.manager) meRemote = null;
         }
@@ -619,7 +725,13 @@ public final class PreparationClient {
                 pendingBatch = null;
                 notice("timeout");
             }
-            if (subscribed != connection) resetConnection(connection);
+            if (subscribed != connection) {
+                resetConnection(connection);
+                if (connection != null) subscribe(preference());
+            } else if (connection != null) {
+                Boolean desired = preference();
+                if (!Objects.equals(sentPreference, desired)) subscribe(desired);
+            }
             if (connection == null || meRemote != connection) {
                 subscribedMe = null;
             } else if (subscribedMe != connection && MeRefillNetwork.select(MeRefillNetwork.Action.HELLO, ++selectionId, 0, "")) {
@@ -637,6 +749,14 @@ public final class PreparationClient {
             }
         }
 
+        private Boolean preference() {
+            return supportsDeposits() ? mainInventoryOnly.getAsBoolean() : null;
+        }
+
+        private void subscribe(Boolean preference) {
+            if (PreparationNetwork.send(new PreparationNetwork.Subscribe(preference))) sentPreference = preference;
+        }
+
         private void resetConnection(NetworkManager connection) {
             MeContinuation.disconnected();
             meNetwork = "";
@@ -645,14 +765,16 @@ public final class PreparationClient {
             pendingSelection = 0;
             resetBatches();
             subscribed = connection;
+            sentPreference = null;
             stock = EMPTY;
+            depositStockVersion = 0;
             incoming = null;
             fluids = Collections.emptyList();
             incomingFluids = null;
+            receivedFluids = false;
             version++;
             TAKES.clear();
             READINESS.update(null, null, -1, treeRevision, MachineFluids.EMPTY);
-            if (connection != null) PreparationNetwork.send(PreparationNetwork.Subscribe.INSTANCE);
         }
     }
 

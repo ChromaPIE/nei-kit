@@ -3,9 +3,11 @@ package cr.chromapie.neikit.preparation;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
@@ -15,6 +17,7 @@ import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
 import cr.chromapie.neikit.MaterialChain;
+import cr.chromapie.neikit.RecipeForms;
 
 final class PreparationLayout {
     static final int COLUMNS = 9;
@@ -45,9 +48,13 @@ final class PreparationLayout {
             groups.computeIfAbsent(input.recipeId, key -> new ArrayList<>());
             if (StackInfo.isFluidDisplayItem(input.itemStack)) continue;
             Ingredient ingredient = new Ingredient(input);
-            for (String variant : input.permutations.keySet()) {
-                variants.computeIfAbsent(variant, key -> new ArrayList<>()).add(ingredient);
+            Set<String> keys = new HashSet<>();
+            if (RecipeForms.physicalIngredient(input)) {
+                for (ItemStack variant : input.permutations.values()) keys.add(variant(variant));
+            } else {
+                keys.addAll(input.permutations.keySet());
             }
+            for (String variant : keys) variants.computeIfAbsent(variant, key -> new ArrayList<>()).add(ingredient);
         }
         for (Credit credit : taken) {
             BookmarkItem stored = BookmarkItem.of(-1, credit.stack);
@@ -151,15 +158,20 @@ final class PreparationLayout {
         return stored.permutations.keySet().iterator().next();
     }
 
+    private static String variant(ItemStack stack) {
+        return BookmarkItem.Builder.generatePermutations(stack).keySet().iterator().next();
+    }
+
     static String materialKey(BookmarkItem input, String variant) {
         ItemStack stack = input.permutations.get(variant);
-        return StackInfo.isFluidContainer(stack) ? StackInfo.getItemStackGUID(stack) : variant;
+        if (stack == null) stack = input.itemStack;
+        if (RecipeForms.filled(stack)) return RecipeForms.itemKey(stack);
+        return RecipeForms.physicalIngredient(input) ? variant(stack) : variant;
     }
 
     private static int allocate(BookmarkItem stored, int amount, List<Ingredient> matching, RecipeId onlyRecipe,
             Map<RecipeId, Integer> portions, boolean includeSurplus) {
         if (matching == null) return amount;
-        int units = stored.fluidCellAmount;
         RecipeId matchingRecipe = null;
         boolean shared = false;
         for (Ingredient input : matching) {
@@ -168,9 +180,9 @@ final class PreparationLayout {
             if (matchingRecipe == null) matchingRecipe = recipe;
             else if (!matchingRecipe.equals(recipe)) shared = true;
             if (input.remaining <= 0 || onlyRecipe != null && !onlyRecipe.equals(recipe)) continue;
-            int used = (int) Math.min(amount, 1 + (input.remaining - 1) / units);
+            int used = (int) Math.min(amount, input.remaining);
             if (portions != null) portions.merge(recipe, used, Integer::sum);
-            input.remaining -= (long) used * units;
+            input.remaining -= used;
             amount -= used;
             if (amount == 0) return 0;
         }
@@ -232,7 +244,7 @@ final class PreparationLayout {
 
         Ingredient(BookmarkItem input) {
             item = input;
-            remaining = input.emptyFactor() ? input.fluidCellAmount : input.getAmount();
+            remaining = input.emptyFactor() ? 1 : input.getStackSize();
         }
     }
 }

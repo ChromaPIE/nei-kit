@@ -180,7 +180,9 @@ public final class MachineProbeClient {
         List<Map.Entry<ChunkPosition, Entry>> eligible = new ArrayList<>();
         for (Map.Entry<ChunkPosition, Entry> candidate : entries.entrySet()) {
             Entry entry = candidate.getValue();
-            int delay = entry.snapshot == null && entry.received >= entry.sent ? FRESH_TICKS : MachineProbeNetwork.INTERVAL * 2;
+            int delay = MachineProbeNetwork.INTERVAL * 2;
+            if (entry.snapshot != null && entry.snapshot.process != null) delay = MachineProbeNetwork.INTERVAL;
+            if (entry.snapshot == null && entry.received >= entry.sent) delay = FRESH_TICKS;
             if (entry.seen == tick && (entry.priority && entry.sent < pullStarted || tick - entry.sent >= delay)) {
                 eligible.add(candidate);
             }

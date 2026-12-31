@@ -134,8 +134,12 @@ final class GregTechMachineProbe {
         addFluid(fluids, machine.getFillableStack());
         MachineSnapshot.Port port = new MachineSnapshot.Port(pos, MachineSnapshot.BOTH,
                 -1, false, items, fluids);
+        MachineSnapshot.Process process = open == null && machine.getRecipeMap() != null
+                ? process(machine.mProgresstime, machine.mMaxProgresstime, base.isActive() && !machine.isStuttering(),
+                        machine.mOutputItems, null, machine.mOutputFluid) : null;
         return new MachineSnapshot(true, false, false, 0, Collections.emptyList(), Collections.singletonList(port),
-                open != null && machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null);
+                machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null,
+                process);
     }
 
     private static MachineSnapshot readMulti(MTEMultiBlockBase machine, EntityPlayerMP player, ChunkPosition origin,
@@ -284,8 +288,24 @@ final class GregTechMachineProbe {
                         Collections.emptyList()));
             }
         }
+        MachineSnapshot.Process process = open == null && machine.mMachine && machine.getRecipeMap() != null
+                ? process(machine.mProgresstime, machine.mMaxProgresstime, machine.getBaseMetaTileEntity().isActive(),
+                        machine.mOutputItems, machine.mOutputFluids, null) : null;
         return new MachineSnapshot(machine.mMachine, machine.isInputSeparationEnabled(), ordered, shape.version, shape.members,
-                ports, open != null && machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null);
+                ports, machine.getRecipeMap() != null ? machine.getRecipeMap().unlocalizedName : null,
+                process);
+    }
+
+    private static MachineSnapshot.Process process(int elapsed, int duration, boolean running,
+            ItemStack[] pendingItems, FluidStack[] pendingFluids, FluidStack singleFluid) {
+        if (duration <= 0 || elapsed > duration) return null;
+        List<ItemStack> items = new ArrayList<>();
+        List<FluidStack> fluids = new ArrayList<>();
+        addItems(items, pendingItems);
+        addFluids(fluids, pendingFluids);
+        addFluid(fluids, singleFluid);
+        return items.isEmpty() && fluids.isEmpty() ? null
+                : new MachineSnapshot.Process(Math.max(0, elapsed), duration, running && elapsed >= 0, items, fluids);
     }
 
     private static void physicalItems(List<ItemStack> items, MTEHatchInputBus bus, boolean ordered) {

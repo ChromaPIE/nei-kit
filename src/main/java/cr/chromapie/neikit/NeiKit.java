@@ -17,6 +17,7 @@ import cr.chromapie.neikit.transfer.TransferNetwork;
 public final class NeiKit {
     public static final String MOD_ID = "neikit";
     static final Logger LOG = LogManager.getLogger(MOD_ID);
+    public static final boolean DEBUG_AUTO_TRANSFER = Boolean.getBoolean(MOD_ID + ".debugAutoTransfer");
     public static boolean machineTransfer;
 
     @Mod.EventHandler

@@ -8,7 +8,12 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
+
+import codechicken.nei.recipe.Recipe.RecipeId;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.transfer.TransferOverlay;
 
@@ -17,6 +22,19 @@ abstract class AutoCraftingWorkerMixin {
     @Inject(method = "execute", at = @At("HEAD"))
     private void neikit$beginTask(CallbackInfo ci) {
         MeContinuation.beginTask();
+    }
+
+    @Inject(method = "execute", at = @At("RETURN"))
+    private void neikit$endTask(CallbackInfo ci) {
+        MeContinuation.endTask();
+    }
+
+    @WrapOperation(method = "execute", at = @At(value = "INVOKE", target =
+            "Lcodechicken/nei/recipe/RecipeHandlerRef;of(Lcodechicken/nei/recipe/Recipe$RecipeId;)Lcodechicken/nei/recipe/RecipeHandlerRef;"))
+    private RecipeHandlerRef neikit$dispatch(RecipeId recipe, Operation<RecipeHandlerRef> original) {
+        RecipeHandlerRef ready = original.call(recipe);
+        MeContinuation.dispatch(recipe, ready);
+        return ready;
     }
 
     @Inject(method = "execute", at = @At(value = "INVOKE", target =

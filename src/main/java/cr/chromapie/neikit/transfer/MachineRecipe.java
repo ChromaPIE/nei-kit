@@ -13,6 +13,9 @@ import net.minecraftforge.fluids.IFluidContainerItem;
 import net.minecraftforge.oredict.OreDictionary;
 
 import cr.chromapie.neikit.preparation.StockMoves;
+import gregtech.api.metatileentity.MetaTileEntity;
+import gregtech.api.metatileentity.implementations.MTEBasicMachineWithRecipe;
+import gregtech.common.tileentities.machines.basic.MTEReplicator;
 
 final class MachineRecipe {
     private static final int MAX_INPUTS = 64;
@@ -47,6 +50,14 @@ final class MachineRecipe {
             this.lane = lane;
             this.choices = choices;
             this.amount = amount;
+        }
+
+        boolean reusable() {
+            return amount == 0;
+        }
+
+        long required(int crafts) {
+            return reusable() ? 1 : (long) amount * crafts;
         }
 
         boolean accepts(ItemStack stack) {
@@ -88,6 +99,12 @@ final class MachineRecipe {
         }
     }
 
+    static boolean reusableSpecial(MetaTileEntity machine) {
+        // These machines pass the special slot to the recipe lookup and consume their ordinary inputs.
+        Class<?> type = machine.getClass();
+        return type == MTEBasicMachineWithRecipe.class || type == MTEReplicator.class;
+    }
+
     static boolean matches(ItemStack choice, ItemStack stack) {
         if (choice == null || stack == null || choice.getItem() != stack.getItem()) return false;
         if (choice.getItemDamage() != OreDictionary.WILDCARD_VALUE && choice.getItemDamage() != stack.getItemDamage()) return false;
@@ -118,7 +135,7 @@ final class MachineRecipe {
 
     int moldIndex(List<ItemStack> molds) {
         for (Ingredient input : inputs) {
-            if (input.amount != 0) continue;
+            if (!input.reusable()) continue;
             for (int i = 0; i < molds.size(); i++) {
                 if (input.accepts(molds.get(i))) return i;
             }

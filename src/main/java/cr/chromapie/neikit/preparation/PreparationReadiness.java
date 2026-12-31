@@ -6,11 +6,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 import net.minecraft.item.ItemStack;
@@ -23,9 +25,11 @@ import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.BookmarkItem.BookmarkItemType;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.StackInfo;
+import cr.chromapie.neikit.ClientTracker;
 import cr.chromapie.neikit.CraftableMaterialPull;
 import cr.chromapie.neikit.MachineFluids;
 import cr.chromapie.neikit.MaterialChain;
+import cr.chromapie.neikit.RecipeForms;
 
 final class PreparationReadiness {
     private static final int SUFFICIENT = 0xC85C9E64;
@@ -172,6 +176,78 @@ final class PreparationReadiness {
         }
     }
 
+    int[] depositCounts(ItemStack[] inventory, PreparationInventory staged, List<FluidStack> nativeFluids) {
+        if (grid == null || grid.getGroup(groupId) != group || group.crafting == null) return null;
+        ToLongFunction<RecipeId> remaining = ClientTracker.focusedRecipeRemaining(grid, groupId);
+        if (remaining == null) return null;
+        List<BookmarkItem> tree = new ArrayList<>(new TreeMap<>(grid.createChainItems(groupId)).values());
+        return new DepositDemand(tree, group.collapsedRecipes, remaining).counts(inventory, staged.items(), nativeFluids);
+    }
+
+    static final class DepositDemand extends MaterialChain {
+        private final ToLongFunction<RecipeId> remaining;
+        private final Map<RecipeId, Long> prepared = new HashMap<>();
+        private final Set<BookmarkItem> setups = new LinkedHashSet<>();
+        private final int[] counts = new int[StockMoves.MAIN_INVENTORY_SLOTS];
+
+        DepositDemand(List<BookmarkItem> tree, Set<RecipeId> collapsed, ToLongFunction<RecipeId> remaining) {
+            super(tree, collapsed);
+            this.remaining = remaining;
+        }
+
+        int[] counts(ItemStack[] inventory, List<ItemStack> staged, List<FluidStack> nativeFluids) {
+            // Main slots come first and keep their own source IDs. Other carried slots can cover outputs.
+            ItemStack[] source = inventory.clone();
+            System.arraycopy(inventory, StockMoves.HOTBAR_SLOTS, source, 0, counts.length);
+            System.arraycopy(inventory, 0, source, counts.length, StockMoves.HOTBAR_SLOTS);
+            countStock(ItemStackAmount.of(staged), Arrays.asList(source), nativeFluids, Collections.emptyList(), MachineFluids.EMPTY);
+            reserveSetups();
+            return counts;
+        }
+
+        @Override
+        protected void prepareIngredients(RecipeId recipe, long crafts, List<RecipeId> visited) {
+            long limit = remaining.applyAsLong(recipe);
+            if (limit != Long.MAX_VALUE) {
+                long used = prepared.getOrDefault(recipe, 0L);
+                crafts = Math.min(crafts, limit - used);
+                if (crafts <= 0) return;
+                prepared.put(recipe, used + crafts);
+            }
+            setups.addAll(reusable(recipe));
+            super.prepareIngredients(recipe, crafts, visited);
+        }
+
+        @Override
+        protected long addRequiredAmount(BookmarkItem item, long amount, long maximum, List<ItemStack> returns) {
+            int slot = SOURCE - item.groupId;
+            if (slot < 0 || current.type != BookmarkItemType.INGREDIENT) {
+                return super.addRequiredAmount(item, amount, maximum, returns);
+            }
+            if (slot >= counts.length) return amount;
+            long before = item.getStackSize(requiredAmount.getOrDefault(item, 0L));
+            long left = super.addRequiredAmount(item, amount, maximum, returns);
+            long after = item.getStackSize(requiredAmount.getOrDefault(item, 0L));
+            counts[slot] += (int) (after - before);
+            return left;
+        }
+
+        private void reserveSetups() {
+            List<BookmarkItem> reserved = new ArrayList<>();
+            for (BookmarkItem setup : setups) {
+                if (reserved.stream().anyMatch(item -> item.containsItems(setup))) continue;
+                for (BookmarkItem item : initialItems) {
+                    int slot = SOURCE - item.groupId;
+                    long used = item.getStackSize(requiredAmount.getOrDefault(item, 0L));
+                    if (slot >= counts.length || used >= item.getStackSize() || !item.containsItems(setup)) continue;
+                    reserved.add(item);
+                    if (slot >= 0) counts[slot]++;
+                    break;
+                }
+            }
+        }
+    }
+
     enum MaterialStatus { BASE, READY, MISSING }
 
     static final class Step {
@@ -243,10 +319,11 @@ final class PreparationReadiness {
                 Step consumer = steps.get(input.recipeId);
                 if (consumer == null) return;
                 Step producer = steps.get(output.recipeId);
-                for (String variant : output.permutations.keySet()) {
-                    if (input.permutations.containsKey(variant) && acceptsContainer(input, output.itemStack)) {
-                        consumer.producers.put(PreparationLayout.materialKey(input, variant), producer);
-                    }
+                for (Map.Entry<String, ItemStack> variant : input.permutations.entrySet()) {
+                    boolean matches = RecipeForms.physicalIngredient(input)
+                            ? RecipeForms.matchesItem(variant.getValue(), output.itemStack)
+                            : output.permutations.containsKey(variant.getKey());
+                    if (matches) consumer.producers.put(PreparationLayout.materialKey(input, variant.getKey()), producer);
                 }
             });
         }

@@ -26,6 +26,7 @@ public final class MachineSnapshot {
     final List<ChunkPosition> structure;
     public final List<Port> ports;
     public final String recipeMap;
+    final Process process;
 
     MachineSnapshot(boolean formed, boolean separated, List<ChunkPosition> structure, List<Port> ports) {
         this(formed, separated, false, structure, ports);
@@ -42,7 +43,13 @@ public final class MachineSnapshot {
 
     MachineSnapshot(boolean formed, boolean separated, boolean ordered, int structureVersion,
             List<ChunkPosition> structure, List<Port> ports, String recipeMap) {
+        this(formed, separated, ordered, structureVersion, structure, ports, recipeMap, null);
+    }
+
+    MachineSnapshot(boolean formed, boolean separated, boolean ordered, int structureVersion,
+            List<ChunkPosition> structure, List<Port> ports, String recipeMap, Process process) {
         this.recipeMap = recipeMap;
+        this.process = process;
         this.formed = formed;
         this.separated = separated;
         this.ordered = ordered;
@@ -52,7 +59,7 @@ public final class MachineSnapshot {
     }
 
     MachineSnapshot withStructure(List<ChunkPosition> members) {
-        return new MachineSnapshot(formed, separated, ordered, structureVersion, members, ports, recipeMap);
+        return new MachineSnapshot(formed, separated, ordered, structureVersion, members, ports, recipeMap, process);
     }
 
     MachineSnapshot withOpenItems(ChunkPosition opened, List<ItemStack> items) {
@@ -66,12 +73,13 @@ public final class MachineSnapshot {
             }
             updated.add(port);
         }
-        return new MachineSnapshot(formed, separated, ordered, structureVersion, structure, updated, recipeMap);
+        return new MachineSnapshot(formed, separated, ordered, structureVersion, structure, updated, recipeMap, process);
     }
 
     boolean sameContents(MachineSnapshot other) {
         if (formed != other.formed || separated != other.separated || ordered != other.ordered
                 || !Objects.equals(recipeMap, other.recipeMap)
+                || (process == null ? other.process != null : !process.sameContents(other.process))
                 || structureVersion != other.structureVersion || ports.size() != other.ports.size()) {
             return false;
         }
@@ -145,6 +153,35 @@ public final class MachineSnapshot {
         return groups;
     }
 
+    static final class Process {
+        final int elapsed;
+        final int duration;
+        final boolean running;
+        final List<ItemStack> items;
+        final List<FluidStack> fluids;
+
+        Process(int elapsed, int duration, boolean running, List<ItemStack> items, List<FluidStack> fluids) {
+            this.elapsed = elapsed;
+            this.duration = duration;
+            this.running = running;
+            this.items = items;
+            this.fluids = fluids;
+        }
+
+        double fraction() {
+            return (double) elapsed / duration;
+        }
+
+        boolean sameContents(Process other) {
+            return other != null && elapsed == other.elapsed && duration == other.duration
+                    && running == other.running && sameOutputs(other);
+        }
+
+        boolean sameOutputs(Process other) {
+            return sameStacks(items, fluids, other.items, other.fluids);
+        }
+    }
+
     public static final class Port {
         public final ChunkPosition pos;
         public final int kinds;
@@ -179,23 +216,24 @@ public final class MachineSnapshot {
 
         private boolean sameContents(Port other) {
             if (!pos.equals(other.pos) || kinds != other.kinds || color != other.color || buffered != other.buffered
-                    || networked != other.networked || index != other.index || fluidSlots != other.fluidSlots || items.size() != other.items.size()
-                    || fluids.size() != other.fluids.size()) {
+                    || networked != other.networked || index != other.index || fluidSlots != other.fluidSlots) {
                 return false;
             }
-            for (int i = 0; i < items.size(); i++) {
-                if (!ItemStack.areItemStacksEqual(items.get(i), other.items.get(i))) {
-                    return false;
-                }
-            }
-            for (int i = 0; i < fluids.size(); i++) {
-                FluidStack fluid = fluids.get(i);
-                FluidStack comparison = other.fluids.get(i);
-                if (fluid.amount != comparison.amount || !fluid.isFluidEqual(comparison)) {
-                    return false;
-                }
-            }
-            return true;
+            return sameStacks(items, fluids, other.items, other.fluids);
         }
+    }
+
+    private static boolean sameStacks(List<ItemStack> items, List<FluidStack> fluids,
+            List<ItemStack> otherItems, List<FluidStack> otherFluids) {
+        if (items.size() != otherItems.size() || fluids.size() != otherFluids.size()) return false;
+        for (int i = 0; i < items.size(); i++) {
+            if (!ItemStack.areItemStacksEqual(items.get(i), otherItems.get(i))) return false;
+        }
+        for (int i = 0; i < fluids.size(); i++) {
+            FluidStack fluid = fluids.get(i);
+            FluidStack comparison = otherFluids.get(i);
+            if (fluid.amount != comparison.amount || !fluid.isFluidEqual(comparison)) return false;
+        }
+        return true;
     }
 }

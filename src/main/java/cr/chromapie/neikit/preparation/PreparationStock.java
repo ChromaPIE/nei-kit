@@ -7,6 +7,7 @@ import java.util.List;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.InventoryCrafting;
@@ -66,6 +67,9 @@ final class PreparationStock implements IExtendedEntityProperties {
     private int occupied;
     private int sentCapacity;
     private boolean subscribed;
+    private boolean mainInventoryOnly;
+    private boolean versioned;
+    private long stockVersion;
     private boolean resetSync = true;
     private ItemStack[] syncedSlots;
     private int storedNotice;
@@ -199,14 +203,43 @@ final class PreparationStock implements IExtendedEntityProperties {
         }
     }
 
+    int deposit(InventoryPlayer inventory, int[] counts, ItemStack[] expected) {
+        if (inventory.mainInventory.length < StockMoves.PLAYER_STORAGE_SLOTS
+                || counts.length != StockMoves.MAIN_INVENTORY_SLOTS || expected.length != counts.length) return -1;
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] == 0) continue;
+            ItemStack stack = inventory.mainInventory[StockMoves.HOTBAR_SLOTS + i];
+            if (stack == null || counts[i] < 0 || counts[i] > stack.stackSize
+                    || !ItemStack.areItemStacksEqual(stack, expected[i])) return -1;
+        }
+        int moved = 0;
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] == 0) continue;
+            int slot = StockMoves.HOTBAR_SLOTS + i;
+            ItemStack stack = inventory.mainInventory[slot];
+            ItemStack remainder = StockMoves.copyWithCount(stack, counts[i]);
+            store(remainder);
+            int accepted = counts[i] - remainder.stackSize;
+            if (accepted == 0) continue;
+            inventory.mainInventory[slot] = accepted == stack.stackSize ? null
+                    : StockMoves.copyWithCount(stack, stack.stackSize - accepted);
+            moved += accepted;
+        }
+        if (moved > 0) inventory.markDirty();
+        return moved;
+    }
+
     void transferToPlayer(EntityPlayer player, boolean dropOverflow) {
-        for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, dropOverflow);
+        boolean mainOnly = !dropOverflow && mainInventoryOnly;
+        for (int i = 0; i < SIZE; i++) transferSlotToPlayer(player, i, Integer.MAX_VALUE, mainOnly, dropOverflow);
     }
 
     boolean transferBatch(EntityPlayer player, List<ItemStack> requests) {
         ItemStack[] inventory = player.inventory.mainInventory.clone();
         ItemStack[] available = slots();
-        if (!planBatch(available, inventory, player.inventory.getInventoryStackLimit(), requests)) return false;
+        if (!planBatch(available, inventory, player.inventory.getInventoryStackLimit(), requests, mainInventoryOnly)) {
+            return false;
+        }
         for (int i = 0; i < available.length; i++) {
             if (available[i] != items.getStackInSlot(i)) items.setInventorySlotContents(i, available[i]);
         }
@@ -215,10 +248,15 @@ final class PreparationStock implements IExtendedEntityProperties {
         return true;
     }
 
-    // Both arrays are snapshots. Replace stacks so a failed batch can be discarded intact.
     static boolean planBatch(ItemStack[] available, ItemStack[] inventory, int limit, List<ItemStack> requests) {
+        return planBatch(available, inventory, limit, requests, false);
+    }
+
+    // Both arrays are snapshots. Replace stacks so a failed batch can be discarded intact.
+    static boolean planBatch(ItemStack[] available, ItemStack[] inventory, int limit, List<ItemStack> requests,
+            boolean mainInventoryOnly) {
         for (ItemStack request : requests) {
-            if (request.stackSize <= 0 || !StockMoves.storeInPlayer(inventory, request, limit)) return false;
+            if (request.stackSize <= 0 || !StockMoves.storeInPlayer(inventory, request, limit, mainInventoryOnly)) return false;
             int remaining = request.stackSize;
             for (int i = 0; i < available.length && remaining > 0; i++) {
                 ItemStack stack = available[i];
@@ -234,21 +272,23 @@ final class PreparationStock implements IExtendedEntityProperties {
 
     void transferToPlayer(EntityPlayer player, Iterable<ItemStack> requests) {
         for (ItemStack request : requests) {
-            int remaining = Math.min(request.stackSize, StockMoves.playerRoom(player.inventory, request));
+            int room = StockMoves.playerRoom(player.inventory.mainInventory, request,
+                    player.inventory.getInventoryStackLimit(), mainInventoryOnly);
+            int remaining = Math.min(request.stackSize, room);
             for (int i = 0; i < SIZE && remaining > 0; i++) {
                 if (StockMoves.sameItem(request, items.getStackInSlot(i))) {
-                    remaining -= transferSlotToPlayer(player, i, remaining, false);
+                    remaining -= transferSlotToPlayer(player, i, remaining, mainInventoryOnly, false);
                 }
             }
         }
     }
 
-    int transferSlotToPlayer(EntityPlayer player, int index, int limit, boolean dropOverflow) {
+    private int transferSlotToPlayer(EntityPlayer player, int index, int limit, boolean mainOnly, boolean dropOverflow) {
         ItemStack current = items.getStackInSlot(index);
         if (current == null) return 0;
         int count = Math.min(limit, current.stackSize);
         ItemStack remainder = StockMoves.copyWithCount(current, count);
-        StockMoves.putInPlayer(player.inventory, remainder);
+        StockMoves.putInPlayer(player.inventory, remainder, mainOnly);
         if (dropOverflow && remainder.stackSize > 0 && StockMoves.dropOverflow(player, remainder)) {
             remainder.stackSize = 0;
         }
@@ -285,8 +325,8 @@ final class PreparationStock implements IExtendedEntityProperties {
             return count;
         }
         if (held != null) return 0;
-        if (mode == 1) return transferSlotToPlayer(player, index, amount, false);
-        if (mode == 2 && button >= 0 && button < 9) {
+        if (mode == 1) return transferSlotToPlayer(player, index, amount, mainInventoryOnly, false);
+        if (mode == 2 && button >= 0 && button < StockMoves.HOTBAR_SLOTS) {
             ItemStack hotbar = player.inventory.getStackInSlot(button);
             if (hotbar == null) {
                 player.inventory.setInventorySlotContents(button, items.decrStackSize(index, amount));
@@ -322,10 +362,20 @@ final class PreparationStock implements IExtendedEntityProperties {
     }
 
     void subscribe(EntityPlayerMP player) {
+        subscribe(player, null);
+    }
+
+    void subscribe(EntityPlayerMP player, Boolean mainOnly) {
         subscribed = true;
         sentRevision = -1;
         resetSync = true;
+        versioned = mainOnly != null;
+        mainInventoryOnly = Boolean.TRUE.equals(mainOnly);
         sync(player);
+    }
+
+    boolean hasStockVersion(long expected) {
+        return versioned && sentRevision == revision && expected != 0 && expected == stockVersion;
     }
 
     boolean subscribed() {
@@ -384,8 +434,8 @@ final class PreparationStock implements IExtendedEntityProperties {
             }
         }
         int capacity = capacity();
-        if (!resetSync && sentCapacity == capacity && changes.isEmpty()) return;
-        PreparationNetwork.sendStock(player, capacity, changes, resetSync);
+        if (!versioned && !resetSync && sentCapacity == capacity && changes.isEmpty()) return;
+        PreparationNetwork.sendStock(player, capacity, changes, resetSync, versioned ? ++stockVersion : 0);
         sentCapacity = capacity;
         resetSync = false;
     }
@@ -455,6 +505,9 @@ final class PreparationStock implements IExtendedEntityProperties {
                 previous.saveNBTData(saved);
                 replacement.loadNBTData(saved);
                 replacement.subscribed = previous.subscribed;
+                replacement.mainInventoryOnly = previous.mainInventoryOnly;
+                replacement.versioned = previous.versioned;
+                replacement.stockVersion = previous.stockVersion;
                 replacement.fluidSubscribed = previous.fluidSubscribed;
             }
             if (previous.meConnection != null) {

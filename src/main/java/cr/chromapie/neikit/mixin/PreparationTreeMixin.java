@@ -17,9 +17,10 @@ import codechicken.nei.ItemPanels;
 import codechicken.nei.KeyManager;
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.bookmark.BookmarkGrid;
+import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
+import codechicken.nei.recipe.chain.RecipeChainMath;
 import cr.chromapie.neikit.CraftableMaterialPull;
-import cr.chromapie.neikit.MeContinuation;
 import cr.chromapie.neikit.preparation.HotkeyEvent;
 import cr.chromapie.neikit.preparation.PreparationClient;
 
@@ -41,15 +42,16 @@ abstract class PreparationTreeMixin {
         if (!HotkeyEvent.matches(binding) || !KeyManager.isKeyDown(binding)
                 || ItemPanels.bookmarkPanel.getHoveredGroupId(true) != -1) return;
         GuiContainer source = getFirstScreen();
-        if (!grid.isCraftingMode(groupId)) return;
-        MeContinuation.link(grid, groupId, source);
+        BookmarkGroup group = grid.getGroup(groupId);
+        if (group == null || group.crafting == null) return;
         if (NEIClientUtils.controlKey() && !NEIClientUtils.shiftKey() && !NEIClientUtils.altKey()
                 && CraftableMaterialPull.supports(source)) {
             CraftableMaterialPull.pull(grid, groupId, source);
             ci.setReturnValue(true);
         } else if (PreparationClient.canPull(source)) {
-            ci.setReturnValue(ItemPanels.bookmarkPanel.pullBookmarkItems(grid.createRecipeChainMath(groupId),
-                    NEIClientUtils.shiftKey()));
+            RecipeChainMath math = grid.createRecipeChainMath(groupId);
+            CraftableMaterialPull.focusNative(grid, groupId, source, math);
+            ci.setReturnValue(ItemPanels.bookmarkPanel.pullBookmarkItems(math, NEIClientUtils.shiftKey()));
         }
     }
 }

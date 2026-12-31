@@ -31,7 +31,7 @@ final class LanServer {
     private static final String PLAIN_TEXT = "text/plain; charset=utf-8";
     private static final Gson JSON = new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create();
     private static final String WEB_KEY = "neikit.web.";
-    private static final String[] WEB_LABELS = { "title", "steps", "blocked", "live", "lost", "offline", "batch", "processed",
+    private static final String[] WEB_LABELS = { "title", "steps", "blocked", "live", "lost", "offline", "batch", "processed", "craftable",
             "NO_TREE", "SNAPSHOT_OFF", "EMPTY", "COMPLETE", "GATHER", "READY", "STAGED", "WAITING", "PROCESSED" };
 
     private HttpServer server;

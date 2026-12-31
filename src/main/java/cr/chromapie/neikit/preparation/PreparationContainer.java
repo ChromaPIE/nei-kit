@@ -187,7 +187,7 @@ final class PreparationContainer extends ModularContainer {
         return matches(expected, plan.output) ? plan : null;
     }
 
-    private static boolean matches(ItemStack expected, ItemStack result) {
+    static boolean matches(ItemStack expected, ItemStack result) {
         return result != null && result.stackSize == expected.stackSize
                 && NEIServerUtils.areStacksSameTypeCraftingWithNBT(expected, result);
     }

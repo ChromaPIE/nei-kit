@@ -1,6 +1,8 @@
 package cr.chromapie.neikit;
 
 import java.awt.Rectangle;
+import java.util.ArrayList;
+import java.util.List;
 
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
@@ -25,7 +27,12 @@ final class HudOverlay {
 
     private HudOverlay() {}
 
-    static Rectangle draw(FontRenderer font, ScaledResolution resolution, Plan plan) {
+    static Rectangle draw(FontRenderer font, ScaledResolution resolution, Plan plan, MachineProcessing processing) {
+        List<Plan.Step> display = plan.displaySteps;
+        if (!processing.extraHudRows().isEmpty()) {
+            display = new ArrayList<>(display);
+            display.addAll(processing.extraHudRows());
+        }
         int width = Math.min(Settings.maxWidth, resolution.getScaledWidth());
         int screenHeight = resolution.getScaledHeight();
         int lineHeight = font.FONT_HEIGHT + 3;
@@ -34,20 +41,20 @@ final class HudOverlay {
         int footerHeight = (plan.blocked.isEmpty() ? 0 : lineHeight) + (meStatus.isEmpty() ? 0 : lineHeight);
         int height = headerHeight + footerHeight;
         int rows = 0;
-        int limit = Math.min(plan.displaySteps.size(), Settings.maxRows);
+        int limit = Math.min(display.size(), Settings.maxRows);
         while (rows < limit) {
-            int nextHeight = rowHeight(font, plan.displaySteps.get(rows));
+            int nextHeight = rowHeight(font, display.get(rows));
             if (height + nextHeight > screenHeight) {
                 break;
             }
             height += nextHeight;
             rows++;
         }
-        boolean overflow = rows < plan.displaySteps.size();
+        boolean overflow = rows < display.size();
         if (overflow) {
             height += lineHeight;
             while (rows > 0 && height > screenHeight) {
-                height -= rowHeight(font, plan.displaySteps.get(--rows));
+                height -= rowHeight(font, display.get(--rows));
             }
         }
         int xInset = Math.min(Settings.offsetX, resolution.getScaledWidth() - width);
@@ -66,14 +73,17 @@ final class HudOverlay {
             String heading = I18n.format("neikit.hud.title");
             text(font, heading, x + PAD, y + PAD, width - 2 * PAD, TEXT);
             int rowY = y + headerHeight - PAD;
+            long now = System.nanoTime();
             for (int i = 0; i < rows; i++) {
-                Plan.Step step = plan.displaySteps.get(i);
+                Plan.Step step = display.get(i);
                 int rowHeight = rowHeight(font, step);
+                RecipeProgress progress = processing.hudRow(step.recipe);
+                if (progress != null) progress.draw(x, rowY, width, rowHeight, now);
                 drawStep(font, step, x, rowY, width, rowHeight, plan.workbenchReady);
                 rowY += rowHeight;
             }
             if (overflow) {
-                text(font, I18n.format("neikit.hud.more", plan.displaySteps.size() - rows), x + PAD, rowY + 1,
+                text(font, I18n.format("neikit.hud.more", display.size() - rows), x + PAD, rowY + 1,
                         width - 2 * PAD, MUTED);
                 rowY += lineHeight;
             }
@@ -94,8 +104,17 @@ final class HudOverlay {
     }
 
     private static int textHeight(FontRenderer font, Plan.Step step) {
-        if (step.processedCrafts > 0) return font.FONT_HEIGHT * 2 + 1;
-        return step.inputIcons().isEmpty() ? font.FONT_HEIGHT : font.FONT_HEIGHT + 1 + Math.max(font.FONT_HEIGHT, OverlayItems.SIZE);
+        int height = font.FONT_HEIGHT;
+        if (step.processedCrafts > 0) {
+            height += font.FONT_HEIGHT + 1;
+        } else if (!step.inputIcons().isEmpty()) {
+            height += Math.max(font.FONT_HEIGHT, OverlayItems.SIZE) + 1;
+        }
+        return partiallyCraftable(step) ? height + font.FONT_HEIGHT + 1 : height;
+    }
+
+    private static boolean partiallyCraftable(Plan.Step step) {
+        return step.craftableCrafts > 0 && step.craftableCrafts < step.crafts;
     }
 
     private static void drawStep(FontRenderer font, Plan.Step step, int x, int y, int width, int rowHeight,
@@ -121,13 +140,25 @@ final class HudOverlay {
         String name = step.items.size() == 1 ? item.name : item.name + " +" + (step.items.size() - 1);
         text(font, name, itemX, textY, quantityX - itemX - PAD, color);
         font.drawStringWithShadow(quantity, quantityX, textY, TEXT);
+        int detailY = textY + font.FONT_HEIGHT + 1;
+        int detailWidth = x + width - PAD - itemX;
         if (step.processedCrafts > 0) {
             String status = step.crafts == 0 ? I18n.format("neikit.web." + step.status)
                     : I18n.format("neikit.web.processed") + " ×" + step.processedCrafts;
-            text(font, status, itemX, textY + font.FONT_HEIGHT + 1, x + width - PAD - itemX, MUTED);
+            text(font, status, itemX, detailY, detailWidth, MUTED);
+            detailY += font.FONT_HEIGHT + 1;
         } else if (!step.inputIcons().isEmpty()) {
-            int labelWidth = x + width - PAD - itemX;
-            drawHandler(font, step, itemX, textY + font.FONT_HEIGHT + 1, labelWidth);
+            drawHandler(font, step, itemX, detailY, detailWidth);
+            detailY += Math.max(font.FONT_HEIGHT, OverlayItems.SIZE) + 1;
+        }
+        if (partiallyCraftable(step)) {
+            String label = I18n.format("neikit.web.craftable") + " ";
+            String rounds = label + step.craftableCrafts + "/" + step.crafts;
+            if (font.getStringWidth(rounds) > detailWidth) {
+                rounds = label + ReadableNumberConverter.INSTANCE.toWideReadableForm(step.craftableCrafts) + "/"
+                        + ReadableNumberConverter.INSTANCE.toWideReadableForm(step.crafts);
+            }
+            text(font, rounds, itemX, detailY, detailWidth, MUTED);
         }
     }
 

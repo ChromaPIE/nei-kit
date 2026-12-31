@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'cr.chromapie.neikit'
-version = '1.4.0-pre1'
+version = '1.4.0-pre2'
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(8)

@@ -276,28 +276,45 @@ public final class MachineProbeNetwork {
                 boolean networked = buf.readBoolean();
                 int index = buf.readByte();
                 int fluidSlots = buf.readUnsignedShort();
-                int itemCount = readSize(buf, MAX_STACKS);
-                List<ItemStack> items = new ArrayList<>(itemCount);
-                for (int j = 0; j < itemCount; j++) {
-                    ItemStack stack = ItemStack.loadItemStackFromNBT(ByteBufUtils.readTag(buf));
-                    int amount = buf.readInt();
-                    if (stack != null && amount > 0) {
-                        stack.stackSize = amount;
-                        items.add(stack);
-                    }
-                }
-                int fluidCount = readSize(buf, MAX_STACKS);
-                List<FluidStack> fluids = new ArrayList<>(fluidCount);
-                for (int j = 0; j < fluidCount; j++) {
-                    FluidStack fluid = FluidStack.loadFluidStackFromNBT(ByteBufUtils.readTag(buf));
-                    if (fluid != null && fluid.amount > 0) {
-                        fluids.add(fluid);
-                    }
-                }
+                List<ItemStack> items = readItems(buf);
+                List<FluidStack> fluids = readFluids(buf);
                 ports.add(new MachineSnapshot.Port(portPos, kinds, color, buffered, networked, index, fluidSlots, items, fluids));
             }
             String recipeMap = buf.isReadable() ? ByteBufUtils.readUTF8String(buf) : null;
-            snapshot = new MachineSnapshot(formed, separated, ordered, structureVersion, structure, ports, recipeMap);
+            MachineSnapshot.Process process = null;
+            if (buf.isReadable()) {
+                int elapsed = buf.readInt();
+                int duration = buf.readInt();
+                if (elapsed < 0 || duration <= 0 || elapsed > duration) {
+                    throw new IllegalArgumentException("Invalid machine progress");
+                }
+                process = new MachineSnapshot.Process(elapsed, duration, buf.readBoolean(), readItems(buf), readFluids(buf));
+            }
+            snapshot = new MachineSnapshot(formed, separated, ordered, structureVersion, structure, ports, recipeMap, process);
+        }
+
+        private static List<ItemStack> readItems(ByteBuf buf) {
+            int count = readSize(buf, MAX_STACKS);
+            List<ItemStack> items = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                ItemStack stack = ItemStack.loadItemStackFromNBT(ByteBufUtils.readTag(buf));
+                int amount = buf.readInt();
+                if (stack != null && amount > 0) {
+                    stack.stackSize = amount;
+                    items.add(stack);
+                }
+            }
+            return items;
+        }
+
+        private static List<FluidStack> readFluids(ByteBuf buf) {
+            int count = readSize(buf, MAX_STACKS);
+            List<FluidStack> fluids = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                FluidStack fluid = FluidStack.loadFluidStackFromNBT(ByteBufUtils.readTag(buf));
+                if (fluid != null && fluid.amount > 0) fluids.add(fluid);
+            }
+            return fluids;
         }
 
         @Override
@@ -326,17 +343,30 @@ public final class MachineProbeNetwork {
                 buf.writeBoolean(port.networked);
                 buf.writeByte(port.index);
                 buf.writeShort(port.fluidSlots);
-                buf.writeShort(port.items.size());
-                for (ItemStack item : port.items) {
-                    ByteBufUtils.writeTag(buf, item.writeToNBT(new NBTTagCompound()));
-                    buf.writeInt(item.stackSize);
-                }
-                buf.writeShort(port.fluids.size());
-                for (FluidStack fluid : port.fluids) {
-                    ByteBufUtils.writeTag(buf, fluid.writeToNBT(new NBTTagCompound()));
+                writeStacks(buf, port.items, port.fluids);
+            }
+            if (snapshot.recipeMap != null) {
+                ByteBufUtils.writeUTF8String(buf, snapshot.recipeMap);
+                MachineSnapshot.Process process = snapshot.process;
+                if (process != null) {
+                    buf.writeInt(process.elapsed);
+                    buf.writeInt(process.duration);
+                    buf.writeBoolean(process.running);
+                    writeStacks(buf, process.items, process.fluids);
                 }
             }
-            if (snapshot.recipeMap != null) ByteBufUtils.writeUTF8String(buf, snapshot.recipeMap);
+        }
+
+        private static void writeStacks(ByteBuf buf, List<ItemStack> items, List<FluidStack> fluids) {
+            buf.writeShort(items.size());
+            for (ItemStack item : items) {
+                ByteBufUtils.writeTag(buf, item.writeToNBT(new NBTTagCompound()));
+                buf.writeInt(item.stackSize);
+            }
+            buf.writeShort(fluids.size());
+            for (FluidStack fluid : fluids) {
+                ByteBufUtils.writeTag(buf, fluid.writeToNBT(new NBTTagCompound()));
+            }
         }
     }
 

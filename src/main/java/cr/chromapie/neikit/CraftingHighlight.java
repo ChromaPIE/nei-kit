@@ -10,6 +10,7 @@ import org.lwjgl.opengl.GL11;
 
 import codechicken.nei.ItemPanels;
 import codechicken.nei.NEIClientUtils;
+import codechicken.nei.bookmark.BookmarkGrid;
 import codechicken.nei.bookmark.BookmarkGroup;
 import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.recipe.AutoCraftingManager;
@@ -21,6 +22,8 @@ import cr.chromapie.neikit.preparation.PreparationClient;
 
 public final class CraftingHighlight {
     private static final Color TEAL = new Color(0x17DFBE);
+    private static final Color GOLD = new Color(0xFFCA50);
+    private static final long FOCUS_PERIOD = 3600;
     private static WeakReference<BookmarkGroup> running;
     private static volatile RecipeHandlerRef executing;
     private static RecipeHandlerRef selected;
@@ -33,7 +36,7 @@ public final class CraftingHighlight {
         if (math == null) return;
         if (Preparation.enabled) PreparationClient.resetBatches();
         for (BookmarkItem item : math.recipeResults) {
-            if (item.groupId > 0) {
+            if (item.groupId >= BookmarkGrid.DEFAULT_GROUP_ID) {
                 running = new WeakReference<>(ItemPanels.bookmarkPanel.getGrid().getGroup(item.groupId));
                 return;
             }
@@ -60,6 +63,25 @@ public final class CraftingHighlight {
 
     public static boolean active(BookmarkGroup group) {
         return running != null && group != null && group == running.get() && AutoCraftingManager.processing();
+    }
+
+    public static Color focusColor(Color original) {
+        return focusColor(original, Minecraft.getSystemTime());
+    }
+
+    public static Color pageBracketColor(BookmarkGrid grid, int labelColor) {
+        if (grid == null) return null;
+        int groupId = BookmarkGrid.DEFAULT_GROUP_ID;
+        if (active(grid.getGroup(groupId))) return TEAL;
+        return ClientTracker.isFocusedTree(grid, groupId) ? focusColor(new Color(labelColor, true)) : null;
+    }
+
+    static Color focusColor(Color original, long time) {
+        double phase = (double) (time % FOCUS_PERIOD) / FOCUS_PERIOD;
+        double brightness = 0.88 - 0.12 * Math.cos(phase * 2 * Math.PI);
+        return new Color((int) Math.round(GOLD.getRed() * brightness),
+                (int) Math.round(GOLD.getGreen() * brightness), (int) Math.round(GOLD.getBlue() * brightness),
+                original.getAlpha());
     }
 
     public static void draw(double x, double y, double width, double height) {

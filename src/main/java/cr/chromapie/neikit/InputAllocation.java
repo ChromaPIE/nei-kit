@@ -15,7 +15,6 @@ import net.minecraftforge.fluids.FluidStack;
 import codechicken.nei.NEIClientUtils;
 import codechicken.nei.item.ItemFluidDisplay;
 import codechicken.nei.recipe.StackInfo;
-import cr.chromapie.neikit.MachineReadiness.Allocation;
 import cr.chromapie.neikit.MachineReadiness.Demand;
 import cr.chromapie.neikit.MachineReadiness.OrderedInput;
 import cr.chromapie.neikit.MachineReadiness.Supply;
@@ -232,16 +231,17 @@ public final class InputAllocation {
                     if (count > 0 && !StackInfo.isFluidDisplayItem(stack)) supplies.add(new Supply(stack, null, count, false));
                 }
             }
-            Allocation allocation = new Allocation(demands, supplies);
+            StockAllocation allocation = new StockAllocation(demands.size(), supplies.size(),
+                    j -> supplies.get(j).remaining, (i, j) -> {
+                        Demand demand = demands.get(i);
+                        Port target = targets.get(demand);
+                        if (target != null && j < sources.size() && sources.get(j) != target) return 0;
+                        Supply supply = supplies.get(j);
+                        return (fluid ? demand.matches(supply.fluid) : demand.matches(supply.item)) ? supply.remaining : 0;
+                    });
             long[] missing = new long[demands.size()];
             for (int i = 0; i < demands.size(); i++) {
                 Demand demand = demands.get(i);
-                Port target = targets.get(demand);
-                if (target != null) {
-                    for (int j = 0; j < sources.size(); j++) {
-                        if (sources.get(j) != target) allocation.matches[i][j] = false;
-                    }
-                }
                 long needed = demand.manual;
                 missing[i] = sources.isEmpty() ? needed : needed - allocation.satisfy(i, needed, sources.size());
             }
@@ -256,7 +256,7 @@ public final class InputAllocation {
                 long load = 0;
                 for (int i = 0; i < demands.size(); i++) {
                     Demand demand = demands.get(i);
-                    long count = allocation.assigned[i][j];
+                    long count = allocation.assigned(i, j);
                     consumed += count;
                     if (!inMachine && count > 0) {
                         transfer += count;

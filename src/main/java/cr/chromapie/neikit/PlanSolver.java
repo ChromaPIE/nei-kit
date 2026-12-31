@@ -38,7 +38,8 @@ final class PlanSolver extends RecipeChainMath {
     private static final int PLAYER_STOCK = -1;
     private static final int PREPARATION_STOCK = -2;
     private final Item programmedCircuit = GameRegistry.findItem("gregtech", "gt.integrated_circuit");
-    private final Map<RecipeId, List<MachineReadiness.OrderedInput>> orderedInputs = new HashMap<>();
+    private final Map<RecipeId, Definition> definitions = new HashMap<>();
+    private final Map<String, String> titles = new HashMap<>();
     private final Map<RecipeId, Integer> colors;
     private final Map<RecipeId, Set<RecipeId>> dependencies = new HashMap<>();
     private final Set<RecipeId> waiting = new HashSet<>();
@@ -54,8 +55,13 @@ final class PlanSolver extends RecipeChainMath {
     private final Map<RecipeId, Long> preparedCrafts = new HashMap<>();
 
     PlanSolver(List<BookmarkItem> chainItems, Set<RecipeId> collapsedRecipes) {
-        super(chainItems, collapsedRecipes);
+        super(RecipeForms.snapshot(chainItems), collapsedRecipes);
+        MaterialChain.prepareInputs(ingredientsByRecipe, resultsByRecipe);
         colors = Plan.recipeColors(recipeResults);
+    }
+
+    void languageChanged() {
+        titles.clear();
     }
 
     Plan calculate(ItemStackAmount inventory, ItemStackAmount staged) {
@@ -77,8 +83,8 @@ final class PlanSolver extends RecipeChainMath {
         }
 
         initialItems.clear();
-        addStock(inventory, PLAYER_STOCK);
         for (FluidStack fluid : stagedFluids) initialItems.add(new MaterialChain.NativeFluid(PREPARATION_STOCK, fluid));
+        addStock(inventory, PLAYER_STOCK);
         addStock(staged, PREPARATION_STOCK);
         dependencies.clear();
         waiting.clear();
@@ -101,7 +107,8 @@ final class PlanSolver extends RecipeChainMath {
         boolean workbenchReady = materialsReady && blocked.isEmpty() && allUseWorkbench(crafts.values().stream().filter(step -> step.crafts > 0).map(step -> step.recipe).collect(Collectors.toSet()));
         List<Plan.Step> display = new ArrayList<>(steps);
         RecipeId preview = prioritize(display, crafts, inventory, extracted == null ? null : extracted.recipe);
-        return new Plan(steps, blocked, workbenchReady, display, preview);
+        CraftableRounds stock = new CraftableRounds(inventory.values(), staged.values(), stagedFluids, ingredientsByRecipe);
+        return new Plan(steps, blocked, workbenchReady, display, preview).withStock(stock);
     }
 
     private RecipeId prioritize(List<Plan.Step> display, Map<RecipeId, Plan.Step> crafts,
@@ -135,7 +142,8 @@ final class PlanSolver extends RecipeChainMath {
 
     private void addStock(ItemStackAmount stock, int source) {
         for (ItemStack stack : stock.values()) {
-            if (stack != null) initialItems.add(BookmarkItem.of(source, stack));
+            BookmarkItem item = MaterialChain.stockItem(source, stack);
+            if (item != null) initialItems.add(item);
         }
     }
 
@@ -152,7 +160,7 @@ final class PlanSolver extends RecipeChainMath {
     @Override
     protected void calculateSuitableRecipe(BookmarkItem item, long multiplier, List<RecipeId> visited) {
         BookmarkItem previousInput = currentInput;
-        currentInput = item.type == BookmarkItemType.INGREDIENT ? item : null;
+        currentInput = item;
         try {
             super.calculateSuitableRecipe(item, multiplier, visited);
         } finally {
@@ -185,7 +193,8 @@ final class PlanSolver extends RecipeChainMath {
         allocatedTool = item.type == BookmarkItemType.RESULT ? item.recipeId : null;
         allocatingPreparation = item.type == BookmarkItemType.ITEM && item.groupId == PREPARATION_STOCK;
         try {
-            long remaining = super.addRequiredAmount(item, amount, maximum, containers);
+            long remaining = RecipeForms.reserve(item, currentInput, amount, maximum, requiredAmount,
+                    volume -> super.addRequiredAmount(item, volume, maximum, containers));
             if (allocatingPreparation) recordPreparationUse(amount - remaining);
             return remaining;
         } finally {
@@ -195,7 +204,9 @@ final class PlanSolver extends RecipeChainMath {
     }
 
     private void recordPreparationUse(long amount) {
-        if (currentInput != null && amount > 0) preparationUsed.merge(currentInput, amount, Long::sum);
+        if (currentInput != null && currentInput.type == BookmarkItemType.INGREDIENT && amount > 0) {
+            preparationUsed.merge(currentInput, amount, Long::sum);
+        }
     }
 
     @Override
@@ -254,6 +265,18 @@ final class PlanSolver extends RecipeChainMath {
         return steps;
     }
 
+    private final class Definition {
+        final List<ItemStack> circuits;
+        final List<ItemStack> reusable;
+        final List<MachineReadiness.OrderedInput> ordered;
+
+        Definition(RecipeId recipe) {
+            circuits = circuits(recipe);
+            reusable = reusableItems(recipe);
+            ordered = orderedInputs(recipe);
+        }
+    }
+
     private Map<RecipeId, Plan.Step> craftSteps(Batch extracted) {
         Map<RecipeId, List<BookmarkItem>> outputs = new LinkedHashMap<>();
         for (BookmarkItem result : recipeResults) {
@@ -281,9 +304,10 @@ final class PlanSolver extends RecipeChainMath {
             Plan.Status status = times == 0 ? Plan.Status.PROCESSED : waiting.contains(recipe) ? Plan.Status.WAITING
                     : demands.stream().anyMatch(input -> input.staged > 0) ? Plan.Status.STAGED : Plan.Status.READY;
             String handlerId = recipe.getHandlerName();
-            crafts.put(recipe, new Plan.Step(status, times, handlerId, RecipeMachines.title(handlerId),
-                    circuits(recipe), reusableItems(recipe), products, demands, orderedInputs(recipe),
-                    recipe, colors.get(recipe), batch, processed));
+            Definition definition = definitions.computeIfAbsent(recipe, Definition::new);
+            String title = titles.computeIfAbsent(handlerId, RecipeMachines::title);
+            crafts.put(recipe, new Plan.Step(status, times, handlerId, title, definition.circuits,
+                    definition.reusable, products, demands, definition.ordered, recipe, colors.get(recipe), batch, processed));
         });
         return crafts;
     }
@@ -292,7 +316,7 @@ final class PlanSolver extends RecipeChainMath {
         if (!GregTechRecipes.ASSEMBLY_LINE.equals(recipe.getHandlerName()) || !Loader.isModLoaded("gregtech")) {
             return Collections.emptyList();
         }
-        return orderedInputs.computeIfAbsent(recipe, GregTechRecipes::orderedInputs);
+        return GregTechRecipes.orderedInputs(recipe);
     }
 
     private List<MachineReadiness.Demand> machineDemands(RecipeId recipe, long batch) {

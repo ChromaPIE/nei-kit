@@ -30,6 +30,8 @@ function makeStep(step, index) {
         const details = [step.handler + step.circuitSuffix, amount(primary)];
         if (step.batchCrafts > 0) details.push(`${copy.batch} ×${step.batchCrafts}`);
         if (step.processedCrafts > 0 && step.crafts > 0) details.push(`${copy.processed} ×${step.processedCrafts}`);
+        const craftable = BigInt(step.craftableCrafts || 0);
+        if (craftable > 0n && craftable < BigInt(step.crafts || 0)) details.push(`${copy.craftable} ${craftable}/${step.crafts}`);
         for (const product of step.items.slice(1)) {
             details.push(`${product.name} ${amount(product)}`);
         }

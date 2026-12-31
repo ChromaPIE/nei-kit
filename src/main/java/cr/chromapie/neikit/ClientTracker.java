@@ -6,8 +6,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.ToLongFunction;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
@@ -31,6 +34,7 @@ import codechicken.nei.bookmark.BookmarkItem;
 import codechicken.nei.bookmark.tree.GuiCraftingTree;
 import codechicken.nei.config.ConfigSet;
 import codechicken.nei.guihook.GuiContainerManager;
+import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.event.NEIConfigsLoadedEvent;
 import cr.chromapie.neikit.preparation.Preparation;
 import cr.chromapie.neikit.preparation.PreparationClient;
@@ -48,6 +52,7 @@ import cpw.mods.fml.relauncher.SideOnly;
 public final class ClientTracker {
     private static final String SNAPSHOT_KEY = "craftingTree.useInventorySnapshot";
     private static final int REFRESH_TICKS = 5;
+    private static ClientTracker instance;
 
     // These two NEI fields identify the group opened by the native crafting-tree GUI.
     private static final Field TREE_GRID = ReflectionHelper.findField(GuiCraftingTree.class, "grid");
@@ -66,9 +71,11 @@ public final class ClientTracker {
     private final MachineProbeClient machineProbe;
     private final MachineOverlay machineOverlay = new MachineOverlay();
     private final RecipeTabCatalog recipeTabs = new RecipeTabCatalog(Settings.file.getConfigFile().getParentFile().toPath());
+    private final Map<BookmarkGroup, Selection> selections = new IdentityHashMap<>();
     private Selection selection;
     private GuiCraftingTree openingTree;
     private Plan plan = Plan.NO_TREE;
+    private Plan shownPlan = Plan.NO_TREE;
     private int ticksUntilRefresh;
     private int sharingPort;
     private boolean shareNoticeShown;
@@ -78,8 +85,12 @@ public final class ClientTracker {
 
     static void initialize(File config, MachineProbeNetwork network) {
         Settings.initialize(config);
-        if (Preparation.enabled) PreparationClient.initialize(() -> Settings.pullPriority, Settings::cyclePullPriority);
-        new ClientTracker(network).register();
+        if (Preparation.enabled) {
+            PreparationClient.initialize(() -> Settings.pullPriority, Settings::cyclePullPriority,
+                    () -> Settings.mainInventoryOnly);
+        }
+        instance = new ClientTracker(network);
+        instance.register();
     }
 
     private ClientTracker(MachineProbeNetwork network) {
@@ -114,26 +125,67 @@ public final class ClientTracker {
                 BookmarkGrid grid = (BookmarkGrid) TREE_GRID.get(event.gui);
                 int groupId = TREE_GROUP.getInt(event.gui);
                 BookmarkGroup group = grid.getGroup(groupId);
-                if (group != null && (selection == null || selection.grid != grid || selection.group != group
-                        || selection.groupId != groupId || selection.world != NEIClientConfig.world)) {
-                    if (Preparation.enabled && selection != null && selection.group != group) {
-                        PreparationClient.resetBatches();
-                    }
-                    selection = new Selection(grid, groupId, group, NEIClientConfig.world);
-                } else if (reopening && selection != null && selection.tracker.isComplete()) {
-                    MeContinuation.reopen(grid, groupId);
-                    selection.tracker.reopen();
-                }
-                if (group != null && group.crafting != null && Preparation.enabled
-                        && selection.world.nbt.getBoolean(SNAPSHOT_KEY)) {
+                if (group == null || !reopening && selection != null && selection.valid(NEIClientConfig.world)
+                        && (selection.grid != grid || selection.groupId != groupId)) return;
+                selectTree(grid, groupId, group, NEIClientConfig.world);
+                if (group.crafting != null && Preparation.enabled && selection.world.nbt.getBoolean(SNAPSHOT_KEY)) {
                     selection.updateTree();
                     selection.linkTree();
+                }
+                if (reopening && selection.tracker.isComplete()) {
+                    if (selection.continuation != null) selection.continuation.reopen();
+                    selection.tracker.reopen();
                 }
                 ticksUntilRefresh = 0;
             } catch (IllegalAccessException e) {
                 throw new IllegalStateException("Cannot read the selected NEI crafting tree", e);
             }
         }
+    }
+
+    static void focusPulledTree(BookmarkGrid grid, int groupId, GuiContainer source) {
+        ClientTracker client = instance;
+        ConfigSet world = NEIClientConfig.world;
+        if (client == null || world == null || grid == null) return;
+        BookmarkGroup group = grid.getGroup(groupId);
+        if (group == null || group.crafting == null) return;
+        if (client.selectTree(grid, groupId, group, world)) {
+            if (Preparation.enabled && PreparationClient.isPreparationScreen(source)) {
+                PreparationClient.updateReadiness(source, grid, groupId, client.machines.fluids);
+            }
+            Minecraft mc = source.mc;
+            client.refreshPlan(mc, mc.getLanguageManager().getCurrentLanguage().getLanguageCode());
+            client.shownPlan = client.plan;
+        }
+        if (world.nbt.getBoolean(SNAPSHOT_KEY)) MeContinuation.link(grid, groupId, source);
+    }
+
+    public static boolean isFocusedTree(BookmarkGrid grid, int groupId) {
+        Selection focus = instance == null ? null : instance.selection;
+        return focus != null && focus.grid == grid && focus.groupId == groupId && focus.group.crafting != null
+                && focus.valid(NEIClientConfig.world);
+    }
+
+    public static ToLongFunction<RecipeId> focusedRecipeRemaining(BookmarkGrid grid, int groupId) {
+        if (!isFocusedTree(grid, groupId)) return null;
+        Selection focus = instance.selection;
+        focus.updateTree();
+        if (focus.tracker.isComplete()) return recipe -> 0;
+        MeContinuation.Job job = focus.continuation;
+        return job == null || job.revision != focus.tracker.definitionVersion() ? recipe -> Long.MAX_VALUE
+                : job.progress::remaining;
+    }
+
+    private boolean selectTree(BookmarkGrid grid, int groupId, BookmarkGroup group, ConfigSet world) {
+        if (selection != null && selection.grid == grid && selection.groupId == groupId && selection.group == group
+                && selection.world == world) return false;
+        if (Preparation.enabled && selection != null) PreparationClient.resetBatches();
+        selections.values().removeIf(previous -> previous.discardIfInvalid(world));
+        selection = selections.computeIfAbsent(group, value -> new Selection(grid, groupId, group, world));
+        plan = Plan.NO_TREE;
+        shownPlan = Plan.NO_TREE;
+        ticksUntilRefresh = 0;
+        return true;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -192,7 +244,6 @@ public final class ClientTracker {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        if (preparationHotkey != null) preparationHotkey.poll(mc);
         if (pendingScreen != null) {
             Runnable open = pendingScreen;
             pendingScreen = null;
@@ -214,16 +265,19 @@ public final class ClientTracker {
                     selection == null ? -1 : selection.groupId, machines.fluids);
         }
         MeContinuation.tick(selection == null ? plan : selection.tracker.current(), machineProbe.inputs);
-        lan.publish(shown.state == Plan.State.ACTIVE ? shown : plan, language, MeContinuation.message());
-        machines.tick(mc, plan, preparationHandlers, CraftableMaterialPull.fluidHandlers());
+        if (preparationHotkey != null) preparationHotkey.poll(mc);
+        boolean craftableStock = Settings.hudEnabled || lan.isOpen();
+        machines.tick(mc, plan, preparationHandlers, CraftableMaterialPull.fluidHandlers(), craftableStock);
+        shownPlan = shown.state == Plan.State.ACTIVE ? shown : plan;
+        if (craftableStock && !InputHints.INSTANCE.hasMatchingWindow()) shownPlan = machines.withReachableStock(mc, shownPlan);
+        lan.publish(shownPlan, language, MeContinuation.message());
         CraftableMaterialPull.finish(machines.fluids, machines.awaitingFluids);
     }
 
     private void refreshOpenTree(Minecraft mc) {
         if (!Preparation.enabled || preparationVersion == PreparationClient.stockVersion()) return;
         preparationVersion = PreparationClient.stockVersion();
-        if (selection == null || selection.world != NEIClientConfig.world
-                || selection.grid.getGroup(selection.groupId) != selection.group
+        if (selection == null || !selection.valid(NEIClientConfig.world)
                 || !selection.world.nbt.getBoolean(SNAPSHOT_KEY) || !(mc.currentScreen instanceof GuiCraftingTree)) {
             return;
         }
@@ -251,15 +305,16 @@ public final class ClientTracker {
             candidate = id;
         }
         if (candidate != -1) {
-            selection = new Selection(grid, candidate, grid.getGroup(candidate), NEIClientConfig.world);
-            ticksUntilRefresh = 0;
+            selectTree(grid, candidate, grid.getGroup(candidate), NEIClientConfig.world);
         }
     }
 
     private void refreshPlan(Minecraft mc, String language) {
         if (mc.theWorld == null || mc.thePlayer == null) {
-            MeContinuation.tree(null, -1, null, 0);
+            MeContinuation.tree(null);
             selection = null;
+            selections.values().forEach(Selection::discardContinuation);
+            selections.clear();
             shareNoticeShown = false;
             plan = Plan.NO_TREE;
             return;
@@ -268,9 +323,11 @@ public final class ClientTracker {
             showShareNotice(mc);
             shareNoticeShown = true;
         }
-        if (selection == null || selection.world != NEIClientConfig.world
-                || selection.grid.getGroup(selection.groupId) != selection.group) {
+        if (selection != null && !selection.valid(NEIClientConfig.world)) {
             selection = null;
+        }
+        if (selection == null || ticksUntilRefresh <= 0) {
+            selections.values().removeIf(previous -> previous.discardIfInvalid(NEIClientConfig.world));
         }
         if (Preparation.enabled && PreparationClient.isPreparationScreen(mc.currentScreen)
                 && (selection == null || selection.group.crafting == null)) {
@@ -280,13 +337,14 @@ public final class ClientTracker {
             }
         }
         if (selection == null) {
-            MeContinuation.tree(null, -1, null, 0);
+            MeContinuation.tree(null);
             plan = Plan.NO_TREE;
             return;
         }
         boolean snapshotEnabled = selection.world.nbt.getBoolean(SNAPSHOT_KEY);
         if (selection.group.crafting == null) {
-            MeContinuation.tree(null, -1, null, 0);
+            MeContinuation.tree(null);
+            selection.discardContinuation();
             selection.tracker.clearTree();
             plan = snapshotEnabled ? Plan.EMPTY : Plan.SNAPSHOT_OFF;
             return;
@@ -299,7 +357,7 @@ public final class ClientTracker {
             ticksUntilRefresh = REFRESH_TICKS - 1;
         }
         if (!tracking) {
-            MeContinuation.tree(null, -1, null, 0);
+            MeContinuation.tree(null);
             if (scheduled && selection.tracker.isComplete()) {
                 selection.updateTree();
             }
@@ -349,7 +407,7 @@ public final class ClientTracker {
     @SubscribeEvent
     public void onRenderWorld(RenderWorldLastEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (Settings.machineMarkers && plan.state == Plan.State.ACTIVE && mc.thePlayer != null
+        if (Settings.machineMarkers && mc.thePlayer != null
                 && mc.currentScreen == null && !mc.gameSettings.hideGUI) {
             machineOverlay.project(mc, machines.markers(mc.theWorld), machines.inputMarkers(mc.theWorld),
                     event.partialTicks, plan.workbenchReady);
@@ -360,7 +418,7 @@ public final class ClientTracker {
     public void onRenderFrame(TickEvent.RenderTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
             // Draw after Angelica's HUD cache so a completed plan disappears in the next frame.
-            machineOverlay.draw(Minecraft.getMinecraft(), plan);
+            machineOverlay.draw(Minecraft.getMinecraft(), shownPlan, machines.processing);
         }
     }
 
@@ -371,6 +429,7 @@ public final class ClientTracker {
         final ConfigSet world;
 
         private final CraftingPlanTracker tracker = new CraftingPlanTracker();
+        private MeContinuation.Job continuation;
         private String language;
 
         Selection(BookmarkGrid grid, int groupId, BookmarkGroup group, ConfigSet world) {
@@ -380,12 +439,35 @@ public final class ClientTracker {
             this.world = world;
         }
 
+        boolean valid(ConfigSet currentWorld) {
+            return world == currentWorld && grid.getGroup(groupId) == group;
+        }
+
+        boolean discardIfInvalid(ConfigSet currentWorld) {
+            if (valid(currentWorld)) return false;
+            discardContinuation();
+            return true;
+        }
+
+        void discardContinuation() {
+            if (continuation != null) {
+                continuation.cancel();
+                continuation = null;
+            }
+        }
+
         void updateTree() {
             tracker.updateTree(grid.createChainItems(groupId), group.collapsedRecipes);
         }
 
         void linkTree() {
-            MeContinuation.tree(grid, groupId, group, tracker.definitionVersion());
+            if (!Preparation.enabled) return;
+            long revision = tracker.definitionVersion();
+            if (continuation == null || continuation.revision != revision) {
+                discardContinuation();
+                continuation = new MeContinuation.Job(grid, groupId, group, revision);
+            }
+            MeContinuation.tree(continuation);
         }
     }
 }

@@ -28,6 +28,9 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
             mixins.add("RecipeTabsMixin");
             mixins.add("UsageTabsMixin");
             mixins.add("BookmarkPullMixin");
+            mixins.add("BookmarkPanelPullMixin");
+            mixins.add("BookmarkPageLabelMixin");
+            mixins.add("BookmarkFluidMixin");
             mixins.add("AutoCraftingMixin");
             mixins.add("RecipeFocusMixin");
             mixins.add("RecipeFocusClearMixin");
@@ -44,6 +47,7 @@ public final class RecipeTabsMixinLoader implements ILateMixinLoader {
                 mixins.add("PreparationRecipeTooltipMixin");
                 mixins.add("PreparationTooltipCacheMixin");
                 mixins.add("PreparationInventoryMixin");
+                mixins.add("PreparationWorkbenchMixin");
                 mixins.add("PreparationLayoutMixin");
                 mixins.add("PreparationTreeMixin");
                 mixins.add("PreparationSorterMixin");
